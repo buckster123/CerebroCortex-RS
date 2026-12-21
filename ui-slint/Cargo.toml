@@ -1,8 +1,10 @@
 [package]
 name    = "ui-slint"
+description = "Lucida native desktop observatory binary (isolated from MIT core crates; subject to Slint 1.x license terms — see docs/CHARTER.md D8)"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
+publish = false
 
 [[bin]]
 name = "cerebro-ui"

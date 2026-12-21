@@ -255,13 +255,7 @@ pub(super) async fn try_route(
             let new_vec = if content_changed {
                 let emb = brain.storage.read().await.vector.embedder_handle();
                 if let Some(embedder) = emb {
-                    let txt = node.content.clone();
-                    tokio::task::spawn_blocking(move || {
-                        embedder.embed(vec![txt], None).map(|mut v| v.remove(0))
-                    })
-                    .await
-                    .ok()
-                    .and_then(|r| r.ok())
+                    embedder.embed_one(node.content.clone()).await.ok()
                 } else {
                     None
                 }
@@ -1107,13 +1101,7 @@ pub(super) async fn try_route(
             let new_vec = if content_changed {
                 let emb = brain.storage.read().await.vector.embedder_handle();
                 if let Some(embedder) = emb {
-                    let txt = node.content.clone();
-                    tokio::task::spawn_blocking(move || {
-                        embedder.embed(vec![txt], None).map(|mut v| v.remove(0))
-                    })
-                    .await
-                    .ok()
-                    .and_then(|r| r.ok())
+                    embedder.embed_one(node.content.clone()).await.ok()
                 } else {
                     None
                 }

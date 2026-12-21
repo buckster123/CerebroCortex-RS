@@ -396,19 +396,10 @@ impl CerebroCortex {
     /// callers degrade to FTS5/vector-less behaviour.
     async fn embed_lockfree(&self, text: &str) -> Option<Vec<f32>> {
         let embedder = self.storage.read().await.vector.embedder_handle()?;
-        let owned = text.to_string();
-        match tokio::task::spawn_blocking(move || {
-            embedder.embed(vec![owned], None).map(|mut v| v.remove(0))
-        })
-        .await
-        {
-            Ok(Ok(v)) => Some(v),
-            Ok(Err(e)) => {
-                tracing::warn!("embedding failed (non-fatal): {e}");
-                None
-            }
+        match embedder.embed_one(text.to_string()).await {
+            Ok(v) => Some(v),
             Err(e) => {
-                tracing::warn!("embedding task join failed (non-fatal): {e}");
+                tracing::warn!("embedding failed (non-fatal): {e}");
                 None
             }
         }
@@ -908,16 +899,10 @@ impl CerebroCortex {
 
         for chunk in missing.chunks(BATCH) {
             let texts: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
-            let emb_clone = Arc::clone(&embedder);
-            let batch_res = tokio::task::spawn_blocking(move || emb_clone.embed(texts, None)).await;
-            let vectors = match batch_res {
-                Ok(Ok(v)) => v,
-                Ok(Err(e)) => {
-                    tracing::warn!("backfill batch embed failed: {e}");
-                    continue;
-                }
+            let vectors = match embedder.embed_batch(texts).await {
+                Ok(v) => v,
                 Err(e) => {
-                    tracing::warn!("backfill task join failed: {e}");
+                    tracing::warn!("backfill batch embed failed: {e}");
                     continue;
                 }
             };

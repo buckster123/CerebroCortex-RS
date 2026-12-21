@@ -6,6 +6,14 @@ members = [
     "crates/cerebro-cli",
     "ui-slint",
 ]
+# Core MIT-licensed crates build by default; `ui-slint` (`cerebro-ui`) is built
+# explicitly (`-p ui-slint` or `--workspace`) to keep the Slint license boundary clean (D8).
+default-members = [
+    "crates/cerebro",
+    "crates/cerebro-mcp",
+    "crates/cerebro-api",
+    "crates/cerebro-cli",
+]
 resolver = "2"
 
 [workspace.package]
@@ -38,14 +46,14 @@ fastembed   = "4"
 base64      = "0.22"
 # PDF text extraction (ingest_file)
 lopdf       = "0.44"
-# HTTP client (Anthropic API, dream engine LLM calls)
-reqwest     = { version = "0.12", features = ["json"] }
+# HTTP client (pure-Rust rustls-tls; zero OpenSSL build dependency — D7 / M-18)
+reqwest     = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # Web framework (cerebro-api)
 # 0.8+: brace path params ({id}) — the whole cerebro-api router is written in
 # that syntax; under 0.7 every parameterized route was a silent 404 (matchit
 # treats braces as literals there). Found by Lucida U3's audit-tail work.
 axum        = "0.8"
-tower       = "0.4"
+tower       = "0.5"
 tower-http  = { version = "0.6", features = ["catch-panic"] }
 # SSE stream builder (cerebro-api /events — the Live lens audit tail)
 async-stream = "0.3"
@@ -57,14 +65,11 @@ uuid        = { version = "1", features = ["v4", "serde"] }
 chrono      = { version = "0.4", features = ["serde"] }
 # Error handling
 anyhow      = "1"
-thiserror   = "1"
 # Logging/tracing
 tracing             = "0.1"
 tracing-subscriber  = { version = "0.3", features = ["env-filter"] }
 # Random (ACT-R noise)
 rand        = "0.8"
-# File watching
-notify      = "6"
 # Benchmarking
 criterion   = { version = "0.5", features = ["html_reports"] }
 

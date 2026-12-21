@@ -39,30 +39,55 @@ type Brain = Arc<CerebroCortex>;
 type AppResult<T = Value> = Result<Json<T>, ApiError>;
 
 // ---------------------------------------------------------------------------
-// Error helper — any anyhow error → 500 JSON
+// Error helper — status-aware JSON errors (`L-07`)
 // ---------------------------------------------------------------------------
-struct ApiError(anyhow::Error);
+struct ApiError {
+    status: StatusCode,
+    err: anyhow::Error,
+}
+
+impl ApiError {
+    fn bad_request(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            err: anyhow::anyhow!("{}", msg.into()),
+        }
+    }
+
+    fn forbidden(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            err: anyhow::anyhow!("{}", msg.into()),
+        }
+    }
+}
 
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
     fn from(e: E) -> Self {
-        Self(e.into())
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            err: e.into(),
+        }
     }
 }
 
 impl axum::response::IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
-        let body = Json(json!({ "error": self.0.to_string() }));
-        (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
+        let body = Json(json!({ "error": self.err.to_string() }));
+        (self.status, body).into_response()
     }
 }
 
 fn not_found(id: &str) -> ApiError {
-    ApiError(anyhow::anyhow!("not found: {id}"))
+    ApiError {
+        status: StatusCode::NOT_FOUND,
+        err: anyhow::anyhow!("not found: {id}"),
+    }
 }
 
-/// CB-023: responder for `CatchPanicLayer`. Turns a caught handler panic into a
-/// clean 500 JSON body shaped like `ApiError` (instead of an aborted connection
-/// with no response), mirroring the MCP sibling's per-call panic isolation.
+/// CB-023 / L-07: responder for `CatchPanicLayer`. Logs the panic details to
+/// stderr tracing while returning a clean generic 500 JSON body without leaking
+/// internal stack/path details over HTTP.
 fn panic_response(err: Box<dyn std::any::Any + Send + 'static>) -> axum::response::Response {
     let msg = err
         .downcast_ref::<&str>()
@@ -70,7 +95,7 @@ fn panic_response(err: Box<dyn std::any::Any + Send + 'static>) -> axum::respons
         .or_else(|| err.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "handler panicked".to_string());
     tracing::error!("cerebro-api: caught handler panic: {msg}");
-    let body = Json(json!({ "error": format!("internal panic: {msg}") }));
+    let body = Json(json!({ "error": "internal server error" }));
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
 }
 
@@ -405,10 +430,18 @@ async fn update_memory(
         .await?
         .ok_or_else(|| not_found(&id))?;
     if !scope.can_write(node.agent_id.as_ref()) {
-        return Err(anyhow::anyhow!("memory {id} is not owned by caller").into());
+        return Err(ApiError::forbidden(format!(
+            "memory {id} is not owned by caller"
+        )));
     }
     let content_changed = req.content.is_some();
     if let Some(c) = req.content {
+        let trimmed_len = c.trim().len();
+        if !(10..=65_536).contains(&trimmed_len) {
+            return Err(ApiError::bad_request(
+                "content must be between 10 bytes and 64 KiB",
+            ));
+        }
         node.content = c;
     }
     if let Some(t) = req.tags {
@@ -417,18 +450,19 @@ async fn update_memory(
     if let Some(s) = req.salience {
         let sf = s as f32;
         if !sf.is_finite() || !(0.0..=1.0).contains(&sf) {
-            return Err(anyhow::anyhow!("salience must be in [0.0, 1.0]").into());
+            return Err(ApiError::bad_request("salience must be in [0.0, 1.0]"));
         }
         node.salience = sf;
     }
     // Visibility change mirrors the MCP orphan guard: private + no owner
     // would be visible to no one.
-    if let Some(vis) = parse_visibility_opt(req.visibility.as_deref())? {
+    if let Some(vis) = parse_visibility_opt(req.visibility.as_deref())
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+    {
         if vis == cerebro::types::Visibility::Private && node.agent_id.is_none() {
-            return Err(anyhow::anyhow!(
-                "refusing to privatize an owner-less memory (it would be visible to no one)"
-            )
-            .into());
+            return Err(ApiError::bad_request(
+                "refusing to privatize an owner-less memory (it would be visible to no one)",
+            ));
         }
         node.visibility = vis;
     }
@@ -438,16 +472,18 @@ async fn update_memory(
         .sqlite
         .update_memory_noted(&node, q.agent_id.as_deref(), None)
         .await?;
-    // CB-006: mirror the MCP update path — re-embed when content changed so the
-    // vector index does not point at the pre-edit text (sqlite.update_memory only
-    // refreshes the content column + FTS5 trigger, never the embedding/vec0 row).
+    drop(storage);
+    // CB-006 / M-02: release storage.read() before running ONNX inference if needed,
+    // then re-embed when content changed so vec0 never points at pre-edit text.
     if content_changed {
-        storage
+        brain
+            .storage
+            .read()
+            .await
             .vector
             .embed_and_store(&node.id, &node.content)
             .await?;
     }
-    drop(storage);
     audit(
         &brain,
         q.agent_id.as_deref(),
@@ -543,6 +579,14 @@ async fn episode_start(State(brain): State<Brain>, Json(req): Json<EpisodeStartR
         .sqlite
         .create_episode(&ep_id, Some(&req.title), req.agent_id.as_deref(), None)
         .await?;
+    audit(
+        &brain,
+        req.agent_id.as_deref(),
+        "episode_start",
+        Some(&ep_id),
+        Some(&req.title),
+    )
+    .await;
     Ok(Json(json!({ "episode_id": ep_id, "title": req.title })))
 }
 
@@ -563,6 +607,14 @@ async fn episode_add_step(
             Some(&req.memory_id),
         )
         .await?;
+    audit(
+        &brain,
+        None,
+        "episode_add_step",
+        Some(&req.memory_id),
+        Some(&episode_id),
+    )
+    .await;
     Ok(Json(json!({ "status": "ok", "step_index": step_index })))
 }
 
@@ -578,6 +630,9 @@ async fn episode_end(
         .sqlite
         .end_episode(&episode_id, req.summary.as_deref())
         .await?;
+    if ok {
+        audit(&brain, None, "episode_end", Some(&episode_id), None).await;
+    }
     Ok(Json(json!({ "ended": ok })))
 }
 
@@ -647,6 +702,14 @@ async fn session_save(State(brain): State<Brain>, Json(req): Json<SessionSaveReq
             scope,
         )
         .await?;
+    audit(
+        &brain,
+        req.agent_id.as_deref(),
+        "session_save",
+        Some(&node.id.0),
+        Some(&priority),
+    )
+    .await;
     Ok(Json(serde_json::to_value(&node)?))
 }
 
@@ -654,21 +717,32 @@ async fn session_recall(Query(q): Query<RecallQuery>, State(brain): State<Brain>
     let scope = scope_from(q.agent_id.as_deref());
     let priority_filter = q.priority.as_deref();
     let type_filter = q.session_type.as_deref();
-    // Over-fetch so the tag filters don't deplete results (matches MCP twin).
-    let results = brain.recall(&q.query, q.top_k * 5, scope).await?;
-    let arr: Vec<Value> = results
+    // M-11: over-fetch read-only so discarded non-session memories are never reinforced.
+    let results = brain
+        .recall_readonly(&q.query, q.top_k.saturating_mul(5).min(200), scope)
+        .await?;
+    let mut matched: Vec<(cerebro::models::MemoryNode, f32)> = results
         .into_iter()
-        .filter(|(n, _)| n.tags.iter().any(|t| t == "session_note"))
-        .filter(|(n, _)| {
+        .filter(|(n, _, _)| n.tags.iter().any(|t| t == "session_note"))
+        .filter(|(n, _, _)| {
             priority_filter.is_none_or(|p| {
                 let want = format!("priority:{}", normalize_priority(p));
                 n.tags.iter().any(|t| t == &want)
             })
         })
-        .filter(|(n, _)| {
+        .filter(|(n, _, _)| {
             type_filter.is_none_or(|st| n.tags.iter().any(|t| t == &format!("session_type:{st}")))
         })
         .take(q.top_k)
+        .map(|(n, s, _)| (n, s))
+        .collect();
+    if !matched.is_empty() {
+        let mut refs: Vec<&mut cerebro::models::MemoryNode> =
+            matched.iter_mut().map(|(n, _)| n).collect();
+        brain.reinforce_nodes_mut(&mut refs).await?;
+    }
+    let arr: Vec<Value> = matched
+        .into_iter()
         .map(|(n, s)| json!({ "score": s, "memory": n }))
         .collect();
     Ok(Json(Value::Array(arr)))
@@ -698,6 +772,14 @@ async fn register_agent(
         .sqlite
         .register_agent(&req.agent_id, &req.display_name, None, &metadata)
         .await?;
+    audit(
+        &brain,
+        Some(&req.agent_id),
+        "register_agent",
+        None,
+        Some(&req.display_name),
+    )
+    .await;
     Ok(Json(json!({ "agent_id": req.agent_id, "status": "ok" })))
 }
 
@@ -732,6 +814,7 @@ async fn emotional_summary(Query(q): Query<AgentQuery>, State(brain): State<Brai
 // ---------------------------------------------------------------------------
 
 async fn graph_stats(State(brain): State<Brain>) -> AppResult {
+    brain.refresh_graph_if_stale().await?;
     let storage = brain.storage.read().await;
     let links = storage.sqlite.list_all_links().await?;
     let ids = storage.sqlite.list_all_memory_ids().await?;
@@ -743,8 +826,8 @@ async fn graph_neighbors(
     Query(q): Query<AgentQuery>,
     State(brain): State<Brain>,
 ) -> AppResult {
-    // C-RS-009: honor agent scope — only return neighbors the caller can see,
-    // consistent with the recall routes (was returning every neighbor id).
+    // C-RS-009 / M-06: refresh stale cross-process graph + honor agent scope.
+    brain.refresh_graph_if_stale().await?;
     let scope = scope_from(q.agent_id.as_deref());
     let storage = brain.storage.read().await;
     let neighbor_ids: Vec<MemoryId> = storage
@@ -763,30 +846,44 @@ async fn graph_neighbors(
 
 async fn graph_path(
     Path((source_id, target_id)): Path<(String, String)>,
+    Query(q): Query<AgentQuery>,
     State(brain): State<Brain>,
 ) -> AppResult {
+    brain.refresh_graph_if_stale().await?;
+    let scope = scope_from(q.agent_id.as_deref());
     let storage = brain.storage.read().await;
     let path =
         brain
             .association
             .find_path(&storage.graph, &MemoryId(source_id), &MemoryId(target_id));
-    let ids: Vec<Value> = path
-        .as_ref()
-        .map(|p| p.iter().map(|id| json!(id.0)).collect())
-        .unwrap_or_default();
+    let ids = match path {
+        None => Vec::new(),
+        Some(p) => {
+            let visible = storage.sqlite.get_memories_by_ids(&p, &scope).await?;
+            if visible.len() == p.len() {
+                p.into_iter().map(|id| json!(id.0)).collect()
+            } else {
+                Vec::new()
+            }
+        }
+    };
     Ok(Json(Value::Array(ids)))
 }
 
 async fn graph_common(
     Path((id_a, id_b)): Path<(String, String)>,
+    Query(q): Query<AgentQuery>,
     State(brain): State<Brain>,
 ) -> AppResult {
+    brain.refresh_graph_if_stale().await?;
+    let scope = scope_from(q.agent_id.as_deref());
     let storage = brain.storage.read().await;
     let common =
         brain
             .association
             .get_common_neighbors(&storage.graph, &MemoryId(id_a), &MemoryId(id_b));
-    let ids: Vec<Value> = common.iter().map(|id| json!(id.0)).collect();
+    let visible = storage.sqlite.get_memories_by_ids(&common, &scope).await?;
+    let ids: Vec<Value> = visible.into_iter().map(|n| json!(n.id.0)).collect();
     Ok(Json(Value::Array(ids)))
 }
 
@@ -981,9 +1078,19 @@ fn pca_2d(embeddings: &[(MemoryId, Vec<f32>)]) -> Vec<(MemoryId, f32, f32)> {
             .collect();
     }
 
-    // Mean-center.
+    // Mean-center, sanitizing any non-finite float to 0.0 so a single corrupted
+    // vector element can never poison the whole sky with NaN (`M-15`).
+    let clean: Vec<Vec<f32>> = embeddings
+        .iter()
+        .map(|(_, e)| {
+            e.iter()
+                .take(dim)
+                .map(|v| if v.is_finite() { *v } else { 0.0 })
+                .collect()
+        })
+        .collect();
     let mut mean = vec![0.0f32; dim];
-    for (_, e) in embeddings {
+    for e in &clean {
         for (m, v) in mean.iter_mut().zip(e) {
             *m += v;
         }
@@ -991,12 +1098,13 @@ fn pca_2d(embeddings: &[(MemoryId, Vec<f32>)]) -> Vec<(MemoryId, f32, f32)> {
     for m in &mut mean {
         *m /= n as f32;
     }
-    let centered: Vec<Vec<f32>> = embeddings
+    let centered: Vec<Vec<f32>> = clean
         .iter()
-        .map(|(_, e)| e.iter().zip(&mean).map(|(v, m)| v - m).collect())
+        .map(|e| e.iter().zip(&mean).map(|(v, m)| v - m).collect())
         .collect();
 
     // Power iteration for one principal axis of `rows`, seeded deterministically.
+    // Returns the zero vector when `rows` has zero variance along all axes (`M-15`).
     let principal = |rows: &[Vec<f32>]| -> Vec<f32> {
         let mut v: Vec<f32> = (0..dim).map(|i| 1.0 + (i as f32) * 1e-3).collect();
         for _ in 0..60 {
@@ -1009,8 +1117,8 @@ fn pca_2d(embeddings: &[(MemoryId, Vec<f32>)]) -> Vec<(MemoryId, f32, f32)> {
                 }
             }
             let norm = w.iter().map(|x| x * x).sum::<f32>().sqrt();
-            if norm < 1e-12 {
-                break;
+            if !norm.is_finite() || norm < 1e-12 {
+                return vec![0.0f32; dim];
             }
             for x in &mut w {
                 *x /= norm;
@@ -1033,35 +1141,57 @@ fn pca_2d(embeddings: &[(MemoryId, Vec<f32>)]) -> Vec<(MemoryId, f32, f32)> {
 
     let mut coords: Vec<(MemoryId, f32, f32)> = embeddings
         .iter()
-        .zip(&centered)
-        .map(|((id, _), r)| {
+        .zip(centered.iter().zip(&deflated))
+        .map(|((id, _), (r, d))| {
             let x: f32 = r.iter().zip(&pc1).map(|(a, b)| a * b).sum();
-            let y: f32 = r.iter().zip(&pc2).map(|(a, b)| a * b).sum();
+            let y: f32 = d.iter().zip(&pc2).map(|(a, b)| a * b).sum();
             (id.clone(), x, y)
         })
         .collect();
 
-    // Scale each axis to [-1, 1] so the client maps to screen space directly.
-    let max_x = coords.iter().map(|c| c.1.abs()).fold(1e-9f32, f32::max);
-    let max_y = coords.iter().map(|c| c.2.abs()).fold(1e-9f32, f32::max);
+    // Scale each axis to [-1, 1] without magnifying rank-1 f32 rounding residue (`M-15`).
+    let max_x = coords.iter().map(|c| c.1.abs()).fold(0.0f32, f32::max);
+    let max_y = coords.iter().map(|c| c.2.abs()).fold(0.0f32, f32::max);
     for c in &mut coords {
-        c.1 /= max_x;
-        c.2 /= max_y;
+        c.1 = if max_x >= 1e-5 && c.1.is_finite() {
+            (c.1 / max_x).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        c.2 = if max_y >= 1e-5 && c.2.is_finite() {
+            (c.2 / max_y).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
     }
     coords
 }
 
 async fn layout_inner(brain: Brain, force: bool) -> AppResult {
-    let storage = brain.storage.read().await;
-    let (mut rows, mut stamp) = storage.sqlite.get_layout().await?;
-    let embedded = storage.sqlite.count_embedded().await?;
-    // Recompute when forced, or when the cache covers under 80% of the
-    // embedded set (new memories drift in; a dream can prune old ones).
-    let stale = force || (embedded > 0 && rows.len() * 5 < embedded * 4);
+    let (mut rows, mut stamp, embedded) = {
+        let storage = brain.storage.read().await;
+        let (rows, stamp) = storage.sqlite.get_layout().await?;
+        let embedded = storage.sqlite.count_embedded().await?;
+        (rows, stamp, embedded)
+    };
+    // M-15: recompute when forced, when cached coverage drops below 80% of live
+    // embedded rows, or when soft-deletes/purges left stale/mismatched counts.
+    let stale = force
+        || (embedded == 0 && !rows.is_empty())
+        || (embedded > 0 && (rows.len() * 5 < embedded * 4 || rows.len() > embedded));
     if stale {
-        let embeddings = storage.sqlite.list_embeddings().await?;
-        rows = pca_2d(&embeddings);
-        storage.sqlite.replace_layout(&rows).await?;
+        let embeddings = brain.storage.read().await.sqlite.list_embeddings().await?;
+        // M-02: run 120-pass power-iteration PCA off the async executor with NO storage lock held.
+        rows = tokio::task::spawn_blocking(move || pca_2d(&embeddings))
+            .await
+            .map_err(anyhow::Error::from)?;
+        brain
+            .storage
+            .read()
+            .await
+            .sqlite
+            .replace_layout(&rows)
+            .await?;
         stamp = Some(Utc::now().to_rfc3339());
     }
     let coords: serde_json::Map<String, Value> = rows
@@ -1088,6 +1218,25 @@ async fn graph_layout_recompute(State(brain): State<Brain>) -> AppResult {
 /// Set once in main() from the resolved config; "unknown" in router tests.
 static DB_LABEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// Format only the trailing `<parent>/<file>` components of `db_path` so `/meta`
+/// shows which brain is mounted without leaking full host home paths (`L-07`).
+fn short_db_label(path: &std::path::Path) -> String {
+    let comps: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if comps.len() >= 2 {
+        format!("{}/{}", comps[comps.len() - 2], comps[comps.len() - 1])
+    } else {
+        path.file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "unknown".into())
+    }
+}
+
 async fn meta() -> AppResult {
     Ok(Json(json!({
         "db_path": DB_LABEL.get().map(String::as_str).unwrap_or("unknown"),
@@ -1097,8 +1246,8 @@ async fn meta() -> AppResult {
 
 #[derive(Deserialize)]
 struct EventsQuery {
-    /// Replay from this audit rowid (exclusive). Default: only what happens
-    /// after connect (MAX(id) at open).
+    /// Replay from this audit rowid (exclusive). Default: `Last-Event-ID` header
+    /// on SSE reconnect, or `MAX(id)` at initial connect (`M-17`).
     since: Option<i64>,
     /// Poll cadence in ms, clamped 250..=5000. A U1b settings-drawer knob.
     poll_ms: Option<u64>,
@@ -1120,18 +1269,21 @@ async fn audit_since(Path(id): Path<i64>, State(brain): State<Brain>) -> AppResu
 }
 
 /// GET /events — the Live lens (Lucida U3): an SSE tail of the audit log.
-/// Every mutating MCP tool call leaves an audit row (colony C3); this streams
-/// them as they land, so the observatory shows the brain being used — no IPC,
-/// the shared SQLite is already the bus. Each SSE message is a JSON array of
-/// audit rows (one poll batch); silence is covered by keep-alive comments.
-/// EventSource can't set headers, so auth rides the ?token= query param the
-/// middleware already accepts.
-async fn events(Query(q): Query<EventsQuery>, State(brain): State<Brain>) -> impl IntoResponse {
+/// Honors `Last-Event-ID` on reconnect and stamps `id: <cursor>` on every event (`M-17`).
+async fn events(
+    headers: axum::http::HeaderMap,
+    Query(q): Query<EventsQuery>,
+    State(brain): State<Brain>,
+) -> impl IntoResponse {
     use axum::response::sse::{Event, KeepAlive, Sse};
     let poll = std::time::Duration::from_millis(q.poll_ms.unwrap_or(1000).clamp(250, 5000));
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<i64>().ok());
 
     let stream = async_stream::stream! {
-        let mut cursor: i64 = match q.since {
+        let mut cursor: i64 = match q.since.or(last_event_id) {
             Some(s) => s,
             None => brain.storage.read().await.sqlite.max_audit_id().await.unwrap_or(0),
         };
@@ -1149,7 +1301,11 @@ async fn events(Query(q): Query<EventsQuery>, State(brain): State<Brain>) -> imp
                     let data = serde_json::to_string(&rows)
                         .unwrap_or_else(|_| "[]".to_string());
                     yield Ok::<_, std::convert::Infallible>(
-                        Event::default().event("audit").data(data));
+                        Event::default()
+                            .id(cursor.to_string())
+                            .event("audit")
+                            .data(data)
+                    );
                 }
                 Ok(_) => {}
                 Err(e) => {
@@ -1207,6 +1363,16 @@ async fn rename_tag(State(brain): State<Brain>, Json(req): Json<RenameTagReq>) -
         .sqlite
         .rename_tag_everywhere(&req.old_tag, &req.new_tag, &VisibilityScope::global())
         .await?;
+    if count > 0 {
+        audit(
+            &brain,
+            None,
+            "rename_tag",
+            None,
+            Some(&format!("{} -> {} ({count})", req.old_tag, req.new_tag)),
+        )
+        .await;
+    }
     Ok(Json(json!({ "updated": count })))
 }
 
@@ -1219,6 +1385,17 @@ async fn merge_tags(State(brain): State<Brain>, Json(req): Json<MergeTagsReq>) -
             .rename_tag_everywhere(src, &req.target_tag, &VisibilityScope::global())
             .await?;
     }
+    drop(storage);
+    if total > 0 {
+        audit(
+            &brain,
+            None,
+            "merge_tags",
+            None,
+            Some(&format!("-> {} ({total})", req.target_tag)),
+        )
+        .await;
+    }
     Ok(Json(json!({ "updated": total })))
 }
 
@@ -1230,6 +1407,9 @@ async fn delete_tag(Path(tag): Path<String>, State(brain): State<Brain>) -> AppR
         .sqlite
         .delete_tag_everywhere(&tag, &VisibilityScope::global())
         .await?;
+    if count > 0 {
+        audit(&brain, None, "delete_tag", None, Some(&tag)).await;
+    }
     Ok(Json(json!({ "removed_from": count })))
 }
 
@@ -1249,6 +1429,14 @@ async fn store_intention(State(brain): State<Brain>, Json(req): Json<IntentionRe
             scope,
         )
         .await?;
+    audit(
+        &brain,
+        req.agent_id.as_deref(),
+        "store_intention",
+        Some(&node.id.0),
+        None,
+    )
+    .await;
     Ok(Json(serde_json::to_value(&node)?))
 }
 
@@ -1279,9 +1467,17 @@ async fn resolve_intention(
             if e.to_string().contains("not found") {
                 not_found(&memory_id)
             } else {
-                ApiError(e)
+                ApiError::bad_request(e.to_string())
             }
         })?;
+    audit(
+        &brain,
+        q.agent_id.as_deref(),
+        "resolve_intention",
+        Some(&memory_id),
+        None,
+    )
+    .await;
     Ok(Json(json!({ "status": "resolved", "id": memory_id })))
 }
 
@@ -1302,6 +1498,14 @@ async fn create_schema(State(brain): State<Brain>, Json(req): Json<CreateSchemaR
             scope,
         )
         .await?;
+    audit(
+        &brain,
+        req.agent_id.as_deref(),
+        "create_schema",
+        Some(&node.id.0),
+        None,
+    )
+    .await;
     Ok(Json(serde_json::to_value(&node)?))
 }
 
@@ -1341,6 +1545,14 @@ async fn store_procedure(
             scope,
         )
         .await?;
+    audit(
+        &brain,
+        req.agent_id.as_deref(),
+        "store_procedure",
+        Some(&node.id.0),
+        None,
+    )
+    .await;
     Ok(Json(serde_json::to_value(&node)?))
 }
 
@@ -1522,6 +1734,16 @@ async fn prune_thread(Path(thread_id): Path<String>, State(brain): State<Brain>)
         .await
         .prune_thread(&thread_id, &VisibilityScope::global())
         .await?;
+    if count > 0 {
+        audit(
+            &brain,
+            None,
+            "prune_thread",
+            None,
+            Some(&format!("{thread_id} ({count} pruned)")),
+        )
+        .await;
+    }
     Ok(Json(json!({ "deleted": count })))
 }
 
@@ -1591,7 +1813,7 @@ async fn main() -> Result<()> {
         .init();
 
     let config = cerebro::config::Config::from_env()?;
-    let _ = DB_LABEL.set(config.db_path.display().to_string());
+    let _ = DB_LABEL.set(short_db_label(&config.db_path));
     let brain: Brain = Arc::new(CerebroCortex::new(config).await?);
 
     let app = build_router(brain);
@@ -1683,69 +1905,236 @@ fn build_router(brain: Brain) -> Router {
         .with_state(brain)
 }
 
-async fn run_server(app: Router) -> Result<()> {
-    // Token auth — CEREBRO_API_TOKEN, falling back to AGENTD_TOKEN (the shared
-    // secret on an ApexOS node, so those deployments work unchanged).
-    // Binds 127.0.0.1 by default; use CEREBRO_API_ADDR=0.0.0.0:8765 for LAN
-    // exposure — which then REQUIRES a token (refused below without one).
-    let api_token = Arc::new(
-        std::env::var("CEREBRO_API_TOKEN")
-            .or_else(|_| std::env::var("AGENTD_TOKEN"))
-            .unwrap_or_default(),
-    );
-    if api_token.is_empty() {
-        info!(
-            "cerebro-api: CEREBRO_API_TOKEN/AGENTD_TOKEN not set — auth disabled (127.0.0.1 only)"
-        );
+/// Decode `%XX` percent-escapes in URL query values (e.g. Base64 `?token=abc%2Bdef%3D` -> `abc+def=`) (`C-02`).
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
     }
-    let token_mw = api_token.clone();
-    let app = app.layer(axum::middleware::from_fn(
-        move |req: Request, next: Next| {
-            let tok = token_mw.clone();
-            async move {
-                if tok.is_empty() {
-                    return next.run(req).await;
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Exempt static SPA shell assets and `/health` liveness probes from Bearer auth so
+/// opening `http://host:8765/?token=...` or pressing F5 always loads Lucida (`C-02`).
+fn is_public_shell_route(method: &axum::http::Method, path: &str) -> bool {
+    matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
+        && matches!(path, "/" | "/style.css" | "/app.js" | "/health")
+}
+
+fn strip_host_port(authority: &str) -> &str {
+    let trimmed = authority.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(trimmed);
+    }
+    // Plain IPv6 literal without brackets has multiple colons; host:port has one.
+    if trimmed.bytes().filter(|&b| b == b':').count() == 1 {
+        return trimmed.split(':').next().unwrap_or(trimmed);
+    }
+    trimmed
+}
+
+fn is_loopback_host(authority: &str) -> bool {
+    let host = strip_host_port(authority);
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+fn extract_origin_authority(origin: &str) -> Option<&str> {
+    let rest = origin
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| origin.trim().strip_prefix("https://"))?;
+    Some(rest.split('/').next().unwrap_or(rest))
+}
+
+/// Resolve API token from `CEREBRO_API_TOKEN` falling back to `AGENTD_TOKEN`,
+/// trimming whitespace and ignoring empty-string overrides (`C-05`).
+fn resolve_api_token(cerebro_tok: Option<String>, agentd_tok: Option<String>) -> String {
+    cerebro_tok
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            agentd_tok
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default()
+}
+
+/// Attach DNS-rebinding `Host` defense, cross-origin mutation CSRF protection (`C-04`),
+/// Bearer / percent-decoded `?token=` auth (`C-02`), and `CatchPanicLayer` (`CB-023`).
+fn wrap_security_layers(app: Router, api_token: Arc<String>, loopback_only: bool) -> Router {
+    let app = app.layer(axum::middleware::from_fn(move |req: Request, next: Next| {
+        let tok = api_token.clone();
+        async move {
+            // 1. DNS-rebinding guard when bound strictly to loopback (`C-04`).
+            if loopback_only {
+                if let Some(host_val) = req.headers().get(header::HOST) {
+                    let ok = host_val.to_str().is_ok_and(is_loopback_host);
+                    if !ok {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({ "error": "forbidden Host header on loopback listener" })),
+                        )
+                            .into_response();
+                    }
                 }
-                let from_header = req
+            }
+
+            // 2. Cross-origin browser simple-POST / drive-by CSRF guard (`C-04`).
+            let is_safe_method = matches!(
+                *req.method(),
+                axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+            );
+            if !is_safe_method {
+                let sec_fetch_site = req
+                    .headers()
+                    .get("sec-fetch-site")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if sec_fetch_site.eq_ignore_ascii_case("cross-site") {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": "cross-site mutation request blocked" })),
+                    )
+                        .into_response();
+                }
+
+                if let Some(origin_hdr) = req.headers().get(header::ORIGIN) {
+                    let origin_str = origin_hdr.to_str().unwrap_or("");
+                    let origin_ok = match extract_origin_authority(origin_str) {
+                        None => false,
+                        Some(orig_auth) => match req
+                            .headers()
+                            .get(header::HOST)
+                            .and_then(|h| h.to_str().ok())
+                        {
+                            Some(host_auth) => orig_auth.eq_ignore_ascii_case(host_auth.trim()),
+                            None => loopback_only && is_loopback_host(orig_auth),
+                        },
+                    };
+                    if !origin_ok {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({ "error": "cross-origin mutation request blocked" })),
+                        )
+                            .into_response();
+                    }
+                }
+
+                let has_bearer = req
                     .headers()
                     .get(header::AUTHORIZATION)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.strip_prefix("Bearer "))
-                    .unwrap_or("");
-                if ct_eq(from_header, tok.as_str()) {
-                    return next.run(req).await;
+                    .is_some_and(|s| s.starts_with("Bearer "));
+                let has_csrf_hdr = req
+                    .headers()
+                    .get("x-cerebro-request")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|s| s.trim() == "1");
+                let has_json_ct = req
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|ct| {
+                        ct.trim()
+                            .to_ascii_lowercase()
+                            .starts_with("application/json")
+                    });
+                if !(has_bearer || has_csrf_hdr || has_json_ct) {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "error": "mutating request requires Content-Type: application/json or X-Cerebro-Request: 1"
+                        })),
+                    )
+                        .into_response();
                 }
-                let from_query = req
-                    .uri()
-                    .query()
-                    .unwrap_or("")
-                    .split('&')
-                    .find_map(|p| p.strip_prefix("token="))
-                    .unwrap_or("");
-                if ct_eq(from_query, tok.as_str()) {
-                    return next.run(req).await;
-                }
-                (StatusCode::UNAUTHORIZED, "invalid or missing token").into_response()
             }
-        },
-    ));
+
+            // 3. Bearer / percent-decoded `?token=` authentication (`C-02`).
+            if tok.is_empty() || is_public_shell_route(req.method(), req.uri().path()) {
+                return next.run(req).await;
+            }
+            let from_header = req
+                .headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.strip_prefix("Bearer "))
+                .unwrap_or("");
+            if ct_eq(from_header, tok.as_str()) {
+                return next.run(req).await;
+            }
+            let from_query = req
+                .uri()
+                .query()
+                .unwrap_or("")
+                .split('&')
+                .find_map(|p| p.strip_prefix("token="))
+                .map(percent_decode)
+                .unwrap_or_default();
+            if ct_eq(from_query.as_str(), tok.as_str()) {
+                return next.run(req).await;
+            }
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "invalid or missing token" })),
+            )
+                .into_response()
+        }
+    }));
 
     // CB-023: outermost layer so a panic anywhere in a handler (or the auth
     // middleware) becomes a 500 JSON body rather than a dropped connection.
-    let app = app.layer(tower_http::catch_panic::CatchPanicLayer::custom(
+    app.layer(tower_http::catch_panic::CatchPanicLayer::custom(
         panic_response,
+    ))
+}
+
+async fn resolve_bind_addrs(
+    addr: &str,
+    has_token: bool,
+) -> Result<(Vec<std::net::SocketAddr>, bool)> {
+    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host(addr).await?.collect();
+    if resolved.is_empty() {
+        anyhow::bail!("could not resolve bind address '{addr}'");
+    }
+    let all_loopback = resolved.iter().all(|sa| sa.ip().is_loopback());
+    if !has_token && !all_loopback {
+        anyhow::bail!(
+            "refusing to bind non-loopback {addr} without CEREBRO_API_TOKEN/AGENTD_TOKEN"
+        );
+    }
+    Ok((resolved, all_loopback))
+}
+
+async fn run_server(app: Router) -> Result<()> {
+    let api_token = Arc::new(resolve_api_token(
+        std::env::var("CEREBRO_API_TOKEN").ok(),
+        std::env::var("AGENTD_TOKEN").ok(),
     ));
+    if api_token.is_empty() {
+        info!(
+            "cerebro-api: CEREBRO_API_TOKEN/AGENTD_TOKEN not set — auth disabled (loopback only)"
+        );
+    }
 
     let addr = std::env::var("CEREBRO_API_ADDR").unwrap_or_else(|_| "127.0.0.1:8765".into());
-    // F036: an env typo must not silently re-open the unauthenticated-LAN hole.
-    if api_token.is_empty() {
-        if let Ok(sa) = addr.parse::<std::net::SocketAddr>() {
-            if !sa.ip().is_loopback() {
-                anyhow::bail!("refusing to bind {addr} without CEREBRO_API_TOKEN/AGENTD_TOKEN");
-            }
-        }
-    }
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let (bind_addrs, all_loopback) = resolve_bind_addrs(&addr, !api_token.is_empty()).await?;
+    let app = wrap_security_layers(app, api_token.clone(), all_loopback);
+
+    let listener = tokio::net::TcpListener::bind(bind_addrs.as_slice()).await?;
     info!("cerebro-api listening on {addr}");
     if !api_token.is_empty() {
         info!("cerebro-api dashboard: http://{addr}/?token=<token>  (bearer token required)");
@@ -1880,8 +2269,8 @@ mod tests {
             "/audit/since/{{id}} must route"
         );
 
-        // A missing memory is the HANDLER's error (500 ApiError), never the
-        // router's 404 — a 404 here means the param syntax broke again.
+        // A missing memory returns our handler's JSON `{"error": "not found: nonexistent"}`
+        // (whereas an unmatched router fallback 404 returns an empty body).
         let resp = app
             .oneshot(
                 Request::get("/memory/nonexistent")
@@ -1890,11 +2279,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_ne!(
-            resp.status(),
-            StatusCode::NOT_FOUND,
-            "/memory/{{id}} must route to the handler"
-        );
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"].as_str(), Some("not found: nonexistent"));
     }
 
     #[test]
@@ -1908,5 +2296,166 @@ mod tests {
             (MemoryId("y".into()), vec![0.3; 8]),
         ]);
         assert!(same.iter().all(|c| c.1.is_finite() && c.2.is_finite()));
+        // Rank-1 collinear points + NaN sanitization (`M-15`): PC2 rounding residue stays 0.0.
+        let rank1 = pca_2d(&[
+            (
+                MemoryId("r1".into()),
+                vec![1.0, 2.0, f32::NAN, 4.0, 5.0, 6.0, 7.0, 8.0],
+            ),
+            (
+                MemoryId("r2".into()),
+                vec![-1.0, -2.0, 0.0, -4.0, -5.0, -6.0, -7.0, -8.0],
+            ),
+        ]);
+        assert!(rank1.iter().all(|c| c.1.is_finite() && c.2 == 0.0));
+    }
+
+    #[test]
+    fn token_resolution_and_percent_decode_guard_empty_overrides() {
+        // C-05: empty CEREBRO_API_TOKEN="" must NOT shadow a valid AGENTD_TOKEN.
+        assert_eq!(
+            resolve_api_token(Some("   ".into()), Some("agentd-secret".into())),
+            "agentd-secret"
+        );
+        assert_eq!(
+            resolve_api_token(Some("primary".into()), Some("agentd-secret".into())),
+            "primary"
+        );
+        // C-02: Base64 `+` and `=` encoded by `encodeURIComponent` round-trip cleanly.
+        assert_eq!(percent_decode("abc%2Bdef%2F123%3D%3D"), "abc+def/123==");
+    }
+
+    #[tokio::test]
+    async fn security_layers_enforce_shell_exemption_csrf_and_host_rebinding() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let config = cerebro::config::Config {
+            db_path: dir.path().join("test.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let brain: Brain = Arc::new(CerebroCortex::new(config).await.unwrap());
+        let app = wrap_security_layers(
+            build_router(brain),
+            Arc::new("tok+base64=".to_string()),
+            true,
+        );
+
+        // 1. Static Lucida shell loads 200 without Authorization header (`C-02`).
+        for path in ["/", "/style.css", "/app.js", "/health"] {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{path} must load publicly");
+        }
+
+        // 2. API data route rejects unauthenticated GET (`401`), accepts percent-encoded `?token=` (`C-02`).
+        let unauth = app
+            .clone()
+            .oneshot(Request::get("/stats").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let pct_ok = app
+            .clone()
+            .oneshot(
+                Request::get("/stats?token=tok%2Bbase64%3D")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pct_ok.status(), StatusCode::OK);
+
+        // 3. DNS-rebinding foreign Host header is rejected on loopback (`C-04`).
+        let rebind = app
+            .clone()
+            .oneshot(
+                Request::get("/health")
+                    .header("Host", "evil.attacker.invalid:8765")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rebind.status(), StatusCode::FORBIDDEN);
+
+        // 4. Bodyless cross-origin / simple-POST CSRF to `/trash/purge-all` or `/dream/run` is blocked (`C-04`).
+        let no_token_app = {
+            let dir2 = tempfile::TempDir::new().unwrap();
+            let b2 = Arc::new(
+                CerebroCortex::new(cerebro::config::Config {
+                    db_path: dir2.path().join("test2.db"),
+                    anthropic_key: None,
+                    embed_model: "".into(),
+                })
+                .await
+                .unwrap(),
+            );
+            // Keep dir2 alive for the block via tuple
+            (
+                wrap_security_layers(build_router(b2), Arc::new(String::new()), true),
+                dir2,
+            )
+        };
+        let simple_post = no_token_app
+            .0
+            .clone()
+            .oneshot(
+                Request::post("/trash/purge-all")
+                    .header("Host", "127.0.0.1:8765")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            simple_post.status(),
+            StatusCode::FORBIDDEN,
+            "bodyless simple-POST without X-Cerebro-Request must be blocked"
+        );
+
+        let cross_site = no_token_app
+            .0
+            .clone()
+            .oneshot(
+                Request::post("/trash/purge-all")
+                    .header("Host", "127.0.0.1:8765")
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .header("X-Cerebro-Request", "1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+        let legit_ui_post = no_token_app
+            .0
+            .oneshot(
+                Request::post("/trash/purge-all")
+                    .header("Host", "127.0.0.1:8765")
+                    .header("Origin", "http://127.0.0.1:8765")
+                    .header("X-Cerebro-Request", "1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(legit_ui_post.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn resolve_bind_addrs_blocks_unauthenticated_lan() {
+        assert!(resolve_bind_addrs("0.0.0.0:8765", false).await.is_err());
+        assert!(resolve_bind_addrs("0.0.0.0:8765", true).await.is_ok());
+        let (_, all_loop) = resolve_bind_addrs("127.0.0.1:8765", false).await.unwrap();
+        assert!(all_loop);
     }
 }

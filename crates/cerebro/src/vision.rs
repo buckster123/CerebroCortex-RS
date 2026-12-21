@@ -591,11 +591,15 @@ async fn describe_anthropic(
 // Cortex's call (tier-gated on text-embeddings being enabled); this module just
 // supplies the vectors.
 
+#[cfg(feature = "embeddings")]
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "embeddings")]
 static CLIP_IMAGE: OnceLock<Option<Arc<fastembed::ImageEmbedding>>> = OnceLock::new();
+#[cfg(feature = "embeddings")]
 static CLIP_TEXT: OnceLock<Option<Arc<fastembed::TextEmbedding>>> = OnceLock::new();
 
+#[cfg(feature = "embeddings")]
 fn clip_image_model() -> Option<Arc<fastembed::ImageEmbedding>> {
     CLIP_IMAGE.get_or_init(|| {
         use fastembed::{ImageEmbedding, ImageEmbeddingModel, ImageInitOptions};
@@ -606,6 +610,7 @@ fn clip_image_model() -> Option<Arc<fastembed::ImageEmbedding>> {
     }).clone()
 }
 
+#[cfg(feature = "embeddings")]
 fn clip_text_model() -> Option<Arc<fastembed::TextEmbedding>> {
     CLIP_TEXT
         .get_or_init(|| {
@@ -627,30 +632,47 @@ fn clip_text_model() -> Option<Arc<fastembed::TextEmbedding>> {
 }
 
 /// Embed raw image bytes into the CLIP image space (512-dim). `Err` if the tower
-/// can't load (offline / ONNX error) — caller decides the fallback.
+/// can't load (offline / ONNX error / `--no-default-features`) — caller decides the fallback.
 pub async fn clip_embed_image(bytes: Vec<u8>) -> Result<Vec<f32>> {
-    tokio::task::spawn_blocking(move || {
-        let model = clip_image_model().ok_or_else(|| anyhow!("CLIP image tower unavailable"))?;
-        let mut out = model.embed_bytes(&[bytes.as_slice()], None)?;
-        if out.is_empty() {
-            return Err(anyhow!("CLIP image embed produced no vector"));
-        }
-        Ok(out.remove(0))
-    })
-    .await?
+    #[cfg(feature = "embeddings")]
+    {
+        tokio::task::spawn_blocking(move || {
+            let model =
+                clip_image_model().ok_or_else(|| anyhow!("CLIP image tower unavailable"))?;
+            let mut out = model.embed_bytes(&[bytes.as_slice()], None)?;
+            if out.is_empty() {
+                return Err(anyhow!("CLIP image embed produced no vector"));
+            }
+            Ok(out.remove(0))
+        })
+        .await?
+    }
+    #[cfg(not(feature = "embeddings"))]
+    {
+        let _ = bytes;
+        Err(anyhow!("compiled without `embeddings` feature"))
+    }
 }
 
 /// Embed a text query into the CLIP text space (512-dim, shared with images).
 pub async fn clip_embed_text(text: String) -> Result<Vec<f32>> {
-    tokio::task::spawn_blocking(move || {
-        let model = clip_text_model().ok_or_else(|| anyhow!("CLIP text tower unavailable"))?;
-        let mut out = model.embed(vec![text], None)?;
-        if out.is_empty() {
-            return Err(anyhow!("CLIP text embed produced no vector"));
-        }
-        Ok(out.remove(0))
-    })
-    .await?
+    #[cfg(feature = "embeddings")]
+    {
+        tokio::task::spawn_blocking(move || {
+            let model = clip_text_model().ok_or_else(|| anyhow!("CLIP text tower unavailable"))?;
+            let mut out = model.embed(vec![text], None)?;
+            if out.is_empty() {
+                return Err(anyhow!("CLIP text embed produced no vector"));
+            }
+            Ok(out.remove(0))
+        })
+        .await?
+    }
+    #[cfg(not(feature = "embeddings"))]
+    {
+        let _ = text;
+        Err(anyhow!("compiled without `embeddings` feature"))
+    }
 }
 
 #[cfg(test)]
