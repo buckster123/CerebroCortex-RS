@@ -266,7 +266,8 @@ fn tool_schema(name: &str) -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "memory_id": { "type": "string" }
+                    "memory_id": { "type": "string" },
+                    "agent_id":  { "type": "string", "description": "Caller agent ID for write-ownership scoping" }
                 },
                 "required": ["memory_id"]
             }
@@ -278,7 +279,8 @@ fn tool_schema(name: &str) -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "memory_id": { "type": "string" }
+                    "memory_id": { "type": "string" },
+                    "agent_id":  { "type": "string", "description": "Caller agent ID for write-ownership scoping" }
                 },
                 "required": ["memory_id"]
             }
@@ -286,8 +288,15 @@ fn tool_schema(name: &str) -> Value {
 
         "purge_all_deleted" => json!({
             "name": "purge_all_deleted",
-            "description": "Permanently delete all soft-deleted memories (irreversible bulk purge).",
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+            "description": "Permanently delete soft-deleted memories owned by the caller (irreversible bulk purge).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_id":        { "type": "string", "description": "Caller agent ID for write-ownership scoping" },
+                    "older_than_days": { "type": "integer", "description": "Optional minimum age in days since soft-deletion" }
+                },
+                "required": []
+            }
         }),
 
         "bulk_delete" => json!({
@@ -296,7 +305,8 @@ fn tool_schema(name: &str) -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "memory_ids": { "type": "array", "items": { "type": "string" } }
+                    "memory_ids": { "type": "array", "items": { "type": "string" } },
+                    "agent_id":   { "type": "string", "description": "Caller agent ID for write-ownership scoping" }
                 },
                 "required": ["memory_ids"]
             }
@@ -344,7 +354,8 @@ fn tool_schema(name: &str) -> Value {
                 "type": "object",
                 "properties": {
                     "memory_id":       { "type": "string" },
-                    "target_agent_id": { "type": "string", "description": "If omitted, makes globally shared" }
+                    "target_agent_id": { "type": "string", "description": "If omitted, makes globally shared while preserving authorship" },
+                    "agent_id":        { "type": "string", "description": "Caller agent ID for ownership verification" }
                 },
                 "required": ["memory_id"]
             }
@@ -406,11 +417,12 @@ fn tool_schema(name: &str) -> Value {
 
         "prune_thread" => json!({
             "name": "prune_thread",
-            "description": "Soft-delete all memories in a conversation thread.",
+            "description": "Soft-delete memories in a conversation thread owned by the caller.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "thread_id": { "type": "string" }
+                    "thread_id": { "type": "string" },
+                    "agent_id":  { "type": "string", "description": "Caller agent ID for write-ownership scoping" }
                 },
                 "required": ["thread_id"]
             }
@@ -444,11 +456,12 @@ fn tool_schema(name: &str) -> Value {
 
         "delete_tag" => json!({
             "name": "delete_tag",
-            "description": "Remove a tag from all memories.",
+            "description": "Remove a tag from memories owned by the caller.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "tag": { "type": "string" }
+                    "tag":      { "type": "string" },
+                    "agent_id": { "type": "string", "description": "Caller agent ID for write-ownership scoping" }
                 },
                 "required": ["tag"]
             }
@@ -456,12 +469,13 @@ fn tool_schema(name: &str) -> Value {
 
         "rename_tag" => json!({
             "name": "rename_tag",
-            "description": "Rename a tag across all memories.",
+            "description": "Rename a tag across memories owned by the caller.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "old_tag": { "type": "string" },
-                    "new_tag": { "type": "string" }
+                    "old_tag":  { "type": "string" },
+                    "new_tag":  { "type": "string" },
+                    "agent_id": { "type": "string", "description": "Caller agent ID for write-ownership scoping" }
                 },
                 "required": ["old_tag","new_tag"]
             }
@@ -469,12 +483,13 @@ fn tool_schema(name: &str) -> Value {
 
         "merge_tags" => json!({
             "name": "merge_tags",
-            "description": "Merge source_tag into target_tag across all memories.",
+            "description": "Merge source_tag into target_tag across memories owned by the caller.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "source_tag": { "type": "string" },
-                    "target_tag": { "type": "string" }
+                    "target_tag": { "type": "string" },
+                    "agent_id":   { "type": "string", "description": "Caller agent ID for write-ownership scoping" }
                 },
                 "required": ["source_tag","target_tag"]
             }
@@ -833,7 +848,8 @@ fn tool_schema(name: &str) -> Value {
                 "type": "object",
                 "properties": {
                     "memory_id": { "type": "string", "description": "Memory ID" },
-                    "limit":     { "type": "integer", "description": "Max versions to return (default: 10)" }
+                    "limit":     { "type": "integer", "description": "Max versions to return (default: 10)" },
+                    "agent_id":  { "type": "string", "description": "Caller agent ID for visibility scoping" }
                 },
                 "required": ["memory_id"]
             }

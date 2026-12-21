@@ -65,10 +65,17 @@ impl GatingEngine {
         if content.len() > MAX_CONTENT_LENGTH {
             return None;
         }
+        if let Some(s) = salience {
+            if !s.is_finite() {
+                return None;
+            }
+        }
 
         let resolved_type = memory_type.unwrap_or_else(|| self.classify_type(content));
         let tags = tags.unwrap_or_default();
-        let resolved_salience = salience.unwrap_or_else(|| self.estimate_salience(content, &tags));
+        let resolved_salience = salience
+            .map(|s| s.clamp(0.0, 1.0))
+            .unwrap_or_else(|| self.estimate_salience(content, &tags));
         let initial_layer = self.assign_layer(resolved_salience, resolved_type);
         let stability = self.initial_stability(resolved_salience);
 
@@ -205,9 +212,14 @@ impl GatingEngine {
         }
     }
 
-    /// Initial FSRS stability based on salience — range [0.5, 3.0] days.
+    /// Initial FSRS stability based on salience — range [0.5, 3.0] days (`H-05`).
     pub fn initial_stability(&self, salience: f32) -> f32 {
-        0.5 + salience * 2.5
+        let clamped = if salience.is_finite() {
+            salience.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        0.5 + clamped * 2.5
     }
 }
 

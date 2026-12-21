@@ -21,10 +21,8 @@ pub struct StorageCoordinator {
 impl StorageCoordinator {
     pub async fn new(config: &crate::config::Config) -> anyhow::Result<Self> {
         let sqlite = SqliteStore::open(&config.db_path).await?;
-        // Version read BEFORE the rebuild: a foreign commit racing the rebuild
-        // then re-flags as stale (one redundant refresh, never a missed one).
-        let graph_data_version = sqlite.data_version().await?;
-        let graph = graph::GraphStore::rebuild_from_db(&sqlite).await?;
+        let (graph_data_version, ids, links) = sqlite.load_graph_snapshot().await?;
+        let graph = graph::GraphStore::from_snapshot(ids, links);
         let vector = vector::VectorStore::new(&sqlite, &config.embed_model).await?;
         Ok(Self {
             sqlite,
@@ -49,9 +47,10 @@ impl StorageCoordinator {
         if current == self.graph_data_version {
             return Ok(false);
         }
-        self.graph = graph::GraphStore::rebuild_from_db(&self.sqlite).await?;
-        self.graph_data_version = current;
-        tracing::debug!("graph rebuilt after foreign commit (data_version {current})");
+        let (snap_version, ids, links) = self.sqlite.load_graph_snapshot().await?;
+        self.graph = graph::GraphStore::from_snapshot(ids, links);
+        self.graph_data_version = snap_version;
+        tracing::debug!("graph rebuilt after foreign commit (data_version {snap_version})");
         Ok(true)
     }
 
@@ -102,6 +101,34 @@ impl StorageCoordinator {
         Ok(deleted.len())
     }
 
+    /// Soft-delete a thread's owned memories and evict them from `petgraph` (`H-11` / `R-08`).
+    pub async fn prune_thread(
+        &mut self,
+        thread_id: &str,
+        scope: &crate::types::VisibilityScope,
+    ) -> anyhow::Result<usize> {
+        let deleted = self.sqlite.prune_thread_ids(thread_id, scope).await?;
+        for id in &deleted {
+            self.graph.remove_node(id);
+        }
+        Ok(deleted.len())
+    }
+
+    /// Strengthen any existing link between `a` and `b` in both SQLite and `petgraph`
+    /// without altering `last_traversed` or `traversal_count` (`M-12` / `R-30`).
+    pub async fn strengthen_link_between(
+        &mut self,
+        a: &crate::types::MemoryId,
+        b: &crate::types::MemoryId,
+        delta: f32,
+    ) -> anyhow::Result<bool> {
+        let updated = self.sqlite.strengthen_link_between(a, b, delta).await?;
+        if updated {
+            self.graph.strengthen_edge_between(a, b, delta);
+        }
+        Ok(updated)
+    }
+
     /// Un-delete a memory and re-introduce it to the graph. A full rebuild (rare
     /// admin op, not a hot path) restores the node **and its links** in one shot —
     /// incrementally re-adding edges would need to re-fetch them anyway.
@@ -113,10 +140,9 @@ impl StorageCoordinator {
     ) -> anyhow::Result<bool> {
         let restored = self.sqlite.restore_memory(id, scope).await?;
         if restored {
-            // Re-baseline the staleness marker too (CB-003): this rebuild
-            // already reflects everything committed so far.
-            self.graph_data_version = self.sqlite.data_version().await?;
-            self.graph = graph::GraphStore::rebuild_from_db(&self.sqlite).await?;
+            let (snap_version, ids, links) = self.sqlite.load_graph_snapshot().await?;
+            self.graph = graph::GraphStore::from_snapshot(ids, links);
+            self.graph_data_version = snap_version;
         }
         Ok(restored)
     }

@@ -55,11 +55,10 @@ impl ExecutiveEngine {
 
                 let base_level = actr_activation(&node.access_times, now);
 
-                let elapsed_days = node
-                    .strength
-                    .last_review
-                    .map(|lr| (now - lr).num_seconds().max(0) as f32 / 86_400.0)
-                    .unwrap_or(0.0);
+                // M-09 / R-21: fall back to `created_at` before the first review so
+                // never-recalled memories decay along their initial stability curve.
+                let anchor = node.strength.last_review.unwrap_or(node.created_at);
+                let elapsed_days = (now - anchor).num_seconds().max(0) as f32 / 86_400.0;
                 let fsrs = retrievability(elapsed_days, node.strength.stability);
 
                 let score = recall_score(vector_sim, base_level, assoc, fsrs, node.salience);
@@ -131,5 +130,16 @@ mod tests {
             ranked[0].0, a_id,
             "high-similarity memory should rank first"
         );
+    }
+
+    #[test]
+    fn rank_results_decays_never_reviewed_old_memories() {
+        let fresh = MemoryNode::new("fresh memory", MemoryType::Semantic);
+        let mut stale = MemoryNode::new("stale unreviewed memory", MemoryType::Semantic);
+        stale.created_at = Utc::now() - chrono::Duration::days(60);
+        stale.access_times = fresh.access_times.clone(); // isolate FSRS decay from ACT-R
+
+        let ranked = engine().rank_results(&[stale, fresh.clone()], None, None);
+        assert_eq!(ranked[0].0, fresh.id);
     }
 }

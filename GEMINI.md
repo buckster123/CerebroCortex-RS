@@ -56,7 +56,7 @@ BACKLOG.md          # Active slice ledger (S0..S2d remediation + J0..J4 Micro-JE
 
 1. **Ask Prefrontal first** (`prefrontal` `search` / `colony_status`) before writing utilities that may exist in `~/Projects/`.
 2. **Contract first; docs travel with code.** Update `ARCHITECTURE.md`, `docs/CHARTER.md`, and `docs/gotchas.md` in the same PR as behavior changes.
-3. **Slices, not marathons.** Never commit directly to `main`. Cut one reviewable branch (`feat/…`, `fix/…`, `chore/…`, `docs/…`) off freshly-fetched `origin/main`. Never stack PRs onto feature branches. Open via `gh pr create` and let André merge unless explicitly told to merge. Never amend pushed commits or force-push.
+3. **Slices, not marathons.** Never commit directly to `main`. Cut one reviewable branch (`feat/…`, `fix/…`, `chore/…`, `docs/…`) off freshly-fetched `origin/main`. Never stack PRs onto feature branches. Open via `gh pr create`; once local checks + GitHub Actions CI pass green, merge (`gh pr merge --merge --delete-branch`) per `D14` merge authority and advance to the next slice. Never amend pushed commits or force-push.
 4. **Backup & spend discipline.** Run `scripts/backup-cerebro.sh` before touching live `cerebro.db` files. Paid LLM/VLM calls never auto-fire from `cargo test`. Never print secret values or commit `.env` / local IDE configs.
 
 ---

@@ -109,10 +109,62 @@ impl PreparedImage {
     }
 }
 
+/// Maximum image size read from disk or decoded from base64 (20 MiB, `H-10`).
+pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Canonicalize `path`, reject virtual/device filesystems (`/proc`, `/sys`, `/dev`),
+/// verify the target is a regular file within `max_bytes`, and read bounded bytes (`H-10`).
+pub(crate) fn read_bounded_regular_file(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(std::path::PathBuf, Vec<u8>)> {
+    use std::io::Read;
+
+    let canon = std::fs::canonicalize(path)
+        .with_context(|| format!("file not found or inaccessible: {}", path.display()))?;
+    for forbidden in ["/proc", "/sys", "/dev"] {
+        if canon == Path::new(forbidden) || canon.starts_with(format!("{forbidden}/")) {
+            return Err(anyhow!(
+                "refusing to read virtual or device path: {}",
+                canon.display()
+            ));
+        }
+    }
+
+    let meta = std::fs::metadata(&canon)
+        .with_context(|| format!("stat failed for {}", canon.display()))?;
+    if !meta.is_file() {
+        return Err(anyhow!("not a regular file: {}", canon.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(anyhow!(
+            "file {} ({} bytes) exceeds {} MiB limit",
+            canon.display(),
+            meta.len(),
+            max_bytes / (1024 * 1024)
+        ));
+    }
+
+    let file =
+        std::fs::File::open(&canon).with_context(|| format!("opening {}", canon.display()))?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(max_bytes as usize));
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading {}", canon.display()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(anyhow!(
+            "file {} grew past {} MiB limit while reading",
+            canon.display(),
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    Ok((canon, bytes))
+}
+
 /// Read an image off disk, sniff its media type, and base64-encode it.
 pub fn prepare_from_path(path: &str) -> Result<PreparedImage> {
     let p = Path::new(path);
-    let bytes = std::fs::read(p).with_context(|| format!("reading image {path}"))?;
+    let (_, bytes) = read_bounded_regular_file(p, MAX_IMAGE_BYTES)?;
     if bytes.is_empty() {
         return Err(anyhow!("image {path} is empty"));
     }
@@ -125,11 +177,24 @@ pub fn prepare_from_path(path: &str) -> Result<PreparedImage> {
 /// media-type hint; sniff the type from the bytes when none is given.
 pub fn prepare_from_b64(b64: &str, media_type: Option<&str>) -> Result<PreparedImage> {
     let trimmed = b64.trim();
+    let max_b64_len = (MAX_IMAGE_BYTES as usize) * 4 / 3 + 64;
+    if trimmed.len() > max_b64_len {
+        return Err(anyhow!(
+            "base64 image exceeds {} MiB limit",
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        ));
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(trimmed)
         .context("invalid base64 image data")?;
     if bytes.is_empty() {
         return Err(anyhow!("decoded image is empty"));
+    }
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(anyhow!(
+            "decoded image exceeds {} MiB limit",
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        ));
     }
     let media_type = media_type
         .map(|m| m.to_string())

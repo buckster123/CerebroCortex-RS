@@ -9,10 +9,10 @@ use crate::config::{FSRS_INITIAL_DIFFICULTY, FSRS_MAX_STABILITY, FSRS_MIN_STABIL
 /// Matches Python `retrievability(elapsed_days, stability)` exactly.
 /// `elapsed_days` = 0 → returns 1.0. `stability` ≤ 0 → returns 0.0.
 pub fn retrievability(elapsed_days: f32, stability: f32) -> f32 {
-    if stability <= 0.0 {
+    if !stability.is_finite() || stability <= 0.0 {
         return 0.0;
     }
-    if elapsed_days <= 0.0 {
+    if !elapsed_days.is_finite() || elapsed_days <= 0.0 {
         return 1.0;
     }
     (1.0 + elapsed_days / (9.0 * stability)).powi(-1)
@@ -28,22 +28,55 @@ pub fn retrievability(elapsed_days: f32, stability: f32) -> f32 {
 ///   s_inc = exp(11 − d) × S^{−0.2} × (exp((1 − R) × 9) − 1)
 ///   new_S = S × (1 + s_inc)
 ///
-/// Matches Python `update_stability_on_recall(stability, difficulty, current_retrievability)`.
+/// Matches Python `update_stability_on_recall(stability, difficulty, current_retrievability)`,
+/// hardened against non-positive or `NaN` inputs (`H-05`).
 pub fn update_stability_on_recall(stability: f32, difficulty: f32, current_r: f32) -> f32 {
-    let s_inc =
-        (11.0 - difficulty).exp() * stability.powf(-0.2) * ((1.0 - current_r) * 9.0).exp_m1(); // exp(x) - 1, avoids cancellation near 0
-    let new_s = stability * (1.0 + s_inc);
-    new_s.clamp(FSRS_MIN_STABILITY, FSRS_MAX_STABILITY)
+    let s = if stability.is_finite() {
+        stability.max(FSRS_MIN_STABILITY)
+    } else {
+        FSRS_MIN_STABILITY
+    };
+    let d = if difficulty.is_finite() {
+        difficulty.clamp(1.0, 10.0)
+    } else {
+        FSRS_INITIAL_DIFFICULTY
+    };
+    let r = if current_r.is_finite() {
+        current_r.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let s_inc = (11.0 - d).exp() * s.powf(-0.2) * ((1.0 - r) * 9.0).exp_m1();
+    let new_s = s * (1.0 + s_inc);
+    if new_s.is_finite() {
+        new_s.clamp(FSRS_MIN_STABILITY, FSRS_MAX_STABILITY)
+    } else {
+        FSRS_MAX_STABILITY
+    }
 }
 
 /// Update stability after a LAPSE (memory not recalled when needed).
 ///
-///   new_S = S × 0.3 × (11 − d)^0.2
+///   new_S = S × 0.3 × max(11 − d, 0)^0.2
 ///
-/// Matches Python `update_stability_on_lapse(stability, difficulty)`.
+/// Matches Python `update_stability_on_lapse(stability, difficulty)`, hardened against `NaN` (`H-05`).
 pub fn update_stability_on_lapse(stability: f32, difficulty: f32) -> f32 {
-    let new_s = stability * 0.3 * (11.0 - difficulty).powf(0.2);
-    new_s.max(FSRS_MIN_STABILITY)
+    let s = if stability.is_finite() {
+        stability.max(FSRS_MIN_STABILITY)
+    } else {
+        FSRS_MIN_STABILITY
+    };
+    let base = if difficulty.is_finite() {
+        (11.0 - difficulty).max(0.0)
+    } else {
+        (11.0 - FSRS_INITIAL_DIFFICULTY).max(0.0)
+    };
+    let new_s = s * 0.3 * base.powf(0.2);
+    if new_s.is_finite() {
+        new_s.clamp(FSRS_MIN_STABILITY, FSRS_MAX_STABILITY)
+    } else {
+        FSRS_MIN_STABILITY
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -54,15 +87,24 @@ pub fn update_stability_on_lapse(stability: f32, difficulty: f32) -> f32 {
 ///
 ///   delta   = −0.8 × (R − 0.5)
 ///   new_d   = 0.9 × (d + delta) + 0.1 × D_0
-///
-/// Easy recalls (high R) lower difficulty; hard recalls (low R) raise it.
-/// Mean-reverts toward `FSRS_INITIAL_DIFFICULTY`.
-///
-/// Matches Python `update_difficulty_on_recall(difficulty, current_retrievability)`.
 pub fn update_difficulty_on_recall(difficulty: f32, current_r: f32) -> f32 {
-    let delta = -0.8 * (current_r - 0.5);
-    let new_d = 0.9 * (difficulty + delta) + 0.1 * FSRS_INITIAL_DIFFICULTY;
-    new_d.clamp(1.0, 10.0)
+    let d = if difficulty.is_finite() {
+        difficulty
+    } else {
+        FSRS_INITIAL_DIFFICULTY
+    };
+    let r = if current_r.is_finite() {
+        current_r.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let delta = -0.8 * (r - 0.5);
+    let new_d = 0.9 * (d + delta) + 0.1 * FSRS_INITIAL_DIFFICULTY;
+    if new_d.is_finite() {
+        new_d.clamp(1.0, 10.0)
+    } else {
+        FSRS_INITIAL_DIFFICULTY
+    }
 }
 
 #[cfg(test)]
@@ -167,5 +209,23 @@ mod tests {
         // R=0.5 → delta = 0 → new_d = 0.9*5.0 + 0.5 = 5.0
         let new_d = update_difficulty_on_recall(5.0, 0.5);
         assert!((new_d - 5.0).abs() < 1e-4, "got {new_d}");
+    }
+
+    #[test]
+    fn fsrs_never_returns_nan_on_corrupted_inputs() {
+        for bad_s in [-0.75, 0.0, f32::NAN, f32::NEG_INFINITY] {
+            let sr = update_stability_on_recall(bad_s, 5.0, 0.8);
+            assert!(
+                sr.is_finite() && (FSRS_MIN_STABILITY..=FSRS_MAX_STABILITY).contains(&sr),
+                "recall stability must stay finite for {bad_s}, got {sr}"
+            );
+            let sl = update_stability_on_lapse(bad_s, 15.0);
+            assert!(
+                sl.is_finite() && (FSRS_MIN_STABILITY..=FSRS_MAX_STABILITY).contains(&sl),
+                "lapse stability must stay finite for {bad_s}, got {sl}"
+            );
+        }
+        let d = update_difficulty_on_recall(f32::NAN, f32::NAN);
+        assert!(d.is_finite() && (1.0..=10.0).contains(&d));
     }
 }

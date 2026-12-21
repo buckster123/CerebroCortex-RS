@@ -168,12 +168,17 @@ impl CerebroCortex {
             let storage = self.storage.read().await;
             if let Some(id) = storage
                 .sqlite
-                .find_exact_content(&content, node.agent_id.as_ref().map(|a| a.0.as_str()))
+                .find_exact_content(
+                    &content,
+                    node.agent_id.as_ref().map(|a| a.0.as_str()),
+                    visibility,
+                )
                 .await?
             {
                 if let Some(mut existing) = storage.sqlite.get_memory(&id, &scope).await? {
                     let now = Utc::now();
                     existing.record_access(now);
+                    existing.record_recall_review(now);
                     let times = serde_json::to_string(&existing.access_times)
                         .unwrap_or_else(|_| "[]".to_string());
                     storage
@@ -192,8 +197,16 @@ impl CerebroCortex {
             }
         }
 
-        // Amygdala: emotional classification and salience modulation
+        // Amygdala: emotional classification and salience modulation (`M-08` / `PF-06`).
+        // Explicit caller `salience` is respected verbatim, while auto-estimated
+        // salience re-derives `layer` and initial FSRS `stability` after modulation.
+        let explicit_salience = salience.map(|s| s.clamp(0.0, 1.0));
         node = self.amygdala.apply_emotion(node);
+        if let Some(caller_sal) = explicit_salience {
+            node.salience = caller_sal;
+        }
+        node.layer = self.thalamus.assign_layer(node.salience, node.memory_type);
+        node.strength.stability = self.thalamus.initial_stability(node.salience);
 
         // Temporal: extract and store semantic concepts in metadata
         node = self.temporal.enrich_node(node);
@@ -263,9 +276,11 @@ impl CerebroCortex {
     ) -> Result<usize> {
         use crate::engines::dream::is_structural_tag;
 
+        // H-11: an ownerless `Shared` memory must link only to `Shared` memories,
+        // never to any agent's `Private` or `Thread` rows.
         let scope = match &node.agent_id {
             Some(a) => VisibilityScope::for_agent(a.clone()),
-            None => VisibilityScope::global(),
+            None => VisibilityScope::shared_only(),
         };
         let now = Utc::now();
         let mut created = 0usize;
@@ -441,6 +456,11 @@ impl CerebroCortex {
         k: usize,
         scope: VisibilityScope,
     ) -> Result<(Vec<(MemoryNode, f32)>, RecallTrace)> {
+        if k == 0 {
+            return Ok((vec![], RecallTrace::default()));
+        }
+        let k = k.min(200);
+
         // Cross-process graph freshness (CB-003): pick up any memories/links
         // the OTHER front-end committed, so spreading sees them and the
         // association hits below aren't silently missing. One PRAGMA row when
@@ -458,7 +478,13 @@ impl CerebroCortex {
         // 1. Vector / FTS5 candidates (over-fetch for spreading)
         let candidates = storage
             .vector
-            .search_seeded(query, k * 5, scope_sql, &scope_params, query_vec.as_deref())
+            .search_seeded(
+                query,
+                k.saturating_mul(5),
+                scope_sql,
+                &scope_params,
+                query_vec.as_deref(),
+            )
             .await?;
         if candidates.is_empty() {
             return Ok((vec![], RecallTrace::default()));
@@ -472,18 +498,9 @@ impl CerebroCortex {
             .filter_map(|(id, sim)| storage.graph.index.get(id).map(|&idx| (idx, *sim)))
             .collect();
 
-        // Scope-visibility map (C-RS-003), bounded to the reachable frontier
-        // (CB-008): `spread` can only ever touch the seeds' undirected
-        // ≤MAX_HOPS neighbourhood, so that is ALL the visibility we fetch —
-        // previously this collected every graph id and ran one
-        // one-placeholder-per-memory IN query per recall (O(live-store) on the
-        // hot path, hard-failing past SQLite's ~32k parameter limit). Safe
-        // because spread treats a node missing from the map as NOT visible:
-        // under-collection could only weaken the spread, never leak. Global
-        // scope (agent_id == None) still short-circuits to all-visible —
-        // matching Python's `agent_id is None` path in `_check_access` — but
-        // NOT the shared-only federation scope, where private nodes must not
-        // even influence the spread (can_access below enforces it per node).
+        // Scope-visibility map (C-RS-003 / H-11), bounded to the reachable frontier (CB-008).
+        // Fail closed (`None => false`) whenever a graph node is absent from `vis_meta`
+        // (e.g. soft-deleted via another handle) so it can neither conduct spread nor leak in `RecallTrace`.
         let frontier = crate::activation::reachable_frontier(&storage.graph.graph, &seeds);
         let visible_nodes: HashMap<NodeIndex, bool> =
             if scope.agent_id.is_none() && !scope.shared_only {
@@ -504,7 +521,7 @@ impl CerebroCortex {
                             .and_then(|id| vis_meta.get(id))
                         {
                             Some((vis, owner)) => scope.can_access(*vis, owner.as_ref()),
-                            None => true, // not in DB → final SQLite filter handles it
+                            None => false,
                         };
                         (idx, visible)
                     })
@@ -512,14 +529,6 @@ impl CerebroCortex {
             };
         let (activated, events) = spread_events(&storage.graph.graph, &seeds, &visible_nodes);
 
-        // The walk is part of the memory act: stamp the links spreading
-        // actually used, so link decay and the fragmentation watchdog's
-        // never_traversed_links_pct measure real usage (the colony's 4/4
-        // "exactly 100.0%" finding — the write half was never wired). SQLite
-        // is the source of truth; the in-memory copy picks the stamps up on
-        // its next rebuild (cross-process refresh / restart), so recall stays
-        // on the read guard with no new lock contention. (Events can repeat
-        // an edge — stamping dedups; the trace keeps the repeats.)
         let mut stamped: std::collections::HashSet<petgraph::graph::EdgeIndex> =
             std::collections::HashSet::new();
         let walked_keys: Vec<(MemoryId, MemoryId, crate::types::LinkType)> = events
@@ -530,10 +539,12 @@ impl CerebroCortex {
             .collect();
         storage.sqlite.record_traversals(&walked_keys).await?;
 
-        // The wire-ready trace: node indices → memory ids.
+        // Wire-ready trace filtered strictly to `visible_nodes` (`H-11`).
+        let is_vis = |idx: NodeIndex| visible_nodes.get(&idx).copied().unwrap_or(false);
         let id_of = |idx: NodeIndex| storage.graph.graph.node_weight(idx).cloned();
         let trace_events: Vec<RecallTraceEvent> = events
             .iter()
+            .filter(|e| is_vis(e.source) && is_vis(e.target))
             .filter_map(|e| {
                 Some(RecallTraceEvent {
                     hop: e.hop,
@@ -549,6 +560,7 @@ impl CerebroCortex {
         let sims_map: HashMap<MemoryId, f32> = candidates.into_iter().collect();
         let assoc_map: HashMap<MemoryId, f32> = activated
             .into_iter()
+            .filter(|&(idx, _)| is_vis(idx))
             .filter_map(|(idx, score)| {
                 storage
                     .graph
@@ -661,6 +673,10 @@ impl CerebroCortex {
         k: usize,
         scope: VisibilityScope,
     ) -> Result<Vec<VisionHit>> {
+        if k == 0 {
+            return Ok(vec![]);
+        }
+        let k = k.min(200);
         if self.vision_embed {
             let qvec = match &query {
                 VisionQuery::Text(t) => crate::vision::clip_embed_text(t.clone()).await,
@@ -669,7 +685,11 @@ impl CerebroCortex {
             match qvec {
                 Ok(qvec) => {
                     let storage = self.storage.read().await;
-                    let cands = storage.vector.vision_search(&qvec, k * 3).await?;
+                    let (scope_sql, scope_params) = scope.sql_filter();
+                    let cands = storage
+                        .vector
+                        .vision_search(&qvec, k.saturating_mul(3), scope_sql, &scope_params)
+                        .await?;
                     if !cands.is_empty() {
                         let ids: Vec<MemoryId> =
                             cands.iter().map(|(id, _, _)| id.clone()).collect();
@@ -758,6 +778,9 @@ impl CerebroCortex {
         _target: MemoryId,
         link: AssociativeLink,
     ) -> Result<()> {
+        if link.source_id == link.target_id {
+            anyhow::bail!("associate: self-loop refused ({})", link.source_id.0);
+        }
         let mut storage = self.storage.write().await;
         // Cross-process graph freshness (CB-003): without this, an id the
         // OTHER front-end just committed fails the existence guard below with
