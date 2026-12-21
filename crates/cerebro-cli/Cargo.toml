@@ -9,8 +9,12 @@ license.workspace = true
 name = "cerebro"
 path = "src/main.rs"
 
+[features]
+default    = ["embeddings"]
+embeddings = ["cerebro/embeddings"]
+
 [dependencies]
-cerebro          = { path = "../cerebro" }
+cerebro          = { path = "../cerebro", default-features = false }
 tokio.workspace  = true
 clap.workspace   = true
 serde.workspace  = true

@@ -34,8 +34,8 @@ jobs:
       - name: Lint workspace (zero warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Check Nano tier (no-default-features / FTS5-only)
-        run: cargo check -p cerebro --no-default-features --locked
+      - name: Check Nano tier (no-default-features / FTS5-only across lib + binaries)
+        run: cargo check -p cerebro -p cerebro-mcp -p cerebro-api -p cerebro-cli --no-default-features --locked
 
       - name: Run workspace test suite
         run: cargo test --workspace --locked

@@ -112,11 +112,11 @@ fn tool_schema(name: &str) -> Value {
                     "visibility": {
                         "type": "string",
                         "enum": ["private", "shared", "thread"],
-                        "description": "Change visibility. share_memory stays the deliberate publish act; privatizing an owner-less memory requires set_agent_id (else it would be visible to no one)."
+                        "description": "Change visibility. share_memory stays the deliberate publish act; privatizing an owner-less memory requires set_agent_id equal to the caller (else it would be visible to no one)."
                     },
                     "set_agent_id": {
                         "type": "string",
-                        "description": "Re-attribute ownership (e.g. heal an agent_id-null record). Caller-stamped for model calls — a model can only claim to itself."
+                        "description": "Claim an owner-less memory to the caller. Must equal agent_id (system-stamped). Cannot reassign an owned memory or another identity — use share_memory to transfer."
                     }
                 },
                 "required": ["memory_id"]
@@ -318,12 +318,13 @@ fn tool_schema(name: &str) -> Value {
 
         "export_memories" => json!({
             "name": "export_memories",
-            "description": "Export memories as JSON. Optionally filter by type.",
+            "description": "Export memories as JSON. Optionally filter by type or creation cutoff.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "memory_type": { "type": "string", "enum": ["episodic","semantic","procedural","affective","prospective","schematic"] },
                     "limit":       { "type": "integer", "description": "Max results (default: 1000)" },
+                    "since":       { "type": "string", "description": "Optional RFC3339 timestamp; return only memories created strictly after this instant (newest first)" },
                     "agent_id":    { "type": "string" }
                 },
                 "required": []
@@ -373,11 +374,14 @@ fn tool_schema(name: &str) -> Value {
                 "properties": {
                     "content":      { "type": "string" },
                     "to_agent_id":   { "type": "string" },
-                    "from_agent_id": { "type": "string" },
+                    "from_agent_id": {
+                        "type": "string",
+                        "description": "Ignored. Sender is the stamped caller (agent_id)."
+                    },
                     "thread_id":     { "type": "string" },
                     "agent_id":      { "type": "string" }
                 },
-                "required": ["content","to_agent_id"]
+                "required": ["content","to_agent_id","agent_id"]
             }
         }),
 
