@@ -104,6 +104,7 @@ All Cerebro calls for this repo use **`agent_id="FORGE"`**:
 | [`docs/UI-DESIGN.md`](docs/UI-DESIGN.md) | **Lucida 5-lens web (`ui-web/`) & native (`ui-slint/`) observatory charter** |
 | [`docs/MAKEOVER_REVIEW_AND_JEPA_PLAN.md`](docs/MAKEOVER_REVIEW_AND_JEPA_PLAN.md) | **Master Makeover, Backup & JEPA Pre-Flight Alignment Plan (`PF-01..PF-10`)** |
 | [`docs/reviews/2026-12-21-FULL-REVIEW.md`](docs/reviews/2026-12-21-FULL-REVIEW.md) | **7-Lane Adversarially Verified Full Codebase Review (`C-01..L-10`, `J-M1..J-S5`)** |
+| [`docs/jepa/GROUNDING_MAP.md`](docs/jepa/GROUNDING_MAP.md) | **Locked post-`S2` Micro-JEPA struct/wire/numerical contract (`J0`–`J4`)** |
 | [`docs/ideas/JEPA/`](docs/ideas/JEPA/) | **RFC-JEPA-00..04 Micro-JEPA specifications** |
 
 ---
