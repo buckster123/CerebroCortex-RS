@@ -61,6 +61,10 @@ pub struct CerebroCortex {
     /// Whether CLIP visual embedding is active (tier-gated on text-embeddings, env
     /// `CEREBRO_VISION_EMBED` override). Off → search_vision uses caption/FTS recall.
     pub vision_embed: bool,
+    /// Micro-JEPA runtime configuration (`RFC-JEPA-04` §3).
+    pub jepa_config: crate::config::JepaConfig,
+    /// Lock-free Micro-JEPA model snapshot (`PF-07` — nanosecond `Arc::clone`, never held across `.await`).
+    pub jepa: std::sync::RwLock<Arc<crate::jepa::JepaRegistry>>,
     // Engines
     pub thalamus: GatingEngine,
     pub amygdala: AffectEngine,
@@ -75,11 +79,22 @@ pub struct CerebroCortex {
 
 impl CerebroCortex {
     pub async fn new(config: Config) -> Result<Self> {
+        let jepa_config = crate::config::JepaConfig::from_env(&config.embed_model);
+        Self::new_with_jepa(config, jepa_config).await
+    }
+
+    pub async fn new_with_jepa(
+        config: Config,
+        jepa_config: crate::config::JepaConfig,
+    ) -> Result<Self> {
         let vision_embed = vision_embed_enabled(&config);
         let storage = StorageCoordinator::new(&config).await?;
+        let initial_jepa = load_jepa_registry_from_sqlite(&storage.sqlite, &jepa_config).await;
         Ok(Self {
             storage: Arc::new(RwLock::new(storage)),
             vision_embed,
+            jepa_config,
+            jepa: std::sync::RwLock::new(Arc::new(initial_jepa)),
             thalamus: GatingEngine::new(),
             amygdala: AffectEngine::new(),
             temporal: SemanticEngine::new(),
@@ -90,6 +105,25 @@ impl CerebroCortex {
             neocortex: SchemaEngine::new(),
             dream: DreamEngine::from_env_with_anthropic(config.anthropic_key),
         })
+    }
+
+    /// Nanosecond lock-free clone of the current Micro-JEPA registry (`PF-07`).
+    pub fn jepa_snapshot(&self) -> Arc<crate::jepa::JepaRegistry> {
+        self.jepa.read().expect("jepa registry poisoned").clone()
+    }
+
+    /// Swap a freshly-trained `AssociativeJepaState` into memory after persisting to SQLite.
+    pub async fn publish_associative_jepa(&self, state: crate::jepa::AssociativeJepaState) {
+        let step_count = state.step_count;
+        self.storage
+            .write()
+            .await
+            .note_jepa_step(crate::jepa::MODEL_KEY_ASSOCIATIVE, step_count);
+        let mut guard = self.jepa.write().expect("jepa registry poisoned");
+        let mut next = (**guard).clone();
+        next.enabled = self.jepa_config.enabled;
+        next.associative = Some(Arc::new(state));
+        *guard = Arc::new(next);
     }
 
     // -----------------------------------------------------------------------
@@ -416,7 +450,19 @@ impl CerebroCortex {
     pub async fn refresh_graph_if_stale(&self) -> Result<()> {
         let stale = self.storage.read().await.graph_is_stale().await?;
         if stale {
-            self.storage.write().await.refresh_graph().await?;
+            let pending_jepa = {
+                let mut storage = self.storage.write().await;
+                storage.refresh_graph().await?;
+                storage.take_pending_jepa_reload()
+            };
+            if self.jepa_config.enabled && pending_jepa.contains(crate::jepa::MODEL_KEY_ASSOCIATIVE)
+            {
+                let fresh = {
+                    let storage = self.storage.read().await;
+                    load_jepa_registry_from_sqlite(&storage.sqlite, &self.jepa_config).await
+                };
+                *self.jepa.write().expect("jepa registry poisoned") = Arc::new(fresh);
+            }
         }
         Ok(())
     }
@@ -986,4 +1032,40 @@ fn vision_embed_enabled(config: &Config) -> bool {
             _ => true,
         },
     }
+}
+
+async fn load_jepa_registry_from_sqlite(
+    sqlite: &crate::storage::SqliteStore,
+    jepa_config: &crate::config::JepaConfig,
+) -> crate::jepa::JepaRegistry {
+    if !jepa_config.enabled {
+        return crate::jepa::JepaRegistry::disabled();
+    }
+    let mut reg = crate::jepa::JepaRegistry {
+        enabled: true,
+        associative: None,
+    };
+    match sqlite
+        .load_jepa_model(crate::jepa::MODEL_KEY_ASSOCIATIVE)
+        .await
+    {
+        Ok(Some(rec)) => {
+            if rec.embed_model_id != jepa_config.embed_model_id {
+                tracing::warn!(
+                    "jepa_models '{}' embed_model_id '{}' != active '{}' — ignoring stale weights until next Dream training",
+                    rec.model_key,
+                    rec.embed_model_id,
+                    jepa_config.embed_model_id
+                );
+                return reg;
+            }
+            match crate::jepa::AssociativeJepaState::from_record(&rec) {
+                Ok(state) => reg.associative = Some(Arc::new(state)),
+                Err(e) => tracing::warn!("failed to decode jepa_models '{}': {e}", rec.model_key),
+            }
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("failed to query jepa_models: {e}"),
+    }
+    reg
 }

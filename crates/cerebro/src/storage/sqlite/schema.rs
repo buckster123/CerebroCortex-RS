@@ -594,6 +594,30 @@ CREATE TABLE IF NOT EXISTS graph_layout (
     FOREIGN KEY (memory_id) REFERENCES memories(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS jepa_models (
+    model_key       TEXT PRIMARY KEY,
+    embed_model_id  TEXT NOT NULL,
+    embed_dim       INTEGER NOT NULL,
+    arch_version    INTEGER NOT NULL DEFAULT 1,
+    step_count      INTEGER NOT NULL DEFAULT 0,
+    ema_loss        REAL NOT NULL DEFAULT 0.0,
+    ema_surprise    REAL NOT NULL DEFAULT 0.35,
+    var_surprise    REAL NOT NULL DEFAULT 0.04,
+    weights_blob    BLOB NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS procedure_outcomes (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    procedure_id      TEXT NOT NULL,
+    agent_id          TEXT,
+    context_embedding BLOB,
+    success           INTEGER NOT NULL,
+    created_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_proc_outcomes_proc ON procedure_outcomes(procedure_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     id UNINDEXED,
     content,
