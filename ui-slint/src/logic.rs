@@ -208,7 +208,10 @@ mod tests {
         let (x, y, rim) = field_pos(None, "no-embedding");
         assert!(rim);
         let r = (x * x + (y / 0.72) * (y / 0.72)).sqrt();
-        assert!((WORLD * 1.35 - 1.0..=WORLD * 1.35 + 121.0).contains(&r), "r = {r}");
+        assert!(
+            (WORLD * 1.35 - 1.0..=WORLD * 1.35 + 121.0).contains(&r),
+            "r = {r}"
+        );
     }
 
     #[test]
@@ -231,8 +234,9 @@ mod tests {
 
     #[test]
     fn prep_trace_groups_hops_and_keeps_honest_totals() {
-        let index: HashMap<String, usize> =
-            [("a", 0), ("b", 1), ("c", 2)].map(|(k, v)| (k.to_string(), v)).into();
+        let index: HashMap<String, usize> = [("a", 0), ("b", 1), ("c", 2)]
+            .map(|(k, v)| (k.to_string(), v))
+            .into();
         let pos = vec![(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)];
         let seeds = vec![("a".to_string(), 0.9)];
         let events = vec![

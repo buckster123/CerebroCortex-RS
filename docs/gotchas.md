@@ -46,3 +46,4 @@
 ## Build & Deployment
 
 - **Don't cross-compile ARM64 Pi 5 binaries from x86_64 unless verified static.** Build natively on the Pi 5 (`cargo build --release -p cerebro-mcp`, ~2 min on Cortex-A76) and keep `Cargo.lock` committed (`D14`).
+- **Don't trust `ldd` alone for `ui-slint` CI apt dependencies.** `yeslogic-fontconfig-sys` (pulled by Slint/femtovg) dlopens fontconfig at runtime (invisible in `ldd`), while its `build.rs` still invokes `pkg-config fontconfig` at compile time — headless Ubuntu CI runners require `libfontconfig1-dev` (`pkg-config`). Also prefer `slice.as_chunks::<4>().0` over `slice.chunks_exact(4)` for `f32` byte codecs (`clippy::chunks_exact_to_as_chunks` on Rust 1.100+).

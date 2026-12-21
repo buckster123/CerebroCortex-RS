@@ -66,18 +66,19 @@ BACKLOG.md          # Active slice ledger (S0..S2d remediation + J0..J4 Micro-JE
 Every PR must pass offline with zero warnings:
 
 ```bash
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --release --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --release --workspace --locked
 ```
-*(Once Slice `S1` lands isolated `rustfmt`, prepend `cargo fmt --all -- --check`.)*
 
-Backup & live smoke commands:
+Backup, install & live smoke commands:
 ```bash
 ./scripts/backup-cerebro.sh --tag pre-work
+./scripts/install-local.sh --check
 printf '{"jsonrpc":"2.0","id":0,"method":"server/discover","params":{}}\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n' | cargo run -q -p cerebro-mcp
 ```
-*(Remember: `~/.gemini/config/mcp_config.json` runs `target/release/cerebro-mcp` and `agentd` runs `/usr/local/bin/cerebro-{mcp,api}` — rebuild `--release` after MCP/daemon edits so callers don't hit stale binaries!)*
+*(Remember: `~/.gemini/config/mcp_config.json` runs `target/release/cerebro-mcp`, `PATH` resolves `~/.local/bin/cerebro-mcp`, and `agentd` runs `/usr/local/bin/cerebro-{mcp,api}` — run `./scripts/install-local.sh` after MCP/daemon edits so callers don't hit stale binaries!)*
 
 ---
 
