@@ -4480,3 +4480,222 @@ mod jepa_j4_cerebellum_vision_and_telemetry {
         );
     }
 }
+
+// ============================================================================
+// Gate L1: Waking Layer-5 Apical-Basal Coincidence Integration in `recall`
+// ============================================================================
+mod l5_l1_apical_basal_recall {
+    use cerebro::{
+        config::{Config, JepaConfig, L5Config, EMBEDDING_DIM},
+        jepa::l2_normalize_checked,
+        models::AssociativeLink,
+        types::{AgentId, LinkType, MemoryType, VisibilityScope},
+        CerebroCortex,
+    };
+    use tempfile::TempDir;
+
+    fn blend(a0: usize, w0: f32, a1: usize, w1: f32) -> Vec<f32> {
+        let mut v = vec![0.0f32; EMBEDDING_DIM];
+        v[a0] = w0;
+        v[a1] = w1;
+        l2_normalize_checked(&v).unwrap()
+    }
+
+    fn axis(idx: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; EMBEDDING_DIM];
+        v[idx] = 1.0;
+        v
+    }
+
+    #[tokio::test]
+    async fn l5_apical_goal_and_trajectory_disambiguate_without_offtopic_hallucination() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("l5_recall.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 32,
+            ..JepaConfig::default()
+        };
+        let l5_cfg = L5Config {
+            enabled: true,
+            apical_gain: 0.30,
+            basal_floor: 0.22,
+            ..L5Config::default()
+        };
+        let cortex = CerebroCortex::new_with_jepa_and_l5(cfg, jepa_cfg, l5_cfg)
+            .await
+            .unwrap();
+        let bob = VisibilityScope::for_agent(AgentId("BOB".into()));
+        let alice = VisibilityScope::for_agent(AgentId("ALICE".into()));
+
+        // Shared query axis 0 (`q_vec = axis(0)`):
+        // - `mem_python`: cos(q, mem_python) = 0.7071 (axis 0 + axis 2), slightly higher salience (0.64) -> wins baseline!
+        // - `mem_rust`:   cos(q, mem_rust)   = 0.7071 (axis 0 + axis 1), salience 0.60 -> trails baseline without apical tuft!
+        // - `mem_offtopic`: cos(q, mem_offtopic) = 0.12 (<= basal_floor 0.22!), aligned 0.99 with axis 1 (Bob's goal!),
+        //   and graph-linked to `mem_python` so spreading activation brings it into the candidate set.
+        let q_vec = axis(0);
+        let vec_rust = blend(0, 1.0, 1, 1.0);
+        let vec_python = blend(0, 1.0, 2, 1.0);
+        let vec_offtopic = blend(0, 0.12, 1, 0.9928);
+        let vec_rust_goal = axis(1);
+
+        let mem_python = cortex
+            .remember(
+                "serialize framing buffers using python asyncio streams",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.64),
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+        let mem_rust = cortex
+            .remember(
+                "serialize framing buffers using rust tokio codec",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.60),
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+        let mem_offtopic = cortex
+            .remember(
+                "unrelated rust cargo workspace license header note",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.55),
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&mem_python.id, &vec_python)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&mem_rust.id, &vec_rust)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&mem_offtopic.id, &vec_offtopic)
+                .await
+                .unwrap();
+        }
+        cortex
+            .associate(
+                mem_python.id.clone(),
+                mem_offtopic.id.clone(),
+                AssociativeLink::new(
+                    mem_python.id.clone(),
+                    mem_offtopic.id.clone(),
+                    LinkType::Semantic,
+                    0.6,
+                ),
+            )
+            .await
+            .unwrap();
+
+        // 1. Baseline before any Bob goal/trajectory: `mem_python` leads `mem_rust`.
+        let (base_hits, base_trace) = cortex
+            .recall_with_embedding("zz_ambiguous_framing_zz", Some(&q_vec), 5, bob.clone())
+            .await
+            .unwrap();
+        assert_eq!(base_hits[0].0.id, mem_python.id);
+        assert!(base_trace.apical_bursts.is_empty());
+
+        // 2. Bob sets an active Prospective goal on Rust (`axis(1)`) and records a Rust working-trajectory step.
+        let bob_intent = cortex
+            .prefrontal
+            .store_intention(
+                &cortex,
+                "migrate gateway framing layer to pure rust crates",
+                vec![],
+                0.85,
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&bob_intent.id, &vec_rust_goal)
+                .await
+                .unwrap();
+        }
+        cortex
+            .remember_with_embedding(
+                "inspecting rust workspace dependencies for gateway",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.50),
+                bob.clone(),
+                vec_rust_goal.clone(),
+            )
+            .await
+            .unwrap();
+
+        // 3. Now Bob runs the exact same query: L5 apical-basal coincidence boosts `mem_rust` to #1,
+        //    records `mem_rust` in `trace.apical_bursts`, keeps scores clamped in [0.0, 1.0],
+        //    AND leaves `mem_offtopic` (`basal = 0.12 <= 0.22`) at `g_l5 == 1.0` (absent from `apical_bursts`)!
+        let (bob_hits, bob_trace) = cortex
+            .recall_with_embedding("zz_ambiguous_framing_zz", Some(&q_vec), 5, bob.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            bob_hits[0].0.id, mem_rust.id,
+            "L5 apical coincidence must promote goal-aligned mem_rust to #1"
+        );
+        for (_, score) in &bob_hits {
+            assert!(
+                (0.0..=1.0).contains(score),
+                "wire score must stay in [0, 1]: {score}"
+            );
+        }
+        assert!(
+            bob_trace
+                .apical_bursts
+                .iter()
+                .any(|(id, g)| *id == mem_rust.id && *g > 1.10),
+            "RecallTrace.apical_bursts must log mem_rust burst, got {:?}",
+            bob_trace.apical_bursts
+        );
+        assert!(
+            bob_trace
+                .apical_bursts
+                .iter()
+                .all(|(id, _)| *id != mem_offtopic.id),
+            "anti-hallucination gate: sub-basal mem_offtopic (cos=0.12 <= 0.22) must never receive apical burst"
+        );
+
+        // 4. Multi-agent isolation: Alice and unscoped Global calls must NOT inherit Bob's apical tuft!
+        let (alice_hits, alice_trace) = cortex
+            .recall_with_embedding("zz_ambiguous_framing_zz", Some(&q_vec), 5, alice)
+            .await
+            .unwrap();
+        assert_eq!(alice_hits[0].0.id, mem_python.id);
+        assert!(alice_trace.apical_bursts.is_empty());
+
+        let (_, global_trace) = cortex
+            .recall_with_embedding(
+                "zz_ambiguous_framing_zz",
+                Some(&q_vec),
+                5,
+                VisibilityScope::global(),
+            )
+            .await
+            .unwrap();
+        assert!(global_trace.apical_bursts.is_empty());
+    }
+}

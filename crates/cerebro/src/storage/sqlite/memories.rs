@@ -987,4 +987,79 @@ impl SqliteStore {
         }
         Ok(out)
     }
+
+    /// Fetch up to `limit` unit-norm embeddings of active unresolved `Prospective`
+    /// intentions for Layer-5 apical goal amplification (`L1`, `D16`).
+    ///
+    /// When `scope.agent_id` is set, restricts to the caller's own intentions or
+    /// shared intentions explicitly addressed via `to:{caller}` (`HADRON` #1).
+    pub async fn get_open_intention_embeddings(
+        &self,
+        scope: &VisibilityScope,
+        expected_dim: usize,
+        limit: usize,
+    ) -> Result<Vec<Vec<f32>>> {
+        if limit == 0 || expected_dim == 0 {
+            return Ok(Vec::new());
+        }
+        let expected_bytes = (expected_dim * std::mem::size_of::<f32>()) as i64;
+        let fetch_cap = limit.saturating_mul(6).max(24) as i64;
+        let (scope_sql, scope_params) = scope.sql_filter();
+        let sql = format!(
+            "SELECT agent_id, tags, embedding FROM memories \
+             WHERE memory_type = 'prospective' AND deleted_at IS NULL \
+               AND embedding IS NOT NULL AND length(embedding) = ? \
+               AND {scope_sql} \
+             ORDER BY salience DESC, created_at DESC LIMIT ?"
+        );
+
+        let conn = self.conn.lock().await;
+        let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&expected_bytes];
+        for p in &scope_params {
+            dp.push(p);
+        }
+        dp.push(&fetch_cap);
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+
+        let caller_str = scope.agent_id.as_ref().map(|a| a.0.as_str());
+        let to_caller_tag = caller_str.map(|c| format!("to:{c}"));
+        let mut out = Vec::with_capacity(limit);
+
+        for row in rows {
+            if out.len() >= limit {
+                break;
+            }
+            let (owner_opt, tags_json, blob) = row?;
+            let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            if tags
+                .iter()
+                .any(|t| t == "status:resolved" || t == "undo_snapshot")
+            {
+                continue;
+            }
+            if let Some(caller) = caller_str {
+                let owned = owner_opt.as_deref() == Some(caller);
+                let addressed = to_caller_tag
+                    .as_ref()
+                    .is_some_and(|tag| tags.iter().any(|t| t == tag));
+                if !owned && !addressed {
+                    continue;
+                }
+            }
+            let vec = crate::storage::vector::blob_to_vec(&blob);
+            if let Some(unit) = crate::jepa::l2_normalize_checked(&vec) {
+                out.push(unit);
+            }
+        }
+
+        Ok(out)
+    }
 }

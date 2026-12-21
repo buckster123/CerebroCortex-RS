@@ -29,6 +29,10 @@ pub struct RecallTrace {
     /// keeps `seeds` and `activated` strictly 2-tuples for `ui-slint` compatibility).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jepa_seeds: Vec<(MemoryId, f32)>,
+    /// Additive sibling list of Layer-5 apical-basal coincidence burst multipliers
+    /// (`g_l5 > 1.05`) applied to returned top-k memories (`L1`, `J-S5`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apical_bursts: Vec<(MemoryId, f32)>,
     pub events: Vec<RecallTraceEvent>,
     pub activated: Vec<(MemoryId, f32)>,
 }
@@ -846,9 +850,10 @@ impl CerebroCortex {
                     .map(|id| (id.clone(), score))
             })
             .collect();
-        let trace = RecallTrace {
+        let mut trace = RecallTrace {
             seeds: trace_seeds,
             jepa_seeds: trace_jepa_seeds,
+            apical_bursts: Vec::new(),
             events: trace_events,
             activated: assoc_map.iter().map(|(id, s)| (id.clone(), *s)).collect(),
         };
@@ -860,9 +865,18 @@ impl CerebroCortex {
             }
         }
 
+        let apical_tuft = self.assemble_apical_tuft(&storage.sqlite, &scope).await?;
+        let emb_map = if qv_norm.is_some() || apical_tuft.is_some() {
+            storage
+                .sqlite
+                .get_embeddings_by_ids(&all_ids, crate::config::EMBEDDING_DIM)
+                .await?
+        } else {
+            HashMap::new()
+        };
+
         // Confidence-discounted `effective_vector_sim` across all candidates (`RFC-JEPA-02` §1, `PF-05`).
-        if let (Some(ref qv), Some((ref pred_heads, gamma, dim))) = (&qv_norm, &jepa_pred) {
-            let emb_map = storage.sqlite.get_embeddings_by_ids(&all_ids, *dim).await?;
+        if let Some(ref qv) = qv_norm {
             for id in &all_ids {
                 if let Some(raw_m) = emb_map.get(id) {
                     if let Some(sm) = crate::jepa::l2_normalize_checked(raw_m) {
@@ -870,12 +884,17 @@ impl CerebroCortex {
                         let direct = crate::storage::vector::cosine(qv, &sm)
                             .clamp(0.0, 1.0)
                             .max(base);
-                        let jepa_best = pred_heads
-                            .iter()
-                            .map(|h| crate::storage::vector::cosine(h, &sm))
-                            .fold(0.0f32, f32::max)
-                            .clamp(0.0, 1.0);
-                        sims_map.insert(id.clone(), direct.max(gamma * jepa_best));
+                        let eff = if let Some((ref pred_heads, gamma, _)) = jepa_pred {
+                            let jepa_best = pred_heads
+                                .iter()
+                                .map(|h| crate::storage::vector::cosine(h, &sm))
+                                .fold(0.0f32, f32::max)
+                                .clamp(0.0, 1.0);
+                            direct.max(gamma * jepa_best)
+                        } else {
+                            direct
+                        };
+                        sims_map.insert(id.clone(), eff);
                     }
                 }
             }
@@ -884,18 +903,26 @@ impl CerebroCortex {
         // 4. Bulk-load full nodes
         let nodes = storage.sqlite.get_memories_by_ids(&all_ids, &scope).await?;
 
-        // 5. Rank and return top-k
-        let ranked = self
+        // 5. Base prefrontal ranking + Layer-5 apical-basal coincidence amplification (`L1`, `D16`).
+        let base_ranked = self
             .prefrontal
             .rank_results(&nodes, Some(&sims_map), Some(&assoc_map));
+        let (ranked_l5, bursts) =
+            self.apply_l5_apical_ranking(base_ranked, &sims_map, &emb_map, apical_tuft.as_ref());
         let node_map: HashMap<MemoryId, MemoryNode> =
             nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
 
-        let mut results: Vec<(MemoryNode, f32)> = ranked
-            .into_iter()
-            .take(k)
-            .filter_map(|(id, score)| node_map.get(&id).map(|n| (n.clone(), score)))
-            .collect();
+        let mut results: Vec<(MemoryNode, f32)> = Vec::with_capacity(k.min(ranked_l5.len()));
+        for (id, wire_score) in ranked_l5.into_iter().take(k) {
+            if let Some(n) = node_map.get(&id) {
+                if let Some(&g_l5) = bursts.get(&id) {
+                    if g_l5 > 1.05 {
+                        trace.apical_bursts.push((id.clone(), g_l5));
+                    }
+                }
+                results.push((n.clone(), wire_score));
+            }
+        }
 
         // Reinforcement (ACT-R + FSRS) on returned top-k.
         let now = Utc::now();
@@ -1079,8 +1106,17 @@ impl CerebroCortex {
             }
         }
 
-        if let (Some(ref qv), Some((ref pred_heads, gamma, dim))) = (&qv_norm, &jepa_pred) {
-            let emb_map = storage.sqlite.get_embeddings_by_ids(&all_ids, *dim).await?;
+        let apical_tuft = self.assemble_apical_tuft(&storage.sqlite, &scope).await?;
+        let emb_map = if qv_norm.is_some() || apical_tuft.is_some() {
+            storage
+                .sqlite
+                .get_embeddings_by_ids(&all_ids, crate::config::EMBEDDING_DIM)
+                .await?
+        } else {
+            HashMap::new()
+        };
+
+        if let Some(ref qv) = qv_norm {
             for id in &all_ids {
                 if let Some(raw_m) = emb_map.get(id) {
                     if let Some(sm) = crate::jepa::l2_normalize_checked(raw_m) {
@@ -1088,25 +1124,32 @@ impl CerebroCortex {
                         let direct = crate::storage::vector::cosine(qv, &sm)
                             .clamp(0.0, 1.0)
                             .max(base);
-                        let jepa_best = pred_heads
-                            .iter()
-                            .map(|h| crate::storage::vector::cosine(h, &sm))
-                            .fold(0.0f32, f32::max)
-                            .clamp(0.0, 1.0);
-                        sims_map.insert(id.clone(), direct.max(gamma * jepa_best));
+                        let eff = if let Some((ref pred_heads, gamma, _)) = jepa_pred {
+                            let jepa_best = pred_heads
+                                .iter()
+                                .map(|h| crate::storage::vector::cosine(h, &sm))
+                                .fold(0.0f32, f32::max)
+                                .clamp(0.0, 1.0);
+                            direct.max(gamma * jepa_best)
+                        } else {
+                            direct
+                        };
+                        sims_map.insert(id.clone(), eff);
                     }
                 }
             }
         }
 
         let nodes = storage.sqlite.get_memories_by_ids(&all_ids, &scope).await?;
-        let ranked = self
+        let base_ranked = self
             .prefrontal
             .rank_results(&nodes, Some(&sims_map), Some(&assoc_map));
+        let (ranked_l5, _bursts) =
+            self.apply_l5_apical_ranking(base_ranked, &sims_map, &emb_map, apical_tuft.as_ref());
         let node_map: HashMap<MemoryId, MemoryNode> =
             nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
 
-        Ok(ranked
+        Ok(ranked_l5
             .into_iter()
             .take(k)
             .filter_map(|(id, score)| {
@@ -1114,6 +1157,117 @@ impl CerebroCortex {
                 node_map.get(&id).map(|n| (n.clone(), score, raw_sim))
             })
             .collect())
+    }
+
+    /// Assemble the Layer-5 apical tuft context bundle (`L1`, `D16`):
+    /// - Agent's live working trajectory $\bar{s}_{\text{ctx}}$ (scoped `agent_id.is_some()` calls only!)
+    ///   plus 1-step `TemporalNext` JEPA lookahead when `associative_v1` has $\gamma_{\text{mat}} > 0$.
+    /// - Up to 4 active unresolved `Prospective` intention embeddings in `scope`.
+    async fn assemble_apical_tuft(
+        &self,
+        sqlite: &crate::storage::SqliteStore,
+        scope: &VisibilityScope,
+    ) -> Result<Option<crate::activation::ApicalTuftContext>> {
+        if !self.l5_config.enabled || self.l5_config.apical_gain <= 0.0 {
+            return Ok(None);
+        }
+        let dim = crate::config::EMBEDDING_DIM;
+
+        // Multi-agent guard (`MSG-002` §1 L1): never share an anonymous trajectory bucket across
+        // unscoped (`agent_id == None`) calls or global tests.
+        let traj_ctx = if scope.agent_id.is_some() {
+            self.trajectory
+                .lock()
+                .expect("trajectory mutex poisoned")
+                .peek_context_vector(&scope.agent_id, Utc::now(), dim)
+        } else {
+            None
+        };
+
+        let (traj_pred_heads, gamma_mat) = match traj_ctx {
+            Some(ref ctx) if self.jepa_config.enabled => {
+                if let Some(st) = self
+                    .jepa_snapshot()
+                    .ready_associative(self.jepa_config.min_steps)
+                {
+                    let g = st.maturity_gamma();
+                    if g > 0.0 && st.predictor.embed_dim == ctx.len() {
+                        let heads = st
+                            .predictor
+                            .predict(ctx, crate::jepa::TransitionCondition::TemporalNext);
+                        (heads, g)
+                    } else {
+                        (Vec::new(), 0.0)
+                    }
+                } else {
+                    (Vec::new(), 0.0)
+                }
+            }
+            _ => (Vec::new(), 0.0),
+        };
+
+        let goal_vecs = if scope.agent_id.is_some() {
+            sqlite.get_open_intention_embeddings(scope, dim, 4).await?
+        } else {
+            Vec::new()
+        };
+
+        let tuft = crate::activation::ApicalTuftContext {
+            traj_ctx,
+            traj_pred_heads,
+            gamma_mat,
+            goal_vecs,
+        };
+        if tuft.is_active() {
+            Ok(Some(tuft))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Multiply `base_ranked` scores by $g_{\text{L5}}(B_m, A_m)$, sort by the unclamped
+    /// product so tie-breaking stays strictly monotonic above `1.0`, and clamp emitted
+    /// wire scores to `[0.0, 1.0]` (`MSG-003` Refinement #2).
+    fn apply_l5_apical_ranking(
+        &self,
+        base_ranked: Vec<(MemoryId, f32)>,
+        sims_map: &HashMap<MemoryId, f32>,
+        emb_map: &HashMap<MemoryId, Vec<f32>>,
+        apical_tuft: Option<&crate::activation::ApicalTuftContext>,
+    ) -> (Vec<(MemoryId, f32)>, HashMap<MemoryId, f32>) {
+        let Some(tuft) = apical_tuft else {
+            return (base_ranked, HashMap::new());
+        };
+        let gain = self.l5_config.apical_gain;
+        let floor = self.l5_config.basal_floor;
+        let mut bursts: HashMap<MemoryId, f32> = HashMap::new();
+        let mut rescored: Vec<(usize, MemoryId, f32, f32)> = base_ranked
+            .into_iter()
+            .enumerate()
+            .map(|(orig_idx, (id, base_score))| {
+                let basal = sims_map.get(&id).copied().unwrap_or(0.0);
+                let g_l5 = emb_map
+                    .get(&id)
+                    .and_then(|raw| crate::jepa::l2_normalize_checked(raw))
+                    .map(|sm| {
+                        let apical = tuft.apical_signal(&sm);
+                        crate::activation::apical_burst_multiplier(basal, apical, gain, floor)
+                    })
+                    .unwrap_or(1.0);
+                if g_l5 > 1.0 {
+                    bursts.insert(id.clone(), g_l5);
+                }
+                let raw_score = base_score * g_l5;
+                (orig_idx, id, raw_score, raw_score.clamp(0.0, 1.0))
+            })
+            .collect();
+
+        rescored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        let ranked = rescored
+            .into_iter()
+            .map(|(_, id, _, wire)| (id, wire))
+            .collect();
+        (ranked, bursts)
     }
 
     /// Apply ACT-R + FSRS recall reinforcement to a chosen slice of mutable `MemoryNode`s
