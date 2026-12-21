@@ -1,0 +1,115 @@
+---
+description: "Project operating charter for CerebroCortex-RS — locked decisions, 5-crate architecture, dual-brain ops map, verification gate, FORGE exo-brain loop, and self-evolutionary maintenance rules."
+---
+
+# GEMINI.md — CerebroCortex-RS Agent & Developer Guide
+
+> **Agent Identity:** `FORGE` (⚒ — CerebroCortex-RS Cognitive Substrate Agent)
+> **Repository:** `buckster123/CerebroCortex-RS`
+> **Core Mission:** Pure-Rust brain-analogous AI memory substrate (ACT-R + FSRS + Collins & Loftus spreading activation + 8-phase Dream consolidation + Darwinian skill evolution + Lucida observatory + upcoming Micro-JEPA predictive layer) across MCP, REST, CLI, and native/web UI surfaces.
+
+Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
+
+**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D15`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
+
+Siblings: `../ApexOS-RS` (`agentd` `plugins.toml` host) · `../Hadron-RS` (`hadron-cerebro` out-of-process consumer) · `../Prefrontal-RS` (`/api/cortex` consumer) · Read-only reference: `../CerebroCortex` (Python original — **do NOT modify**).
+
+---
+
+## 1. What This Is
+
+`CerebroCortex-RS` stores six memory types (`episodic`, `semantic`, `procedural`, `affective`, `prospective`, `schematic`) across four durability layers (`sensory`, `working`, `long_term`, `cortex`) in a **single SQLite file** (`sqlite-vec` ANN + FTS5 BM25 fallback + rebuildable in-memory `petgraph`), served over a 67-tool MCP-over-stdio drop-in, an `axum` REST API + embedded **Lucida** 5-lens Canvas2D observatory, a `clap` CLI, and a native Slint observatory mirror.
+
+```text
+crates/
+  cerebro/          # Core library — types, models, ACT-R/FSRS/spreading math, 9 engines, SQLite/vec0/petgraph, ingest, vision
+  cerebro-mcp/      # `cerebro-mcp` — 67-tool JSON-RPC 2.0 MCP-over-stdio server (AGY & ApexOS drop-in)
+  cerebro-api/      # `cerebro-api` — axum 0.8 REST API (:8765) + embedded `ui-web/` Lucida observatory
+  cerebro-cli/      # `cerebro` — clap CLI for terminal inspection & administration
+ui-web/             # Lucida 5-lens web observatory (vanilla Canvas2D/JS/CSS, zero build step)
+ui-slint/           # `cerebro-ui` — native Slint mirror of Lucida (Atlas + Thought + Dashboard)
+docs/CHARTER.md     # Binding decisions D1-D15, scope fence, license & storage locks
+docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching any subsystem
+ARCHITECTURE.md     # Cognitive model, storage schema, engine pipeline, 8-phase dream reference
+BACKLOG.md          # Active slice ledger (S0..S2d remediation + J0..J4 Micro-JEPA)
+```
+
+---
+
+## 2. Locked Decisions (`docs/CHARTER.md` `D1`–`D15`)
+
+- **Single-File SQLite Truth (`D1`, `D2`):** SQLite (`WAL` + `busy_timeout`) is the single source of truth; `petgraph` and `memory_vectors` (`sqlite-vec` cosine ANN + FTS5 fallback) are derived caches. Write to SQLite first; cross-process sync uses `PRAGMA data_version`.
+- **Sacred 67-Tool MCP Contract (`D3`):** Hand-rolled newline-delimited JSON-RPC (`"2024-11-05"`), `stdout` strictly reserved for JSON-RPC frames (`tracing` $\rightarrow$ `stderr` only), `initialize` + `ping` handled inside the main loop (`initialized: bool` guard for `agy` CLI `server/discover` fallback).
+- **Honest Degrades & Nano Tier (`D4`):** Empty `CEREBRO_EMBED_MODEL=""` cleanly degrades to FTS5-only (~23 MB RSS); missing LLM credentials skip LLM dream phases honestly while running all algorithmic phases.
+- **Multi-Agent Read vs. Write Isolation (`D5`):** `Visibility::Shared` is the commons read default (`Private` requires `agent_id`), while mutating/destructive operations enforce write ownership (`agent_id` match) when scoped.
+- **Gemini-First Multi-Provider LLM/VLM (`D6`):** Google Gemini (`v1beta` `:streamGenerateContent?alt=sse` with `thought`-part filtering) and `ApexRouter` / OpenAI-compatible endpoints are primary LLM/VLM targets; Ollama (local VLM) and Anthropic remain optional providers.
+- **Pure-Rust Core & License Boundary (`D7`, `D8`):** Core crates (`cerebro`, `cerebro-mcp`, `cerebro-api`, `cerebro-cli`) stay 100% MIT/Apache-2.0 commercial-safe (`reqwest` `rustls-tls`, bundled `rusqlite` + `sqlite-vec`, `lopdf`). `ui-slint` (`cerebro-ui`) is an isolated desktop binary subject to Slint's license terms and never linked by core crates.
+- **Zero-Bloat Micro-JEPA (`D9`):** Latent predictive slices (`J1–J4`) use pure-Rust `f32` MLP math over frozen 384-dim `fastembed` vectors stored as `CJEP` blobs in `jepa_models` — zero `tch`/LibTorch/Python runtime bloat.
+- **Two Active Workstation Brains (`D10`):**
+  1. **AGY / Colony Dev Brain:** `CEREBRO_DATA_DIR=/home/andre/Projects/CerebroCortex/data`
+  2. **ApexOS `agentd` Service Brain (`:8765`):** `CEREBRO_DATA_DIR=/var/lib/agentd/cerebro`
+  *(Always run `scripts/backup-cerebro.sh --tag <label>` before schema migrations, bulk sweeps, or live binary swaps!)*
+
+---
+
+## 3. House Playbook & Git Discipline
+
+1. **Ask Prefrontal first** (`prefrontal` `search` / `colony_status`) before writing utilities that may exist in `~/Projects/`.
+2. **Contract first; docs travel with code.** Update `ARCHITECTURE.md`, `docs/CHARTER.md`, and `docs/gotchas.md` in the same PR as behavior changes.
+3. **Slices, not marathons.** Never commit directly to `main`. Cut one reviewable branch (`feat/…`, `fix/…`, `chore/…`, `docs/…`) off freshly-fetched `origin/main`. Never stack PRs onto feature branches. Open via `gh pr create` and let André merge unless explicitly told to merge. Never amend pushed commits or force-push.
+4. **Backup & spend discipline.** Run `scripts/backup-cerebro.sh` before touching live `cerebro.db` files. Paid LLM/VLM calls never auto-fire from `cargo test`. Never print secret values or commit `.env` / local IDE configs.
+
+---
+
+## 4. Verification & Ops Commands
+
+Every PR must pass offline with zero warnings:
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release --workspace
+```
+*(Once Slice `S1` lands isolated `rustfmt`, prepend `cargo fmt --all -- --check`.)*
+
+Backup & live smoke commands:
+```bash
+./scripts/backup-cerebro.sh --tag pre-work
+printf '{"jsonrpc":"2.0","id":0,"method":"server/discover","params":{}}\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n' | cargo run -q -p cerebro-mcp
+```
+*(Remember: `~/.gemini/config/mcp_config.json` runs `target/release/cerebro-mcp` and `agentd` runs `/usr/local/bin/cerebro-{mcp,api}` — rebuild `--release` after MCP/daemon edits so callers don't hit stale binaries!)*
+
+---
+
+## 5. Dynamic CerebroCortex Exo-Brain Protocol
+
+All Cerebro calls for this repo use **`agent_id="FORGE"`**:
+
+1. **Session Boot:** `cognitive_bootstrap(query="CerebroCortex-RS status slice progress", agent_id="FORGE", mode="standard")`.
+2. **During Work:** Capture durable *why*/*how* via `remember(..., agent_id="FORGE", visibility="shared", tags=["project:cerebrocortex-rs", ...])` and `associate()`.
+3. **Procedures & Grading:** Store reusable patterns with `store_procedure(...)` and **grade every exercised procedure** via `record_procedure_outcome(...)`.
+4. **Milestones & Wrap-Up:** `session_save(agent_id="FORGE", priority="HIGH", session_type="technical", ...)` + `store_intention` / `resolve_intention`.
+
+---
+
+## 6. Docs Map (Load On Demand)
+
+| File | Load when working on |
+|---|---|
+| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D15`, license boundary, scope fence** |
+| [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | **Cognitive math, SQLite schema, 9 engines, 8-phase Dream & 67-tool contract** |
+| [`BACKLOG.md`](BACKLOG.md) | **Active slice ledger (`S0..S2d` remediation + `J0..J4` Micro-JEPA)** |
+| [`docs/UI-DESIGN.md`](docs/UI-DESIGN.md) | **Lucida 5-lens web (`ui-web/`) & native (`ui-slint/`) observatory charter** |
+| [`docs/MAKEOVER_REVIEW_AND_JEPA_PLAN.md`](docs/MAKEOVER_REVIEW_AND_JEPA_PLAN.md) | **Master Makeover, Backup & JEPA Pre-Flight Alignment Plan (`PF-01..PF-10`)** |
+| [`docs/reviews/2026-12-21-FULL-REVIEW.md`](docs/reviews/2026-12-21-FULL-REVIEW.md) | **7-Lane Adversarially Verified Full Codebase Review (`C-01..L-10`, `J-M1..J-S5`)** |
+| [`docs/ideas/JEPA/`](docs/ideas/JEPA/) | **RFC-JEPA-00..04 Micro-JEPA specifications** |
+
+---
+
+## 7. Self-Evolutionary Charter Loop (MANDATORY — Unprompted)
+
+1. **Decision Locked or Amended** $\rightarrow$ Record a dated entry in `docs/CHARTER.md`, then sync `## 2` here in the same PR.
+2. **Failure / Sharp Edge Encountered** $\rightarrow$ Append a bold-lead **"don't do X"** invariant to `docs/gotchas.md` in the same PR.
+3. **Architecture / Command / Doc Drift** $\rightarrow$ Update `## 1`, `## 4`, or `## 6` in the same commit whenever crates, binaries, env vars, or docs change.
+4. **Anti-Bloat Governor** $\rightarrow$ Keep `GEMINI.md` under ~165 lines / 11 KB; never store session diaries, commit SHAs, or credentials here.

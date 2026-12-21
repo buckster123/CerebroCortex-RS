@@ -27,37 +27,12 @@ async fn main() -> Result<()> {
     info!("cerebro-mcp starting");
 
     let mut transport = StdioTransport::new();
+    let mut initialized = false;
 
-    // MCP initialize handshake (C-RS-006: guard on the method — a non-initialize
-    // first message must get a proper method_not_found, not an init response).
-    // CB-010: a malformed first frame is answered with a parse-error, not a crash.
-    let init_req = match transport.read().await? {
-        Frame::Value(v) => v,
-        Frame::Eof => {
-            info!("cerebro-mcp: stdin closed before initialize");
-            return Ok(());
-        }
-        Frame::ParseError(e) => {
-            tracing::error!("malformed initialize frame: {e}");
-            transport.write(&dispatch::parse_error()).await?;
-            // Without a valid initialize we cannot continue the handshake.
-            return Ok(());
-        }
-        Frame::Oversized { bytes } => {
-            tracing::error!("oversized initialize frame ({bytes} bytes) — refusing handshake");
-            transport.write(&dispatch::parse_error()).await?;
-            return Ok(());
-        }
-    };
-    let init_resp = if init_req["method"].as_str() == Some("initialize") {
-        dispatch::handle_initialize(&init_req)
-    } else {
-        tracing::warn!("first message was not 'initialize': {:?}", init_req["method"]);
-        dispatch::method_not_found(&init_req)
-    };
-    transport.write(&init_resp).await?;
-
-    // Main dispatch loop
+    // Main dispatch loop (C-RS-006: reject non-handshake calls until `initialize`
+    // has succeeded; handling `initialize` inside the loop lets clients that probe
+    // newer discovery methods like `server/discover` before falling back to
+    // `initialize` complete the handshake cleanly).
     loop {
         let msg = match transport.read().await {
             // Genuine IO error on stdin — the stream is gone; stop serving.
@@ -66,7 +41,12 @@ async fn main() -> Result<()> {
                 break;
             }
             // Clean client disconnect.
-            Ok(Frame::Eof) => break,
+            Ok(Frame::Eof) => {
+                if !initialized {
+                    info!("cerebro-mcp: stdin closed before initialize");
+                }
+                break;
+            }
             // CB-010: a single malformed frame is NOT fatal. Log, reply with a
             // JSON-RPC -32700 parse error, and keep the daemon alive for the
             // next frame instead of taking the whole memory subsystem down.
@@ -85,18 +65,9 @@ async fn main() -> Result<()> {
             Ok(Frame::Value(v)) => v,
         };
 
-        // Notifications carry no "id" — never send a response to them.
-        let is_notification = msg["id"].is_null()
-            || msg["method"].as_str().map(|m| m.starts_with("notifications/")).unwrap_or(false);
-        if is_notification { continue; }
-
-        let method = msg["method"].as_str().unwrap_or("").to_string();
-        let resp = match method.as_str() {
-            "tools/list" => dispatch::tools_list(&msg),
-            "tools/call" => dispatch::dispatch_tool(msg, Arc::clone(&brain)).await,
-            _ => dispatch::method_not_found(&msg),
-        };
-        transport.write(&resp).await?;
+        if let Some(resp) = dispatch::handle_frame(&mut initialized, msg, Arc::clone(&brain)).await {
+            transport.write(&resp).await?;
+        }
     }
 
     info!("cerebro-mcp exiting");
