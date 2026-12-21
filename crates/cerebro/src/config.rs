@@ -91,7 +91,10 @@ impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         Ok(Self {
             db_path: sqlite_db(),
-            anthropic_key: env::var("ANTHROPIC_API_KEY").ok(),
+            anthropic_key: env::var("ANTHROPIC_API_KEY")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             embed_model: env::var("CEREBRO_EMBED_MODEL")
                 .unwrap_or_else(|_| EMBED_MODEL.to_string()),
         })

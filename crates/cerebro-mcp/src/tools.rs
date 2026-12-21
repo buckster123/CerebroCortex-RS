@@ -217,17 +217,21 @@ fn tool_schema(name: &str) -> Value {
 
         "session_save" => json!({
             "name": "session_save",
-            "description": "Save a session summary to long-term episodic memory with priority and type tags. Used to create searchable session notes for FORGE and other agents.",
+            "description": "Save a session summary to long-term episodic memory with priority and type tags. Accepts `content` or `session_summary`, plus optional structured `key_discoveries`, `unfinished_business`, and `if_disoriented` handoff sections.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "content":      { "type": "string", "description": "Session summary content" },
-                    "priority":     { "type": "string", "enum": ["LOW","MEDIUM","HIGH","CRITICAL"], "description": "Priority tag (default: MEDIUM; case-insensitive)" },
-                    "session_type": { "type": "string", "description": "Session type tag e.g. technical, planning (default: general)" },
-                    "salience":     { "type": "number" },
-                    "agent_id":     { "type": "string" }
+                    "content":             { "type": "string", "description": "Session summary content" },
+                    "session_summary":     { "type": "string", "description": "Alias for `content` (Python CCBS parity)" },
+                    "key_discoveries":     { "anyOf": [{"type":"array","items":{"type":"string"}},{"type":"string"}], "description": "Durable findings from this session" },
+                    "unfinished_business": { "anyOf": [{"type":"array","items":{"type":"string"}},{"type":"string"}], "description": "Open work items for the next session" },
+                    "if_disoriented":      { "anyOf": [{"type":"array","items":{"type":"string"}},{"type":"string"}], "description": "Orientation pointers if the next session boots cold" },
+                    "priority":            { "type": "string", "enum": ["LOW","MEDIUM","HIGH","CRITICAL"], "description": "Priority tag (default: MEDIUM; case-insensitive)" },
+                    "session_type":        { "type": "string", "description": "Session type tag e.g. technical, planning (default: general)" },
+                    "salience":            { "type": "number" },
+                    "agent_id":            { "type": "string" }
                 },
-                "required": ["content"]
+                "required": []
             }
         }),
 

@@ -1239,16 +1239,13 @@ async fn delete_tag(Path(tag): Path<String>, State(brain): State<Brain>) -> AppR
 
 async fn store_intention(State(brain): State<Brain>, Json(req): Json<IntentionReq>) -> AppResult {
     let scope = scope_from(req.agent_id.as_deref());
-    let mut tags = vec!["intention".to_string()];
-    if let Some(t) = req.tags {
-        tags.extend(t);
-    }
     let node = brain
-        .remember(
+        .prefrontal
+        .store_intention(
+            &brain,
             req.content,
-            Some(MemoryType::Prospective),
-            Some(tags),
-            Some(0.7),
+            req.tags.unwrap_or_default(),
+            0.7,
             scope,
         )
         .await?;
@@ -1256,26 +1253,16 @@ async fn store_intention(State(brain): State<Brain>, Json(req): Json<IntentionRe
 }
 
 async fn list_intentions(Query(q): Query<AgentQuery>, State(brain): State<Brain>) -> AppResult {
-    let nodes = brain
-        .storage
-        .read()
-        .await
-        .sqlite
-        .list_memories_scoped(
-            &scope_from(q.agent_id.as_deref()),
-            &ListFilter {
-                memory_type: Some(MemoryType::Prospective),
-                limit: 100,
-                ..Default::default()
-            },
-        )
+    let scope = scope_from(q.agent_id.as_deref());
+    let active = brain
+        .prefrontal
+        .list_intentions(&brain, 0.0, 100, &scope)
         .await?;
-    let active: Vec<Value> = nodes
+    let arr: Vec<Value> = active
         .into_iter()
-        .filter(|n| !n.tags.iter().any(|t| t == "status:resolved"))
         .map(|n| serde_json::to_value(&n).unwrap_or_default())
         .collect();
-    Ok(Json(Value::Array(active)))
+    Ok(Json(Value::Array(arr)))
 }
 
 async fn resolve_intention(
@@ -1283,21 +1270,18 @@ async fn resolve_intention(
     Query(q): Query<AgentQuery>,
     State(brain): State<Brain>,
 ) -> AppResult {
-    let mid = MemoryId(memory_id.clone());
     let scope = scope_from(q.agent_id.as_deref());
-    let storage = brain.storage.read().await;
-    let mut node = storage
-        .sqlite
-        .get_memory(&mid, &scope)
-        .await?
-        .ok_or_else(|| not_found(&memory_id))?;
-    if !scope.can_write(node.agent_id.as_ref()) {
-        return Err(anyhow::anyhow!("intention {memory_id} is not owned by caller").into());
-    }
-    node.tags.retain(|t| !t.starts_with("status:"));
-    node.tags.push("status:resolved".into());
-    node.salience = 0.1;
-    storage.sqlite.update_memory(&node).await?;
+    brain
+        .prefrontal
+        .resolve_intention(&brain, &memory_id, &scope)
+        .await
+        .map_err(|e| {
+            if e.to_string().contains("not found") {
+                not_found(&memory_id)
+            } else {
+                ApiError(e)
+            }
+        })?;
     Ok(Json(json!({ "status": "resolved", "id": memory_id })))
 }
 
@@ -1307,48 +1291,23 @@ async fn resolve_intention(
 
 async fn create_schema(State(brain): State<Brain>, Json(req): Json<CreateSchemaReq>) -> AppResult {
     let scope = scope_from(req.agent_id.as_deref());
-    let mut tags = vec!["schema".to_string(), "support_count:0".to_string()];
-    if let Some(t) = req.tags {
-        tags.extend(t);
-    }
     let node = brain
-        .remember(
+        .neocortex
+        .create_schema(
+            &brain,
             req.content,
-            Some(MemoryType::Schematic),
-            Some(tags),
-            Some(0.7),
+            req.source_ids.unwrap_or_default(),
+            req.tags.unwrap_or_default(),
+            0.7,
             scope,
         )
         .await?;
-    if let Some(sources) = req.source_ids {
-        if !sources.is_empty() {
-            let mut n = node.clone();
-            if let serde_json::Value::Object(ref mut map) = n.metadata {
-                map.insert("derived_from".into(), json!(sources));
-            } else {
-                n.metadata = json!({ "derived_from": sources });
-            }
-            brain.storage.read().await.sqlite.update_memory(&n).await?;
-        }
-    }
     Ok(Json(serde_json::to_value(&node)?))
 }
 
 async fn list_schemas(Query(q): Query<AgentQuery>, State(brain): State<Brain>) -> AppResult {
-    let nodes = brain
-        .storage
-        .read()
-        .await
-        .sqlite
-        .list_memories_scoped(
-            &scope_from(q.agent_id.as_deref()),
-            &ListFilter {
-                memory_type: Some(MemoryType::Schematic),
-                limit: 100,
-                ..Default::default()
-            },
-        )
-        .await?;
+    let scope = scope_from(q.agent_id.as_deref());
+    let nodes = brain.neocortex.list_schemas(&brain, 100, &scope).await?;
     let arr: Vec<Value> = nodes
         .into_iter()
         .map(|n| serde_json::to_value(&n).unwrap_or_default())
@@ -1360,21 +1319,25 @@ async fn list_schemas(Query(q): Query<AgentQuery>, State(brain): State<Brain>) -
 // Procedures
 // ---------------------------------------------------------------------------
 
+#[derive(Deserialize)]
+struct ProcedureOutcomeReq {
+    success: bool,
+    agent_id: Option<String>,
+}
+
 async fn store_procedure(
     State(brain): State<Brain>,
     Json(req): Json<StoreProcedureReq>,
 ) -> AppResult {
     let scope = scope_from(req.agent_id.as_deref());
-    let mut tags = vec!["procedure".to_string()];
-    if let Some(t) = req.tags {
-        tags.extend(t);
-    }
     let node = brain
-        .remember(
+        .cerebellum
+        .store_procedure(
+            &brain,
             req.content,
-            Some(MemoryType::Procedural),
-            Some(tags),
-            Some(0.8),
+            req.tags.unwrap_or_default(),
+            0.8,
+            vec![],
             scope,
         )
         .await?;
@@ -1382,25 +1345,45 @@ async fn store_procedure(
 }
 
 async fn list_procedures(Query(q): Query<AgentQuery>, State(brain): State<Brain>) -> AppResult {
+    let scope = scope_from(q.agent_id.as_deref());
     let nodes = brain
-        .storage
-        .read()
-        .await
-        .sqlite
-        .list_memories_scoped(
-            &scope_from(q.agent_id.as_deref()),
-            &ListFilter {
-                memory_type: Some(MemoryType::Procedural),
-                limit: 100,
-                ..Default::default()
-            },
-        )
+        .cerebellum
+        .list_procedures(&brain, 0.0, 100, &scope)
         .await?;
     let arr: Vec<Value> = nodes
         .into_iter()
         .map(|n| serde_json::to_value(&n).unwrap_or_default())
         .collect();
     Ok(Json(Value::Array(arr)))
+}
+
+async fn record_procedure_outcome_api(
+    Path(procedure_id): Path<String>,
+    State(brain): State<Brain>,
+    Json(req): Json<ProcedureOutcomeReq>,
+) -> AppResult {
+    let scope = scope_from(req.agent_id.as_deref());
+    let report = brain
+        .cerebellum
+        .record_outcome(&brain, &procedure_id, req.success, &scope)
+        .await?;
+    audit(
+        &brain,
+        req.agent_id.as_deref(),
+        "record_procedure_outcome",
+        Some(&procedure_id),
+        Some(if req.success { "success" } else { "failure" }),
+    )
+    .await;
+    Ok(Json(json!({
+        "status":          "ok",
+        "procedure_id":    report.procedure_id,
+        "success":         report.success,
+        "new_salience":    report.new_salience,
+        "new_difficulty":  report.new_difficulty,
+        "prune_candidate": report.prune_candidate,
+        "outcomes":        report.outcomes,
+    })))
 }
 
 // ---------------------------------------------------------------------------
@@ -1679,6 +1662,10 @@ fn build_router(brain: Brain) -> Router {
         .route("/schemas", get(list_schemas).post(create_schema))
         // Procedures
         .route("/procedures", get(list_procedures).post(store_procedure))
+        .route(
+            "/procedures/{id}/outcome",
+            post(record_procedure_outcome_api),
+        )
         // Trash / lifecycle
         .route("/trash", get(list_trash))
         .route("/trash/{id}/restore", post(restore_trash))

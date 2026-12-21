@@ -673,24 +673,14 @@ async fn main() -> Result<()> {
                 memory_id,
                 role,
             } => {
-                let step_index = {
-                    let ids = brain
-                        .storage
-                        .read()
-                        .await
-                        .sqlite
-                        .get_episode_memory_ids(&episode_id)
-                        .await?;
-                    ids.len() as i64
-                };
-                brain
+                let idx = brain
                     .storage
                     .read()
                     .await
                     .sqlite
-                    .add_episode_step(&episode_id, step_index, &role, Some(&memory_id))
+                    .add_episode_step(&episode_id, None, &role, Some(&memory_id))
                     .await?;
-                println!("step added to {episode_id}");
+                println!("step {idx} added to {episode_id}");
             }
             EpisodeCmd::End {
                 episode_id,
@@ -1075,16 +1065,21 @@ async fn main() -> Result<()> {
                 }
             }
             ProcedureCmd::Outcome { id, outcome } => {
-                let mid = MemoryId(id.clone());
-                let storage = brain.storage.read().await;
-                if let Some(mut node) = storage.sqlite.get_memory(&mid, &scope(ag)).await? {
-                    node.tags.retain(|t| !t.starts_with("outcome:"));
-                    node.tags.push(format!("outcome:{outcome}"));
-                    storage.sqlite.update_memory(&node).await?;
-                    println!("outcome recorded for {id}");
-                } else {
-                    eprintln!("not found: {id}");
-                }
+                let success = match outcome.trim().to_ascii_lowercase().as_str() {
+                    "success" | "ok" | "pass" | "true" | "1" | "yes" => true,
+                    "failure" | "fail" | "error" | "false" | "0" | "no" => false,
+                    other => anyhow::bail!(
+                        "unknown outcome '{other}' (expected success|failure or true|false)"
+                    ),
+                };
+                let report = brain
+                    .cerebellum
+                    .record_outcome(&brain, &id, success, &scope(ag))
+                    .await?;
+                println!(
+                    "outcome recorded for {} (success={}, salience={:.2}, outcomes={})",
+                    report.procedure_id, report.success, report.new_salience, report.outcomes
+                );
             }
         },
 

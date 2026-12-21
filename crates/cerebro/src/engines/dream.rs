@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::Duration,
 };
 
 use anyhow::Result;
@@ -13,6 +12,7 @@ use serde_json::json;
 use crate::{
     config::{FSRS_INITIAL_DIFFICULTY, PRUNE_CANDIDATE_SALIENCE},
     cortex::CerebroCortex,
+    llm::{LlmClient, LlmProvider},
     models::{AssociativeLink, MemoryNode},
     storage::ListFilter,
     types::{LinkType, MemoryId, MemoryLayer, MemoryType, VisibilityScope},
@@ -212,16 +212,37 @@ Find an unexpected but meaningful connection.\n\
 //   6. REM Recombine   — LLM: random pair sampling → new semantic links
 // ---------------------------------------------------------------------------
 pub struct DreamEngine {
-    anthropic_key: Option<String>,
+    llm: LlmClient,
     /// Single-flight guard (`H-07`) so overlapping MCP / REST `dream_run` calls
     /// cannot double-ratchet link weights or double-spend LLM budget.
     run_lock: tokio::sync::Mutex<()>,
 }
 
 impl DreamEngine {
+    /// Construct a `DreamEngine` explicitly scoped to an optional Anthropic key
+    /// (does not inspect environment variables).
     pub fn new(anthropic_key: Option<String>) -> Self {
+        let provider = match anthropic_key
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            Some(api_key) => LlmProvider::Anthropic {
+                api_key,
+                model: "claude-haiku-4-5-20251001".to_string(),
+            },
+            None => LlmProvider::Disabled,
+        };
         Self {
-            anthropic_key,
+            llm: LlmClient::new(provider),
+            run_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Construct a multi-provider `DreamEngine` from environment variables
+    /// (`GEMINI_API_KEY` / `ApexRouter` / `Ollama` / `ANTHROPIC_API_KEY`, `D6`).
+    pub fn from_env_with_anthropic(anthropic_fallback: Option<String>) -> Self {
+        Self {
+            llm: LlmClient::from_env_with_anthropic(anthropic_fallback),
             run_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -545,14 +566,16 @@ impl DreamEngine {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("pattern_extraction");
 
-        let key = match &self.anthropic_key {
-            None => {
-                result.notes = "skipped: no ANTHROPIC_API_KEY".into();
-                result.duration_secs = start.elapsed().as_secs_f64();
-                return Ok(result);
-            }
-            Some(k) => k.clone(),
-        };
+        if budget == 0 || *calls_used >= overall_budget {
+            result.notes = "skipped: LLM budget is 0".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
+        if !self.llm.is_configured() {
+            result.notes = "skipped: no LLM provider configured".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
 
         let memories = cortex
             .storage
@@ -599,7 +622,7 @@ impl DreamEngine {
                 .join("\n");
 
             let prompt = PROMPT_EXTRACT_PATTERNS.replace("{memories}", &mem_text);
-            match llm_call(&key, SYSTEM_DREAM, &prompt).await {
+            match self.llm.complete(SYSTEM_DREAM, &prompt).await {
                 Ok(resp) => {
                     *calls_used += 1;
                     result.llm_calls += 1;
@@ -705,14 +728,16 @@ impl DreamEngine {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("schema_formation");
 
-        let key = match &self.anthropic_key {
-            None => {
-                result.notes = "skipped: no ANTHROPIC_API_KEY".into();
-                result.duration_secs = start.elapsed().as_secs_f64();
-                return Ok(result);
-            }
-            Some(k) => k.clone(),
-        };
+        if budget == 0 || *calls_used >= overall_budget {
+            result.notes = "skipped: LLM budget is 0".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
+        if !self.llm.is_configured() {
+            result.notes = "skipped: no LLM provider configured".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
 
         let episodes = &all_unconsolidated[..all_unconsolidated.len().min(50)];
 
@@ -766,7 +791,7 @@ impl DreamEngine {
                 .join("\n");
 
             let prompt = PROMPT_FORM_SCHEMA.replace("{memories}", &mem_text);
-            match llm_call(&key, SYSTEM_DREAM, &prompt).await {
+            match self.llm.complete(SYSTEM_DREAM, &prompt).await {
                 Ok(resp) => {
                     *calls_used += 1;
                     result.llm_calls += 1;
@@ -932,7 +957,7 @@ impl DreamEngine {
                 .join("\n");
 
             let prompt = PROMPT_DISTILL_SKILL.replace("{procedures}", &proc_text);
-            match llm_call(&key, SYSTEM_DREAM, &prompt).await {
+            match self.llm.complete(SYSTEM_DREAM, &prompt).await {
                 Ok(resp) => {
                     *calls_used += 1;
                     result.llm_calls += 1;
@@ -1178,14 +1203,16 @@ impl DreamEngine {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("variation");
 
-        let key = match &self.anthropic_key {
-            None => {
-                result.notes = "skipped: no ANTHROPIC_API_KEY".into();
-                result.duration_secs = start.elapsed().as_secs_f64();
-                return Ok(result);
-            }
-            Some(k) => k.clone(),
-        };
+        if budget == 0 || *calls_used >= overall_budget {
+            result.notes = "skipped: LLM budget is 0".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
+        if !self.llm.is_configured() {
+            result.notes = "skipped: no LLM provider configured".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
 
         let procedures = cortex
             .storage
@@ -1221,7 +1248,7 @@ impl DreamEngine {
 
             let prompt = PROMPT_REFINE_PROCEDURE
                 .replace("{procedure}", truncate_chars(&parent.content, 400));
-            let resp = match llm_call(&key, SYSTEM_DREAM, &prompt).await {
+            let resp = match self.llm.complete(SYSTEM_DREAM, &prompt).await {
                 Ok(r) => r,
                 Err(e) => {
                     tracing::warn!("variation LLM call failed: {e}");
@@ -1330,7 +1357,7 @@ impl DreamEngine {
             let prompt = PROMPT_MERGE_PROCEDURES
                 .replace("{procedure_a}", truncate_chars(&pa.content, 300))
                 .replace("{procedure_b}", truncate_chars(&pb.content, 300));
-            let resp = match llm_call(&key, SYSTEM_DREAM, &prompt).await {
+            let resp = match self.llm.complete(SYSTEM_DREAM, &prompt).await {
                 Ok(r) => r,
                 Err(e) => {
                     tracing::warn!("variation merge LLM call failed: {e}");
@@ -1660,14 +1687,16 @@ impl DreamEngine {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("rem_recombination");
 
-        let key = match &self.anthropic_key {
-            None => {
-                result.notes = "skipped: no ANTHROPIC_API_KEY".into();
-                result.duration_secs = start.elapsed().as_secs_f64();
-                return Ok(result);
-            }
-            Some(k) => k.clone(),
-        };
+        if budget == 0 || *calls_used >= overall_budget {
+            result.notes = "skipped: LLM budget is 0".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
+        if !self.llm.is_configured() {
+            result.notes = "skipped: no LLM provider configured".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
 
         // M-12(2) / PF-03: sample directly within `scope` and exclude transient `Sensory` rows.
         let nodes = cortex
@@ -1734,7 +1763,7 @@ impl DreamEngine {
                 .replace("{memory_a}", truncate_chars(&node_a.content, 300))
                 .replace("{memory_b}", truncate_chars(&node_b.content, 300));
 
-            match llm_call(&key, SYSTEM_DREAM, &prompt).await {
+            match self.llm.complete(SYSTEM_DREAM, &prompt).await {
                 Ok(resp) => {
                     *calls_used += 1;
                     result.llm_calls += 1;
@@ -1789,41 +1818,6 @@ impl DreamEngine {
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)
     }
-}
-
-// ---------------------------------------------------------------------------
-// LLM client — Anthropic Messages API (claude-haiku: fast, cheap, good at JSON)
-// ---------------------------------------------------------------------------
-async fn llm_call(api_key: &str, system: &str, prompt: &str) -> Result<String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
-        .build()?;
-    let body = json!({
-        "model":       "claude-haiku-4-5-20251001",
-        "max_tokens":  1024,
-        "system":      system,
-        "messages":    [{"role": "user", "content": prompt}]
-    });
-    let resp = client
-        .post("https://api.anthropic.com/v1/messages")
-        .header("x-api-key", api_key)
-        .header("anthropic-version", "2023-06-01")
-        .header("content-type", "application/json")
-        .json(&body)
-        .send()
-        .await?;
-    let status = resp.status();
-    let data: serde_json::Value = resp.json().await?;
-    if !status.is_success() {
-        let msg = data["error"]["message"].as_str().unwrap_or("API error");
-        anyhow::bail!("Anthropic {status}: {msg}");
-    }
-    let text = data["content"][0]["text"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("unexpected Anthropic response: {}", data))?
-        .to_string();
-    Ok(text)
 }
 
 // ---------------------------------------------------------------------------
