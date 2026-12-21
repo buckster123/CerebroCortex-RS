@@ -121,3 +121,212 @@ impl SqliteStore {
         Ok(out)
     }
 }
+
+impl SqliteStore {
+    /// Harvest up to `max_pairs` unit-norm-sanitized `(s_x, cond, s_y, weight)` transition
+    /// pairs for Dream Phase 1 (`associative_v1`) training (`RFC-JEPA-02` §2, `PF-02`, `J-M1`).
+    ///
+    /// Combines:
+    /// 1. Consecutive `EpisodeStep` transitions from newly-unconsolidated `episode_ids` (`TemporalNext`).
+    /// 2. `DerivedFrom` links targeting `schematic` principles (`SchemaAbstraction`).
+    /// 3. High-weight (`effective_weight >= 0.35`) scoped graph links (`CausalLink` / `CoActivated`).
+    pub async fn harvest_jepa_replay_pairs(
+        &self,
+        scope: &crate::types::VisibilityScope,
+        episode_ids: &[String],
+        expected_dim: usize,
+        max_pairs: usize,
+    ) -> Result<Vec<crate::jepa::TrainSample>> {
+        use crate::{
+            config::LINK_DECAY_HALFLIFE_DAYS,
+            jepa::{TrainSample, TransitionCondition},
+            storage::vector::blob_to_vec,
+            types::LinkType,
+        };
+
+        if max_pairs == 0 || expected_dim == 0 {
+            return Ok(Vec::new());
+        }
+        let expected_bytes = (expected_dim * std::mem::size_of::<f32>()) as i64;
+        let (s_sql_a, s_params_a) = scope.sql_filter();
+        let s_sql_src = qualify_memories_scope(s_sql_a, "ms");
+        let s_sql_tgt = qualify_memories_scope(s_sql_a, "mt");
+
+        let now = Utc::now();
+        let conn = self.conn.lock().await;
+        let mut out: Vec<TrainSample> = Vec::with_capacity(max_pairs.min(256));
+
+        // 1. Consecutive episode step pairs from current unconsolidated episodes (`PF-02`).
+        if !episode_ids.is_empty() {
+            for chunk in episode_ids.chunks(200) {
+                if out.len() >= max_pairs {
+                    break;
+                }
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                let sql = format!(
+                    "SELECT s1.episode_id, ms.embedding, mt.embedding, mt.salience \
+                     FROM episode_steps s1 \
+                     JOIN episode_steps s2 \
+                       ON s2.episode_id = s1.episode_id AND s2.step_index = s1.step_index + 1 \
+                     JOIN memories ms ON ms.id = s1.memory_id \
+                     JOIN memories mt ON mt.id = s2.memory_id \
+                     WHERE s1.episode_id IN ({placeholders}) \
+                       AND s1.memory_id != s2.memory_id \
+                       AND ms.deleted_at IS NULL AND mt.deleted_at IS NULL \
+                       AND ms.embedding IS NOT NULL AND length(ms.embedding) = ? \
+                       AND mt.embedding IS NOT NULL AND length(mt.embedding) = ? \
+                       AND {s_sql_src} AND {s_sql_tgt}"
+                );
+                let mut dp: Vec<&dyn rusqlite::ToSql> =
+                    chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                dp.push(&expected_bytes);
+                dp.push(&expected_bytes);
+                for p in &s_params_a {
+                    dp.push(p);
+                }
+                for p in &s_params_a {
+                    dp.push(p);
+                }
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(dp.as_slice(), |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, f64>(3)? as f32,
+                    ))
+                })?;
+                for row in rows {
+                    if out.len() >= max_pairs {
+                        break;
+                    }
+                    let (bx, by, sal) = row?;
+                    let vx = blob_to_vec(&bx);
+                    let vy = blob_to_vec(&by);
+                    if let Some(sample) = TrainSample::sanitized(
+                        &vx,
+                        TransitionCondition::TemporalNext,
+                        &vy,
+                        1.0 + 0.5 * sal.clamp(0.0, 1.0),
+                        expected_dim,
+                    ) {
+                        out.push(sample);
+                    }
+                }
+            }
+        }
+
+        if out.len() >= max_pairs {
+            return Ok(out);
+        }
+
+        // 2 & 3. Stratified live graph links (`SchemaAbstraction`, `CausalLink`, `CoActivated`).
+        let rem_cap = (max_pairs - out.len()) as i64;
+        let link_sql = format!(
+            "SELECT l.link_type, l.weight, l.created_at, l.last_traversed, \
+                    ms.embedding, mt.embedding, ms.salience, mt.memory_type \
+             FROM links l \
+             JOIN memories ms ON ms.id = l.source_id \
+             JOIN memories mt ON mt.id = l.target_id \
+             WHERE l.source_id != l.target_id \
+               AND ms.deleted_at IS NULL AND mt.deleted_at IS NULL \
+               AND ms.embedding IS NOT NULL AND length(ms.embedding) = ? \
+               AND mt.embedding IS NOT NULL AND length(mt.embedding) = ? \
+               AND {s_sql_src} AND {s_sql_tgt} \
+             ORDER BY l.weight DESC LIMIT ?"
+        );
+        let scan_limit = rem_cap.saturating_mul(2).max(128);
+        let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&expected_bytes, &expected_bytes];
+        for p in &s_params_a {
+            dp.push(p);
+        }
+        for p in &s_params_a {
+            dp.push(p);
+        }
+        dp.push(&scan_limit);
+
+        let mut stmt = conn.prepare(&link_sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)? as f32,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Vec<u8>>(4)?,
+                r.get::<_, Vec<u8>>(5)?,
+                r.get::<_, f64>(6)? as f32,
+                r.get::<_, String>(7)?,
+            ))
+        })?;
+
+        for row in rows {
+            if out.len() >= max_pairs {
+                break;
+            }
+            let (lt_str, raw_w, created_s, last_s, bx, by, src_sal, tgt_mtype) = row?;
+            let anchor_str = last_s.as_deref().unwrap_or(created_s.as_str());
+            let age_days = chrono::DateTime::parse_from_rfc3339(anchor_str)
+                .map(|dt| ((now - dt.with_timezone(&Utc)).num_seconds().max(0) as f32) / 86_400.0)
+                .unwrap_or(0.0);
+            let decay = (1.0 + age_days / (9.0 * LINK_DECAY_HALFLIFE_DAYS)).powi(-1);
+            let eff_w = raw_w * decay;
+            if eff_w < 0.35 {
+                continue;
+            }
+
+            let (cond, lt_weight) = match lt_str.as_str() {
+                "derived_from" if tgt_mtype == "schematic" => (
+                    TransitionCondition::SchemaAbstraction,
+                    LinkType::DerivedFrom.activation_weight(),
+                ),
+                "causal" => (
+                    TransitionCondition::CausalLink,
+                    LinkType::Causal.activation_weight(),
+                ),
+                "temporal" => (
+                    TransitionCondition::TemporalNext,
+                    LinkType::Temporal.activation_weight(),
+                ),
+                "supports" => (
+                    TransitionCondition::CausalLink,
+                    LinkType::Supports.activation_weight(),
+                ),
+                "derived_from" => (
+                    TransitionCondition::CausalLink,
+                    LinkType::DerivedFrom.activation_weight(),
+                ),
+                "part_of" => (
+                    TransitionCondition::CoActivated,
+                    LinkType::PartOf.activation_weight(),
+                ),
+                "affective" => (
+                    TransitionCondition::CoActivated,
+                    LinkType::Affective.activation_weight(),
+                ),
+                "contextual" => (
+                    TransitionCondition::CoActivated,
+                    LinkType::Contextual.activation_weight(),
+                ),
+                "contradicts" => continue,
+                _ => (
+                    TransitionCondition::CoActivated,
+                    LinkType::Semantic.activation_weight(),
+                ),
+            };
+
+            let vx = blob_to_vec(&bx);
+            let vy = blob_to_vec(&by);
+            let pair_w = (lt_weight * eff_w * src_sal.clamp(0.2, 1.0) * 1.5).clamp(0.1, 2.0);
+            if let Some(sample) = TrainSample::sanitized(&vx, cond, &vy, pair_w, expected_dim) {
+                out.push(sample);
+            }
+        }
+
+        Ok(out)
+    }
+}
+
+fn qualify_memories_scope(scope_sql: &str, alias: &str) -> String {
+    scope_sql
+        .replace("visibility", &format!("{alias}.visibility"))
+        .replace("agent_id", &format!("{alias}.agent_id"))
+}

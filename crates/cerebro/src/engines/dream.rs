@@ -299,7 +299,7 @@ impl DreamEngine {
             .list_unconsolidated_episodes(agent_id_str, 100)
             .await?;
 
-        let p1 = self.sws_replay(&episodes, &cortex).await;
+        let p1 = self.sws_replay(&scope, &episodes, &cortex).await;
         let p2 = self
             .pattern_extraction(
                 &scope,
@@ -410,19 +410,24 @@ impl DreamEngine {
     }
 
     // -------------------------------------------------------------------------
-    // Phase 1: SWS Replay — algorithmic
+    // Phase 1: SWS Replay — algorithmic + Micro-JEPA `associative_v1` training
     // Strengthen temporal links between co-episode memories (Hebbian learning)
     // -------------------------------------------------------------------------
     async fn sws_replay(
         &self,
+        scope: &VisibilityScope,
         episodes: &[serde_json::Value],
         cortex: &Arc<CerebroCortex>,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("sws_replay");
+        let mut ep_ids_for_jepa: Vec<String> = Vec::new();
 
         for ep in episodes {
             let ep_id = ep["id"].as_str().unwrap_or("");
+            if !ep_id.is_empty() {
+                ep_ids_for_jepa.push(ep_id.to_string());
+            }
             let mem_ids = cortex
                 .storage
                 .read()
@@ -469,11 +474,29 @@ impl DreamEngine {
             }
         }
 
+        // Micro-JEPA `associative_v1` replay consolidation (`RFC-JEPA-02` §2, `PF-02`, `J-M5`).
+        let mut jepa_note = String::new();
+        if cortex.jepa_config.enabled {
+            match train_associative_jepa(scope, &ep_ids_for_jepa, cortex).await {
+                Ok(Some((pairs_trained, steps_run, loss))) => {
+                    result.jepa_pairs_trained = pairs_trained;
+                    result.jepa_steps = steps_run;
+                    result.jepa_loss = Some(loss);
+                    jepa_note = format!(
+                        "; JEPA associative_v1 trained {steps_run} steps on {pairs_trained} pairs (loss {loss:.3})"
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("dream phase 1 JEPA training skipped: {e}"),
+            }
+        }
+
         result.notes = format!(
-            "Replayed {} episodes, {} links strengthened, {} created",
+            "Replayed {} episodes, {} links strengthened, {} created{}",
             episodes.len(),
             result.links_strengthened,
             result.links_created,
+            jepa_note,
         );
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)
@@ -1687,13 +1710,21 @@ impl DreamEngine {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("rem_recombination");
 
-        if budget == 0 || *calls_used >= overall_budget {
-            result.notes = "skipped: LLM budget is 0".into();
-            result.duration_secs = start.elapsed().as_secs_f64();
-            return Ok(result);
-        }
-        if !self.llm.is_configured() {
-            result.notes = "skipped: no LLM provider configured".into();
+        let llm_ready = budget > 0 && *calls_used < overall_budget && self.llm.is_configured();
+        let jepa_state = if cortex.jepa_config.enabled && cortex.jepa_config.offline_rem {
+            cortex
+                .jepa_snapshot()
+                .ready_associative(cortex.jepa_config.min_steps)
+        } else {
+            None
+        };
+
+        if !llm_ready && jepa_state.is_none() {
+            result.notes = if budget == 0 || *calls_used >= overall_budget {
+                "skipped: LLM budget is 0 (and JEPA predictor not yet mature)".into()
+            } else {
+                "skipped: no LLM provider configured (and JEPA predictor not yet mature)".into()
+            };
             result.duration_secs = start.elapsed().as_secs_f64();
             return Ok(result);
         }
@@ -1707,21 +1738,128 @@ impl DreamEngine {
             .sample_rem_candidates(scope, REM_SAMPLE_SIZE)
             .await?;
 
-        if nodes.len() < 4 {
+        if nodes.len() < 2 || (!llm_ready && nodes.is_empty()) {
+            result.notes = "Not enough accessible memories for REM recombination".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
+
+        result.memories_processed = nodes.len();
+
+        // Discover 2-hop latent REM bridge candidates via Micro-JEPA (`RFC-JEPA-02` §3, `PF-03`).
+        let jepa_candidates = if let Some(ref st) = jepa_state {
+            discover_jepa_rem_candidates(scope, &nodes, st, cortex).await?
+        } else {
+            Vec::new()
+        };
+
+        // Offline Mode (`!llm_ready`): directly mint decay-safe tentative Semantic bridges (`weight = 0.28`).
+        if !llm_ready {
+            let mut created = 0usize;
+            for (src_id, tgt_id) in jepa_candidates.into_iter().take(REM_PAIR_CHECKS) {
+                if cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .has_link_between(&src_id, &tgt_id)
+                    .await?
+                {
+                    continue;
+                }
+                let now = Utc::now();
+                let link = AssociativeLink {
+                    source_id: src_id.clone(),
+                    target_id: tgt_id.clone(),
+                    link_type: LinkType::Semantic,
+                    weight: 0.28,
+                    created_at: now,
+                    // PF-03: stamp `last_traversed: Some(now)` so unused tentative REM links
+                    // decay cleanly over `LINK_DECAY_HALFLIFE_DAYS` in `spreading.rs`.
+                    last_traversed: Some(now),
+                    traversal_count: 0,
+                };
+                if cortex.associate(src_id, tgt_id, link).await.is_ok() {
+                    created += 1;
+                }
+            }
+            result.links_created = created;
+            result.offline_rem_bridges = created;
+            result.notes = format!(
+                "Offline JEPA REM rollout minted {} tentative semantic bridge(s) (0 LLM calls)",
+                created
+            );
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
+
+        if nodes.len() < 4 && jepa_candidates.is_empty() {
             result.notes = "Not enough accessible memories for REM recombination".into();
             result.duration_secs = start.elapsed().as_secs_f64();
             return Ok(result);
         }
 
         let mut rng = StdRng::from_entropy();
-        result.memories_processed = nodes.len();
-
         let mut budget_remaining = budget;
         let mut links_created = 0usize;
         let mut pairs_checked = 0usize;
-        let mut seen_pairs: HashSet<(usize, usize)> = HashSet::new();
+        let mut seen_id_pairs: HashSet<(String, String)> = HashSet::new();
 
-        for _ in 0..(REM_PAIR_CHECKS * 2) {
+        // Build prioritized pair queue: JEPA-discovered structural analogies first, then random sampling.
+        let mut candidate_pairs: Vec<(MemoryNode, MemoryNode)> = Vec::new();
+        if !jepa_candidates.is_empty() {
+            let extra_ids: Vec<MemoryId> = jepa_candidates
+                .iter()
+                .flat_map(|(a, b)| [a.clone(), b.clone()])
+                .collect();
+            let loaded = cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_memories_by_ids(&extra_ids, scope)
+                .await?;
+            let by_id: HashMap<MemoryId, MemoryNode> =
+                loaded.into_iter().map(|n| (n.id.clone(), n)).collect();
+            for (aid, bid) in jepa_candidates {
+                if let (Some(na), Some(nb)) = (by_id.get(&aid), by_id.get(&bid)) {
+                    let key = if aid.0 < bid.0 {
+                        (aid.0.clone(), bid.0.clone())
+                    } else {
+                        (bid.0.clone(), aid.0.clone())
+                    };
+                    if seen_id_pairs.insert(key) {
+                        candidate_pairs.push((na.clone(), nb.clone()));
+                    }
+                }
+            }
+        }
+        if nodes.len() >= 2 {
+            for _ in 0..(REM_PAIR_CHECKS * 2) {
+                if candidate_pairs.len() >= REM_PAIR_CHECKS * 2 {
+                    break;
+                }
+                let i = rng.gen_range(0..nodes.len());
+                let mut j = rng.gen_range(0..nodes.len());
+                while j == i {
+                    j = rng.gen_range(0..nodes.len());
+                }
+                let (na, nb) = (&nodes[i], &nodes[j]);
+                if na.memory_type == nb.memory_type && rng.gen::<f32>() > 0.3 {
+                    continue;
+                }
+                let key = if na.id.0 < nb.id.0 {
+                    (na.id.0.clone(), nb.id.0.clone())
+                } else {
+                    (nb.id.0.clone(), na.id.0.clone())
+                };
+                if seen_id_pairs.insert(key) {
+                    candidate_pairs.push((na.clone(), nb.clone()));
+                }
+            }
+        }
+
+        for (node_a, node_b) in candidate_pairs {
             if pairs_checked >= REM_PAIR_CHECKS
                 || budget_remaining == 0
                 || *calls_used >= overall_budget
@@ -1729,25 +1867,6 @@ impl DreamEngine {
                 break;
             }
 
-            let i = rng.gen_range(0..nodes.len());
-            let mut j = rng.gen_range(0..nodes.len());
-            while j == i {
-                j = rng.gen_range(0..nodes.len());
-            }
-            let pair_key = if i < j { (i, j) } else { (j, i) };
-            if !seen_pairs.insert(pair_key) {
-                continue;
-            }
-
-            let node_a = &nodes[i];
-            let node_b = &nodes[j];
-
-            // 70% skip same-type pairs
-            if node_a.memory_type == node_b.memory_type && rng.gen::<f32>() > 0.3 {
-                continue;
-            }
-
-            // Skip if already linked (either direction)
             if cortex
                 .storage
                 .read()
@@ -1783,8 +1902,6 @@ impl DreamEngine {
                                         "contradicts" => LinkType::Contradicts,
                                         _ => LinkType::Semantic,
                                     };
-                                // PF-03: stamp `last_traversed = Some(now)` so unused speculative
-                                // REM bridges decay over `LINK_DECAY_HALFLIFE_DAYS` in `spreading.rs`.
                                 let now = Utc::now();
                                 let link = AssociativeLink {
                                     source_id: node_a.id.clone(),
@@ -2312,6 +2429,18 @@ pub struct PhaseResult {
     /// `#[serde(default)]` keeps older persisted reports deserialisable.
     #[serde(default)]
     pub procedures_rediscovered: usize,
+    /// Micro-JEPA transition pairs trained during Dream Phase 1 (`J2`).
+    #[serde(default)]
+    pub jepa_pairs_trained: usize,
+    /// Micro-JEPA mini-batch AdamW steps executed in this phase (`J2`).
+    #[serde(default)]
+    pub jepa_steps: u64,
+    /// Final Micro-JEPA batch loss recorded in this phase (`J2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jepa_loss: Option<f32>,
+    /// Tentative semantic bridges minted by zero-LLM Offline REM (`J2`).
+    #[serde(default)]
+    pub offline_rem_bridges: usize,
     pub episodes_consolidated: usize,
     pub llm_calls: usize,
     pub duration_secs: f64,
@@ -2336,6 +2465,10 @@ impl PhaseResult {
             procedures_merged: 0,
             procedures_extracted: 0,
             procedures_rediscovered: 0,
+            jepa_pairs_trained: 0,
+            jepa_steps: 0,
+            jepa_loss: None,
+            offline_rem_bridges: 0,
             episodes_consolidated: 0,
             llm_calls: 0,
             duration_secs: 0.0,
@@ -2350,6 +2483,288 @@ impl PhaseResult {
         r.notes = notes.into();
         r
     }
+}
+
+// ---------------------------------------------------------------------------
+// Micro-JEPA Dream Phase 1 (`associative_v1` Replay) & Phase 8 (Offline REM)
+// ---------------------------------------------------------------------------
+
+async fn train_associative_jepa(
+    scope: &VisibilityScope,
+    episode_ids: &[String],
+    cortex: &Arc<CerebroCortex>,
+) -> Result<Option<(usize, u64, f32)>> {
+    use crate::{
+        config::EMBEDDING_DIM,
+        jepa::{
+            train_epochs, AssociativeJepaState, JepaModelRecord, MicroJepaPredictor,
+            TransitionCondition, ARCH_VERSION_ASSOCIATIVE, MODEL_KEY_ASSOCIATIVE,
+        },
+        storage::vector::cosine,
+    };
+
+    const MIN_TRAIN_PAIRS: usize = 8;
+    const MAX_HARVEST_PAIRS: usize = 1024;
+
+    let samples = cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .harvest_jepa_replay_pairs(scope, episode_ids, EMBEDDING_DIM, MAX_HARVEST_PAIRS)
+        .await?;
+
+    if samples.len() < MIN_TRAIN_PAIRS {
+        return Ok(None);
+    }
+
+    let prev = cortex.jepa_snapshot().associative.clone();
+    let (mut predictor, prev_steps, prev_loss, prev_mu, prev_var) = match prev {
+        Some(ref st) if st.predictor.embed_dim == EMBEDDING_DIM => (
+            st.predictor.clone(),
+            st.step_count,
+            st.ema_loss,
+            st.ema_surprise,
+            st.var_surprise,
+        ),
+        _ => (MicroJepaPredictor::new_default(2026), 0, 0.0, 0.35, 0.04),
+    };
+
+    let pairs_count = samples.len();
+    let seed = 2026u64
+        .wrapping_add(prev_steps)
+        .wrapping_add(pairs_count as u64);
+
+    let (trained_pred, summary, cal_mu, cal_var) = tokio::task::spawn_blocking(move || {
+        let Some(sum) = train_epochs(&mut predictor, &samples, 3, 64, 2.5e-3, 1e-4, seed) else {
+            return (predictor, None, prev_mu, prev_var);
+        };
+
+        // J-M5: empirically calibrate rolling surprise baseline (mu_e, sigma_e^2) across up to
+        // 128 harvested transitions so `remember()` never writes 5 MB blobs on the hot path.
+        let mut errs = Vec::with_capacity(samples.len().min(128));
+        for s in samples.iter().take(128) {
+            let heads = predictor.predict(&s.sx, TransitionCondition::TemporalNext);
+            let best_cos = heads
+                .iter()
+                .map(|h| cosine(h, &s.sy))
+                .fold(-1.0f32, f32::max);
+            let err = (1.0 - best_cos).clamp(0.0, 2.0);
+            if err.is_finite() {
+                errs.push(err);
+            }
+        }
+        let (mu, var) = if errs.len() >= 4 {
+            let mean = errs.iter().sum::<f32>() / (errs.len() as f32);
+            let v = errs
+                .iter()
+                .map(|&e| {
+                    let d = e - mean;
+                    d * d
+                })
+                .sum::<f32>()
+                / (errs.len() as f32);
+            // Smooth EMA blend with prior baseline; floor variance >= 0.0025 (sigma >= 0.05, J-M5).
+            let blended_mu = if prev_steps == 0 {
+                mean
+            } else {
+                0.6 * prev_mu + 0.4 * mean
+            };
+            let blended_var = if prev_steps == 0 {
+                v.max(0.0025)
+            } else {
+                (0.6 * prev_var + 0.4 * v).max(0.0025)
+            };
+            (blended_mu, blended_var)
+        } else {
+            (prev_mu, prev_var.max(0.0025))
+        };
+
+        (predictor, Some(sum), mu, var)
+    })
+    .await?;
+
+    let Some(sum) = summary else {
+        return Ok(None);
+    };
+
+    let new_step_count = prev_steps.saturating_add(sum.steps_run);
+    let new_ema_loss = if prev_steps == 0 {
+        sum.final_loss
+    } else {
+        0.7 * prev_loss + 0.3 * sum.final_loss
+    };
+    let updated_at = Utc::now().to_rfc3339();
+
+    let rec = JepaModelRecord {
+        model_key: MODEL_KEY_ASSOCIATIVE.to_string(),
+        embed_model_id: cortex.jepa_config.embed_model_id.clone(),
+        embed_dim: EMBEDDING_DIM,
+        arch_version: ARCH_VERSION_ASSOCIATIVE,
+        step_count: new_step_count,
+        ema_loss: new_ema_loss,
+        ema_surprise: cal_mu,
+        var_surprise: cal_var,
+        weights_blob: trained_pred.to_cjep_bytes(),
+        updated_at: updated_at.clone(),
+    };
+
+    // D1 invariant: persist to SQLite FIRST, then swap in-memory snapshot.
+    cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .save_jepa_model(&rec)
+        .await?;
+
+    cortex
+        .publish_associative_jepa(AssociativeJepaState {
+            predictor: trained_pred,
+            embed_model_id: rec.embed_model_id,
+            step_count: new_step_count,
+            ema_loss: new_ema_loss,
+            ema_surprise: cal_mu,
+            var_surprise: cal_var,
+            eff_batch_size: sum.eff_batch_size,
+            updated_at: Some(updated_at),
+        })
+        .await;
+
+    Ok(Some((pairs_count, sum.steps_run, sum.final_loss)))
+}
+
+async fn discover_jepa_rem_candidates(
+    scope: &VisibilityScope,
+    sampled_nodes: &[MemoryNode],
+    jepa_state: &Arc<crate::jepa::AssociativeJepaState>,
+    cortex: &Arc<CerebroCortex>,
+) -> Result<Vec<(MemoryId, MemoryId)>> {
+    use crate::{
+        jepa::{l2_normalize_checked, TransitionCondition},
+        storage::vector::cosine,
+    };
+
+    // Filter to salient non-Sensory anchors (`RFC-JEPA-02` §3 + `PF-03`).
+    let anchors: Vec<&MemoryNode> = sampled_nodes
+        .iter()
+        .filter(|n| n.layer != MemoryLayer::Sensory && n.salience >= 0.45)
+        .collect();
+    if anchors.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let anchor_ids: Vec<MemoryId> = anchors.iter().map(|n| n.id.clone()).collect();
+    let dim = jepa_state.predictor.embed_dim;
+
+    let (vec_available, anchor_embs) = {
+        let storage = cortex.storage.read().await;
+        if !storage.vector.is_vec_available() {
+            return Ok(Vec::new());
+        }
+        let embs = storage
+            .sqlite
+            .get_embeddings_by_ids(&anchor_ids, dim)
+            .await?;
+        (true, embs)
+    };
+    let _ = vec_available;
+
+    // 2-step latent rollout: s_A -> CausalLink -> s_1 -> AnalogicalBridge -> s_2
+    let mut rollouts: Vec<(MemoryId, Vec<f32>, Vec<f32>)> = Vec::new();
+    for a_node in &anchors {
+        let Some(raw_a) = anchor_embs.get(&a_node.id) else {
+            continue;
+        };
+        let Some(sa) = l2_normalize_checked(raw_a) else {
+            continue;
+        };
+        let hop1_heads = jepa_state
+            .predictor
+            .predict(&sa, TransitionCondition::CausalLink);
+        for h1 in hop1_heads {
+            let hop2_heads = jepa_state
+                .predictor
+                .predict(&h1, TransitionCondition::AnalogicalBridge);
+            for s2 in hop2_heads {
+                rollouts.push((a_node.id.clone(), sa.clone(), s2));
+            }
+        }
+    }
+
+    if rollouts.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let (scope_sql, scope_params) = scope.sql_filter();
+    let storage = cortex.storage.read().await;
+    let mut scored: Vec<(MemoryId, MemoryId, f32)> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+
+    for (aid, sa, s2) in rollouts {
+        let hits = storage
+            .vector
+            .search_by_vector(&s2, 6, scope_sql, &scope_params)
+            .await?;
+        if hits.is_empty() {
+            continue;
+        }
+        let cand_ids: Vec<MemoryId> = hits
+            .iter()
+            .filter(|(bid, conv_sim)| *bid != aid && *conv_sim >= 0.72)
+            .map(|(bid, _)| bid.clone())
+            .collect();
+        if cand_ids.is_empty() {
+            continue;
+        }
+        let cand_embs = storage.sqlite.get_embeddings_by_ids(&cand_ids, dim).await?;
+        let cand_nodes = storage.sqlite.get_memories_by_ids(&cand_ids, scope).await?;
+        let non_sensory: HashSet<MemoryId> = cand_nodes
+            .into_iter()
+            .filter(|n| n.layer != MemoryLayer::Sensory)
+            .map(|n| n.id)
+            .collect();
+
+        for (bid, conv_sim) in hits {
+            if bid == aid || conv_sim < 0.72 || !non_sensory.contains(&bid) {
+                continue;
+            }
+            let Some(raw_b) = cand_embs.get(&bid) else {
+                continue;
+            };
+            let Some(sb) = l2_normalize_checked(raw_b) else {
+                continue;
+            };
+            let surface_cos = cosine(&sa, &sb);
+            // Non-obvious surface distance: neither near-identical paraphrase (>0.55) nor antipodal (<0.10).
+            if !(0.10..=0.55).contains(&surface_cos) {
+                continue;
+            }
+            // Graph novelty: shortest path in GraphStore must be > 2 hops (len > 3 nodes) or disconnected.
+            let novel = match cortex.association.find_path(&storage.graph, &aid, &bid) {
+                None => true,
+                Some(path) => path.len() > 3,
+            };
+            if !novel {
+                continue;
+            }
+            let key = if aid.0 < bid.0 {
+                (aid.0.clone(), bid.0.clone())
+            } else {
+                (bid.0.clone(), aid.0.clone())
+            };
+            if seen.insert(key) {
+                scored.push((aid.clone(), bid, conv_sim));
+            }
+        }
+    }
+
+    scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+    Ok(scored
+        .into_iter()
+        .take(REM_PAIR_CHECKS)
+        .map(|(a, b, _)| (a, b))
+        .collect())
 }
 
 #[cfg(test)]

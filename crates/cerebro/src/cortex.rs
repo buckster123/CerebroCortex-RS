@@ -25,6 +25,10 @@ use crate::{
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct RecallTrace {
     pub seeds: Vec<(MemoryId, f32)>,
+    /// Additive sibling list of Micro-JEPA Channel B phantom-hop seeds (`J-S5`:
+    /// keeps `seeds` and `activated` strictly 2-tuples for `ui-slint` compatibility).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jepa_seeds: Vec<(MemoryId, f32)>,
     pub events: Vec<RecallTraceEvent>,
     pub activated: Vec<(MemoryId, f32)>,
 }
@@ -496,23 +500,53 @@ impl CerebroCortex {
         if k == 0 {
             return Ok((vec![], RecallTrace::default()));
         }
-        let k = k.min(200);
+        self.refresh_graph_if_stale().await?;
+        let query_vec = self.embed_lockfree(query).await;
+        self.recall_with_embedding(query, query_vec.as_deref(), k, scope)
+            .await
+    }
 
-        // Cross-process graph freshness (CB-003): pick up any memories/links
-        // the OTHER front-end committed, so spreading sees them and the
-        // association hits below aren't silently missing. One PRAGMA row when
-        // fresh; a rebuild only after a foreign commit.
+    /// Dual-channel recall given an optional pre-computed query vector (`RFC-JEPA-02` §1).
+    ///
+    /// Combines Channel A (direct vector/FTS5 seeds) with Channel B (Micro-JEPA
+    /// multi-head `CausalLink` phantom-hop seeds discounted by $\gamma_{\text{mat}}$,
+    /// `J-S2`/`J-S3`) under the exact same `VisibilityScope` SQL & spreading gates (`D5`).
+    pub async fn recall_with_embedding(
+        &self,
+        query: &str,
+        query_vec: Option<&[f32]>,
+        k: usize,
+        scope: VisibilityScope,
+    ) -> Result<(Vec<(MemoryNode, f32)>, RecallTrace)> {
+        if k == 0 {
+            return Ok((vec![], RecallTrace::default()));
+        }
+        let k = k.min(200);
         self.refresh_graph_if_stale().await?;
 
-        // Embed the query BEFORE taking the read guard (CB-019): a held read
-        // guard blocks writers, so query inference under it stalled every
-        // concurrent remember/associate. A failed embed degrades to FTS5.
-        let query_vec = self.embed_lockfree(query).await;
+        // Lock-free Micro-JEPA forward pass before acquiring `storage.read()` (`PF-07`).
+        let qv_norm = query_vec.and_then(crate::jepa::l2_normalize_checked);
+        let jepa_pred = qv_norm.as_ref().and_then(|qv| {
+            let st = self
+                .jepa_snapshot()
+                .ready_associative(self.jepa_config.min_steps)?;
+            if st.predictor.embed_dim != qv.len() {
+                return None;
+            }
+            let gamma = st.maturity_gamma();
+            if gamma <= 0.0 {
+                return None;
+            }
+            let heads = st
+                .predictor
+                .predict(qv, crate::jepa::TransitionCondition::CausalLink);
+            Some((heads, gamma, st.predictor.embed_dim))
+        });
 
         let storage = self.storage.read().await;
         let (scope_sql, scope_params) = scope.sql_filter();
 
-        // 1. Vector / FTS5 candidates (over-fetch for spreading)
+        // 1a. Channel A — direct semantic / FTS5 candidates
         let candidates = storage
             .vector
             .search_seeded(
@@ -520,24 +554,59 @@ impl CerebroCortex {
                 k.saturating_mul(5),
                 scope_sql,
                 &scope_params,
-                query_vec.as_deref(),
+                query_vec,
             )
             .await?;
-        if candidates.is_empty() {
+
+        // 1b. Channel B — JEPA phantom-hop seeds (`PF-05`, `J-S2`)
+        let mut jepa_seed_map: HashMap<MemoryId, f32> = HashMap::new();
+        if storage.vector.is_vec_available() {
+            if let Some((ref pred_heads, gamma, _)) = jepa_pred {
+                let per_head = self.jepa_config.recall_seeds_per_head;
+                for head_vec in pred_heads {
+                    let hits = storage
+                        .vector
+                        .search_by_vector(head_vec, per_head, scope_sql, &scope_params)
+                        .await?;
+                    for (mid, sim) in hits {
+                        let discounted = (gamma * sim).clamp(0.0, 1.0);
+                        if discounted >= crate::config::SPREADING_ACTIVATION_THRESHOLD {
+                            let entry = jepa_seed_map.entry(mid).or_insert(0.0);
+                            if discounted > *entry {
+                                *entry = discounted;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if candidates.is_empty() && jepa_seed_map.is_empty() {
             return Ok((vec![], RecallTrace::default()));
         }
 
-        // 2. Spreading activation from vector-search seeds.
-        //    Seeds carry their vector-similarity score (not a flat 1.0) so the
-        //    spread is similarity-weighted, matching Python.
-        let seeds: Vec<(NodeIndex, f32)> = candidates
-            .iter()
-            .filter_map(|(id, sim)| storage.graph.index.get(id).map(|&idx| (idx, *sim)))
-            .collect();
+        // 2. Unified spreading activation frontier (Channel A + gamma-discounted Channel B, `J-S2`).
+        let mut seed_weights_by_idx: HashMap<NodeIndex, f32> = HashMap::new();
+        for (id, sim) in &candidates {
+            if let Some(&idx) = storage.graph.index.get(id) {
+                let e = seed_weights_by_idx.entry(idx).or_insert(0.0);
+                if *sim > *e {
+                    *e = *sim;
+                }
+            }
+        }
+        for (id, disc_sim) in &jepa_seed_map {
+            if let Some(&idx) = storage.graph.index.get(id) {
+                let e = seed_weights_by_idx.entry(idx).or_insert(0.0);
+                if *disc_sim > *e {
+                    *e = *disc_sim;
+                }
+            }
+        }
+        let mut seeds: Vec<(NodeIndex, f32)> = seed_weights_by_idx.into_iter().collect();
+        seeds.sort_by_key(|&(idx, _)| idx.index());
 
         // Scope-visibility map (C-RS-003 / H-11), bounded to the reachable frontier (CB-008).
-        // Fail closed (`None => false`) whenever a graph node is absent from `vis_meta`
-        // (e.g. soft-deleted via another handle) so it can neither conduct spread nor leak in `RecallTrace`.
         let frontier = crate::activation::reachable_frontier(&storage.graph.graph, &seeds);
         let visible_nodes: HashMap<NodeIndex, bool> =
             if scope.agent_id.is_none() && !scope.shared_only {
@@ -576,7 +645,7 @@ impl CerebroCortex {
             .collect();
         storage.sqlite.record_traversals(&walked_keys).await?;
 
-        // Wire-ready trace filtered strictly to `visible_nodes` (`H-11`).
+        // Wire-ready trace filtered strictly to `visible_nodes` (`H-11`, `J-S5`).
         let is_vis = |idx: NodeIndex| visible_nodes.get(&idx).copied().unwrap_or(false);
         let id_of = |idx: NodeIndex| storage.graph.graph.node_weight(idx).cloned();
         let trace_events: Vec<RecallTraceEvent> = events
@@ -594,7 +663,19 @@ impl CerebroCortex {
 
         // 3. Build score maps and union ID set
         let trace_seeds: Vec<(MemoryId, f32)> = candidates.clone();
-        let sims_map: HashMap<MemoryId, f32> = candidates.into_iter().collect();
+        let mut trace_jepa_seeds: Vec<(MemoryId, f32)> = jepa_seed_map
+            .iter()
+            .map(|(id, &s)| (id.clone(), s))
+            .collect();
+        trace_jepa_seeds.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0 .0.cmp(&b.0 .0)));
+
+        let mut sims_map: HashMap<MemoryId, f32> = candidates.into_iter().collect();
+        for (id, disc_sim) in jepa_seed_map {
+            let e = sims_map.entry(id).or_insert(0.0);
+            if disc_sim > *e {
+                *e = disc_sim;
+            }
+        }
         let assoc_map: HashMap<MemoryId, f32> = activated
             .into_iter()
             .filter(|&(idx, _)| is_vis(idx))
@@ -608,6 +689,7 @@ impl CerebroCortex {
             .collect();
         let trace = RecallTrace {
             seeds: trace_seeds,
+            jepa_seeds: trace_jepa_seeds,
             events: trace_events,
             activated: assoc_map.iter().map(|(id, s)| (id.clone(), *s)).collect(),
         };
@@ -616,6 +698,27 @@ impl CerebroCortex {
         for id in assoc_map.keys() {
             if !sims_map.contains_key(id) {
                 all_ids.push(id.clone());
+            }
+        }
+
+        // Confidence-discounted `effective_vector_sim` across all candidates (`RFC-JEPA-02` §1, `PF-05`).
+        if let (Some(ref qv), Some((ref pred_heads, gamma, dim))) = (&qv_norm, &jepa_pred) {
+            let emb_map = storage.sqlite.get_embeddings_by_ids(&all_ids, *dim).await?;
+            for id in &all_ids {
+                if let Some(raw_m) = emb_map.get(id) {
+                    if let Some(sm) = crate::jepa::l2_normalize_checked(raw_m) {
+                        let base = sims_map.get(id).copied().unwrap_or(0.0);
+                        let direct = crate::storage::vector::cosine(qv, &sm)
+                            .clamp(0.0, 1.0)
+                            .max(base);
+                        let jepa_best = pred_heads
+                            .iter()
+                            .map(|h| crate::storage::vector::cosine(h, &sm))
+                            .fold(0.0f32, f32::max)
+                            .clamp(0.0, 1.0);
+                        sims_map.insert(id.clone(), direct.max(gamma * jepa_best));
+                    }
+                }
             }
         }
 
@@ -635,12 +738,7 @@ impl CerebroCortex {
             .filter_map(|(id, score)| node_map.get(&id).map(|n| (n.clone(), score)))
             .collect();
 
-        // Reinforcement (ACT-R): a successful retrieval IS an access — record it
-        // so base-level activation rises and the memory resurfaces more easily
-        // next time ("recall sharpens memory"). Only the returned top-k are
-        // reinforced (what the caller actually saw), and the strength is persisted
-        // in one batched UPDATE so the hot path stays cheap. The returned nodes
-        // carry the updated access history so the caller sees a consistent view.
+        // Reinforcement (ACT-R + FSRS) on returned top-k.
         let now = Utc::now();
         for (node, _) in results.iter_mut() {
             node.record_access(now);
@@ -687,6 +785,26 @@ impl CerebroCortex {
         let k = k.min(200);
         self.refresh_graph_if_stale().await?;
         let query_vec = self.embed_lockfree(query).await;
+        let qv_norm = query_vec
+            .as_deref()
+            .and_then(crate::jepa::l2_normalize_checked);
+        let jepa_pred = qv_norm.as_ref().and_then(|qv| {
+            let st = self
+                .jepa_snapshot()
+                .ready_associative(self.jepa_config.min_steps)?;
+            if st.predictor.embed_dim != qv.len() {
+                return None;
+            }
+            let gamma = st.maturity_gamma();
+            (gamma > 0.0).then(|| {
+                (
+                    st.predictor
+                        .predict(qv, crate::jepa::TransitionCondition::CausalLink),
+                    gamma,
+                    st.predictor.embed_dim,
+                )
+            })
+        });
 
         let storage = self.storage.read().await;
         let (scope_sql, scope_params) = scope.sql_filter();
@@ -700,14 +818,52 @@ impl CerebroCortex {
                 query_vec.as_deref(),
             )
             .await?;
-        if candidates.is_empty() {
+
+        let mut jepa_seed_map: HashMap<MemoryId, f32> = HashMap::new();
+        if storage.vector.is_vec_available() {
+            if let Some((ref pred_heads, gamma, _)) = jepa_pred {
+                let per_head = self.jepa_config.recall_seeds_per_head;
+                for head_vec in pred_heads {
+                    let hits = storage
+                        .vector
+                        .search_by_vector(head_vec, per_head, scope_sql, &scope_params)
+                        .await?;
+                    for (mid, sim) in hits {
+                        let disc = (gamma * sim).clamp(0.0, 1.0);
+                        if disc >= crate::config::SPREADING_ACTIVATION_THRESHOLD {
+                            let e = jepa_seed_map.entry(mid).or_insert(0.0);
+                            if disc > *e {
+                                *e = disc;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if candidates.is_empty() && jepa_seed_map.is_empty() {
             return Ok(vec![]);
         }
 
-        let seeds: Vec<(NodeIndex, f32)> = candidates
-            .iter()
-            .filter_map(|(id, sim)| storage.graph.index.get(id).map(|&idx| (idx, *sim)))
-            .collect();
+        let mut seed_weights_by_idx: HashMap<NodeIndex, f32> = HashMap::new();
+        for (id, sim) in &candidates {
+            if let Some(&idx) = storage.graph.index.get(id) {
+                let e = seed_weights_by_idx.entry(idx).or_insert(0.0);
+                if *sim > *e {
+                    *e = *sim;
+                }
+            }
+        }
+        for (id, disc_sim) in &jepa_seed_map {
+            if let Some(&idx) = storage.graph.index.get(id) {
+                let e = seed_weights_by_idx.entry(idx).or_insert(0.0);
+                if *disc_sim > *e {
+                    *e = *disc_sim;
+                }
+            }
+        }
+        let mut seeds: Vec<(NodeIndex, f32)> = seed_weights_by_idx.into_iter().collect();
+        seeds.sort_by_key(|&(idx, _)| idx.index());
 
         let frontier = crate::activation::reachable_frontier(&storage.graph.graph, &seeds);
         let visible_nodes: HashMap<NodeIndex, bool> =
@@ -738,7 +894,13 @@ impl CerebroCortex {
         let (activated, _events) = spread_events(&storage.graph.graph, &seeds, &visible_nodes);
         let is_vis = |idx: NodeIndex| visible_nodes.get(&idx).copied().unwrap_or(false);
 
-        let sims_map: HashMap<MemoryId, f32> = candidates.into_iter().collect();
+        let mut sims_map: HashMap<MemoryId, f32> = candidates.into_iter().collect();
+        for (id, disc_sim) in jepa_seed_map {
+            let e = sims_map.entry(id).or_insert(0.0);
+            if disc_sim > *e {
+                *e = disc_sim;
+            }
+        }
         let assoc_map: HashMap<MemoryId, f32> = activated
             .into_iter()
             .filter(|&(idx, _)| is_vis(idx))
@@ -755,6 +917,26 @@ impl CerebroCortex {
         for id in assoc_map.keys() {
             if !sims_map.contains_key(id) {
                 all_ids.push(id.clone());
+            }
+        }
+
+        if let (Some(ref qv), Some((ref pred_heads, gamma, dim))) = (&qv_norm, &jepa_pred) {
+            let emb_map = storage.sqlite.get_embeddings_by_ids(&all_ids, *dim).await?;
+            for id in &all_ids {
+                if let Some(raw_m) = emb_map.get(id) {
+                    if let Some(sm) = crate::jepa::l2_normalize_checked(raw_m) {
+                        let base = sims_map.get(id).copied().unwrap_or(0.0);
+                        let direct = crate::storage::vector::cosine(qv, &sm)
+                            .clamp(0.0, 1.0)
+                            .max(base);
+                        let jepa_best = pred_heads
+                            .iter()
+                            .map(|h| crate::storage::vector::cosine(h, &sm))
+                            .fold(0.0f32, f32::max)
+                            .clamp(0.0, 1.0);
+                        sims_map.insert(id.clone(), direct.max(gamma * jepa_best));
+                    }
+                }
             }
         }
 
