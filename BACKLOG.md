@@ -9,8 +9,8 @@
 
 | Slice | Branch | Scope | Status |
 | :--- | :--- | :--- | :---: |
-| **`S0`** | `chore/gemini-makeover-and-agy-handshake` | Commit & harden AGY `initialize`/`ping` main-loop handshake (`H-02`) + byte-safe `read_frame` (`H-01`) + unit tests; fix Rust 1.97 `ui-slint` clippy lint (`L-01`); add `GEMINI.md`, `docs/CHARTER.md`, `docs/gotchas.md`, `BACKLOG.md`, `LICENSE`, `scripts/backup-cerebro.sh`, and `docs/reviews/2026-12-21-FULL-REVIEW.md`; refresh `ARCHITECTURE.md` & slim `CLAUDE.md`; archive 6 old root `.md` files; untrack `.claude/settings.local.json`, harden `.gitignore`, and track `Cargo.lock`. | 🟡 In PR |
-| **`S1`** | `chore/rustfmt-ci-and-install` | Isolated workspace-wide `cargo fmt --all` pass (zero semantic diff); add `.github/workflows/ci.yml` (`fmt --check`, `clippy -D warnings`, `test --workspace`); add `scripts/install-local.sh` to unify `/usr/local/bin/cerebro-{mcp,api}`, `~/.local/bin/cerebro-mcp`, and `target/release/cerebro-mcp`; prune 12 merged `feat/lucida-*` / `docs/*` branches. | ⏳ Queued |
+| **`S0`** | `chore/gemini-makeover-and-agy-handshake` | Commit & harden AGY `initialize`/`ping` main-loop handshake (`H-02`) + byte-safe `read_frame` (`H-01`) + unit tests; fix Rust 1.97 `ui-slint` clippy lint (`L-01`); add `GEMINI.md`, `docs/CHARTER.md`, `docs/gotchas.md`, `BACKLOG.md`, `LICENSE`, `scripts/backup-cerebro.sh`, and `docs/reviews/2026-12-21-FULL-REVIEW.md`; refresh `ARCHITECTURE.md` & slim `CLAUDE.md`; archive 6 old root `.md` files; untrack `.claude/settings.local.json`, harden `.gitignore`, and track `Cargo.lock`. | ✅ Merged (#33) |
+| **`S1`** | `chore/rustfmt-ci-and-install` | Isolated workspace-wide `cargo fmt --all` pass (zero semantic diff, `.git-blame-ignore-revs`); add `.github/workflows/ci.yml` (`fmt --check`, `clippy --locked -D warnings`, `test --workspace --locked`); add `scripts/install-local.sh` to unify `/usr/local/bin/cerebro-{mcp,api}`, `~/.local/bin/cerebro-mcp`, and `target/release/cerebro-mcp`; prune 12 merged `feat/lucida-*` / `docs/*` branches. | 🟡 In PR |
 
 ---
 
