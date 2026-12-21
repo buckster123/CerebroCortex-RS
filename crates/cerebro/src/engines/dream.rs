@@ -1707,14 +1707,29 @@ impl DreamEngine {
             }
         }
 
+        let spines_pruned = if cortex.l5_config.enabled {
+            let ttl_secs = (cortex.l5_config.nascent_ttl_days.max(0.1) * 86_400.0) as i64;
+            let spine_cutoff = (Utc::now() - chrono::Duration::seconds(ttl_secs)).to_rfc3339();
+            cortex
+                .storage
+                .write()
+                .await
+                .prune_expired_nascent_spines(scope, &spine_cutoff)
+                .await?
+        } else {
+            0
+        };
+
         result.memories_processed = candidates.len();
         result.memories_pruned = pruned;
+        result.spines_pruned = spines_pruned;
         result.notes = format!(
-            "Pruned {} memories of {} candidates ({} demoted procedures, {} isolated sensory)",
+            "Pruned {} memories of {} candidates ({} demoted procedures, {} isolated sensory) and {} expired nascent REM spine(s)",
             pruned,
             candidates.len(),
             demoted_pruned,
             pruned - demoted_pruned,
+            spines_pruned,
         );
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)
@@ -1771,17 +1786,41 @@ impl DreamEngine {
 
         result.memories_processed = nodes.len();
 
-        // Discover 2-hop latent REM bridge candidates via Micro-JEPA (`RFC-JEPA-02` §3, `PF-03`).
+        // L2 (`D16`): compute neuromodulatory apical gain `eta_rem in [1.0, 1.8]` from rolling
+        // prediction surprise and recent procedural failure ratio ("M-channel brake release").
+        let eta_rem = if cortex.l5_config.enabled {
+            let mu_e = jepa_state.as_ref().map(|s| s.ema_surprise).unwrap_or(0.30);
+            let fail_ratio = cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .recent_procedure_failure_ratio(scope, 32)
+                .await
+                .unwrap_or(0.0);
+            compute_rem_apical_gain(mu_e, fail_ratio)
+        } else {
+            1.0
+        };
+        let hyper_associative = eta_rem > 1.25;
+        let max_offline_bridges = if hyper_associative {
+            8usize
+        } else {
+            REM_PAIR_CHECKS
+        };
+        let offline_spine_weight = if hyper_associative { 0.25f32 } else { 0.28f32 };
+
+        // Discover 2-hop (+ 3-hop schema-mediated when `hyper_associative`) latent REM bridge candidates.
         let jepa_candidates = if let Some(ref st) = jepa_state {
-            discover_jepa_rem_candidates(scope, &nodes, st, cortex).await?
+            discover_jepa_rem_candidates(scope, &nodes, st, cortex, hyper_associative).await?
         } else {
             Vec::new()
         };
 
-        // Offline Mode (`!llm_ready`): directly mint decay-safe tentative Semantic bridges (`weight = 0.28`).
+        // Offline Mode (`!llm_ready`): directly mint decay-safe tentative Semantic bridges.
         if !llm_ready {
             let mut created = 0usize;
-            for (src_id, tgt_id) in jepa_candidates.into_iter().take(REM_PAIR_CHECKS) {
+            for (src_id, tgt_id) in jepa_candidates.into_iter().take(max_offline_bridges) {
                 if cortex
                     .storage
                     .read()
@@ -1797,7 +1836,7 @@ impl DreamEngine {
                     source_id: src_id.clone(),
                     target_id: tgt_id.clone(),
                     link_type: LinkType::Semantic,
-                    weight: 0.28,
+                    weight: offline_spine_weight,
                     created_at: now,
                     // PF-03: stamp `last_traversed: Some(now)` so unused tentative REM links
                     // decay cleanly over `LINK_DECAY_HALFLIFE_DAYS` in `spreading.rs`.
@@ -1811,8 +1850,8 @@ impl DreamEngine {
             result.links_created = created;
             result.offline_rem_bridges = created;
             result.notes = format!(
-                "Offline JEPA REM rollout minted {} tentative semantic bridge(s) (0 LLM calls)",
-                created
+                "Offline JEPA REM rollout minted {} tentative semantic bridge(s) (0 LLM calls, eta_rem={:.2})",
+                created, eta_rem
             );
             result.duration_secs = start.elapsed().as_secs_f64();
             return Ok(result);
@@ -1846,13 +1885,9 @@ impl DreamEngine {
                 .await?;
             let by_id: HashMap<MemoryId, MemoryNode> =
                 loaded.into_iter().map(|n| (n.id.clone(), n)).collect();
-            for (aid, bid) in jepa_candidates {
-                if let (Some(na), Some(nb)) = (by_id.get(&aid), by_id.get(&bid)) {
-                    let key = if aid.0 < bid.0 {
-                        (aid.0.clone(), bid.0.clone())
-                    } else {
-                        (bid.0.clone(), aid.0.clone())
-                    };
+            for (aid, bid) in &jepa_candidates {
+                if let (Some(na), Some(nb)) = (by_id.get(aid), by_id.get(bid)) {
+                    let key = canonical_pair_key(&aid.0, &bid.0);
                     if seen_id_pairs.insert(key) {
                         candidate_pairs.push((na.clone(), nb.clone()));
                     }
@@ -1884,11 +1919,15 @@ impl DreamEngine {
             }
         }
 
+        let mut evaluated_pairs: HashSet<(String, String)> = HashSet::new();
+        let mut budget_exhausted_mid_loop = false;
+
         for (node_a, node_b) in candidate_pairs {
-            if pairs_checked >= REM_PAIR_CHECKS
-                || budget_remaining == 0
-                || *calls_used >= overall_budget
-            {
+            if pairs_checked >= REM_PAIR_CHECKS {
+                break;
+            }
+            if budget_remaining == 0 || *calls_used >= overall_budget {
+                budget_exhausted_mid_loop = true;
                 break;
             }
 
@@ -1900,6 +1939,7 @@ impl DreamEngine {
                 .has_link_between(&node_a.id, &node_b.id)
                 .await?
             {
+                evaluated_pairs.insert(canonical_pair_key(&node_a.id.0, &node_b.id.0));
                 continue;
             }
 
@@ -1907,6 +1947,7 @@ impl DreamEngine {
                 .replace("{memory_a}", truncate_chars(&node_a.content, 300))
                 .replace("{memory_b}", truncate_chars(&node_b.content, 300));
 
+            evaluated_pairs.insert(canonical_pair_key(&node_a.id.0, &node_b.id.0));
             match self.llm.complete(SYSTEM_DREAM, &prompt).await {
                 Ok(resp) => {
                     *calls_used += 1;
@@ -1952,10 +1993,51 @@ impl DreamEngine {
             }
         }
 
+        // L2 (`MSG-004` Guard #3): if LLM budget ran out mid-phase, mint up to 4 remaining
+        // quota bridges strictly from UNVISITED `jepa_candidates` (never resurrecting an
+        // LLM-evaluated/rejected pair).
+        let mut fallback_minted = 0usize;
+        if budget_exhausted_mid_loop && links_created < REM_PAIR_CHECKS {
+            let remaining_quota = (REM_PAIR_CHECKS - links_created).min(4);
+            for (src_id, tgt_id) in jepa_candidates {
+                if fallback_minted >= remaining_quota {
+                    break;
+                }
+                if evaluated_pairs.contains(&canonical_pair_key(&src_id.0, &tgt_id.0)) {
+                    continue;
+                }
+                if cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .has_link_between(&src_id, &tgt_id)
+                    .await?
+                {
+                    continue;
+                }
+                let now = Utc::now();
+                let link = AssociativeLink {
+                    source_id: src_id.clone(),
+                    target_id: tgt_id.clone(),
+                    link_type: LinkType::Semantic,
+                    weight: 0.25,
+                    created_at: now,
+                    last_traversed: Some(now),
+                    traversal_count: 0,
+                };
+                if cortex.associate(src_id, tgt_id, link).await.is_ok() {
+                    links_created += 1;
+                    fallback_minted += 1;
+                }
+            }
+        }
+
         result.links_created = links_created;
+        result.offline_rem_bridges = fallback_minted;
         result.notes = format!(
-            "Checked {} pairs, created {} new connections (budget used: {}/{})",
-            pairs_checked, links_created, result.llm_calls, budget,
+            "Checked {} pairs, created {} new connections ({} offline fallback, budget used: {}/{}, eta_rem={:.2})",
+            pairs_checked, links_created, fallback_minted, result.llm_calls, budget, eta_rem,
         );
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)
@@ -2466,6 +2548,9 @@ pub struct PhaseResult {
     /// Tentative semantic bridges minted by zero-LLM Offline REM (`J2`).
     #[serde(default)]
     pub offline_rem_bridges: usize,
+    /// Untouched nascent REM spines pruned past `nascent_ttl_days` (`L2`).
+    #[serde(default)]
+    pub spines_pruned: usize,
     pub episodes_consolidated: usize,
     pub llm_calls: usize,
     pub duration_secs: f64,
@@ -2494,6 +2579,7 @@ impl PhaseResult {
             jepa_steps: 0,
             jepa_loss: None,
             offline_rem_bridges: 0,
+            spines_pruned: 0,
             episodes_consolidated: 0,
             llm_calls: 0,
             duration_secs: 0.0,
@@ -2659,11 +2745,39 @@ async fn train_associative_jepa(
     Ok(Some((pairs_count, sum.steps_run, sum.final_loss)))
 }
 
+fn canonical_pair_key(a: &str, b: &str) -> (String, String) {
+    if a < b {
+        (a.to_string(), b.to_string())
+    } else {
+        (b.to_string(), a.to_string())
+    }
+}
+
+/// Neuromodulatory apical gain $\eta_{\text{rem}} \in [1.0, 1.8]$ for Dream Exec #8 REM (`L2`, `D16`).
+///
+/// Models 5-HT2A / M-channel brake release when the agent encounters elevated prediction
+/// surprise ($\mu_e > 0.25$) or recent procedural failures, unlocking 3-hop schema-mediated
+/// rollouts and wider cross-domain structural analogies when $\eta_{\text{rem}} > 1.25$.
+pub fn compute_rem_apical_gain(ema_surprise: f32, fail_ratio: f32) -> f32 {
+    let mu = if ema_surprise.is_finite() {
+        ema_surprise.max(0.0)
+    } else {
+        0.30
+    };
+    let fr = if fail_ratio.is_finite() {
+        fail_ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (1.0 + 0.70 * (mu - 0.25).max(0.0) + 0.65 * fr).clamp(1.0, 1.8)
+}
+
 async fn discover_jepa_rem_candidates(
     scope: &VisibilityScope,
     sampled_nodes: &[MemoryNode],
     jepa_state: &Arc<crate::jepa::AssociativeJepaState>,
     cortex: &Arc<CerebroCortex>,
+    hyper_associative: bool,
 ) -> Result<Vec<(MemoryId, MemoryId)>> {
     use crate::{
         jepa::{l2_normalize_checked, TransitionCondition},
@@ -2715,6 +2829,27 @@ async fn discover_jepa_rem_candidates(
                 rollouts.push((a_node.id.clone(), sa.clone(), s2));
             }
         }
+
+        // L2 (`D16`): under elevated neuromodulatory gain (`eta_rem > 1.25`), add a
+        // 3-hop schema-mediated rollout (`SchemaAbstraction -> CausalLink -> AnalogicalBridge`).
+        if hyper_associative {
+            let schema_heads = jepa_state
+                .predictor
+                .predict(&sa, TransitionCondition::SchemaAbstraction);
+            for sh in schema_heads {
+                for ch in jepa_state
+                    .predictor
+                    .predict(&sh, TransitionCondition::CausalLink)
+                {
+                    for s3 in jepa_state
+                        .predictor
+                        .predict(&ch, TransitionCondition::AnalogicalBridge)
+                    {
+                        rollouts.push((a_node.id.clone(), sa.clone(), s3));
+                    }
+                }
+            }
+        }
     }
 
     if rollouts.is_empty() {
@@ -2761,8 +2896,10 @@ async fn discover_jepa_rem_candidates(
                 continue;
             };
             let surface_cos = cosine(&sa, &sb);
-            // Non-obvious surface distance: neither near-identical paraphrase (>0.55) nor antipodal (<0.10).
-            if !(0.10..=0.55).contains(&surface_cos) {
+            // Non-obvious surface distance: hyper-associative mode (`eta_rem > 1.25`) widens
+            // the floor down to `0.02` so orthogonal cross-domain analogies survive filtering.
+            let min_surface = if hyper_associative { 0.02 } else { 0.10 };
+            if !(min_surface..=0.55).contains(&surface_cos) {
                 continue;
             }
             // Graph novelty: shortest path in GraphStore must be > 2 hops (len > 3 nodes) or disconnected.
@@ -2784,10 +2921,15 @@ async fn discover_jepa_rem_candidates(
         }
     }
 
+    let out_cap = if hyper_associative {
+        8usize
+    } else {
+        REM_PAIR_CHECKS
+    };
     scored.sort_by(|a, b| b.2.total_cmp(&a.2));
     Ok(scored
         .into_iter()
-        .take(REM_PAIR_CHECKS)
+        .take(out_cap)
         .map(|(a, b, _)| (a, b))
         .collect())
 }

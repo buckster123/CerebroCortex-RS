@@ -4699,3 +4699,393 @@ mod l5_l1_apical_basal_recall {
         assert!(global_trace.apical_bursts.is_empty());
     }
 }
+
+// ============================================================================
+// Gate L2: Two-Stage Dendritic Spines (2-Hop Assist LTP, BFS-Splash Guard, 7d Prune & Hyper-Associative 3-Hop REM)
+// ============================================================================
+mod l5_l2_spines_and_adaptive_rem {
+    use cerebro::{
+        config::{Config, JepaConfig, L5Config, EMBEDDING_DIM},
+        jepa::l2_normalize_checked,
+        models::AssociativeLink,
+        types::{AgentId, LinkType, MemoryType, VisibilityScope},
+        CerebroCortex,
+    };
+    use chrono::{Duration, Utc};
+    use tempfile::TempDir;
+
+    fn axis(idx: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; EMBEDDING_DIM];
+        v[idx] = 1.0;
+        v
+    }
+
+    fn blend(a0: usize, w0: f32, a1: usize, w1: f32) -> Vec<f32> {
+        let mut v = vec![0.0f32; EMBEDDING_DIM];
+        v[a0] = w0;
+        v[a1] = w1;
+        l2_normalize_checked(&v).unwrap()
+    }
+
+    #[tokio::test]
+    async fn l5_two_hop_assist_ltp_bfs_splash_guard_and_7day_spine_pruning() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("l5_spines.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let l5_cfg = L5Config {
+            enabled: true,
+            nascent_ttl_days: 7.0,
+            spine_ltp_delta: 0.22,
+            ..L5Config::default()
+        };
+        let cortex = std::sync::Arc::new(
+            CerebroCortex::new_with_jepa_and_l5(cfg, JepaConfig::default(), l5_cfg)
+                .await
+                .unwrap(),
+        );
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // Topology:
+        // - `seed` matches the keyword query directly (salience 0.90).
+        // - `seed --e1 (nascent REM spine, w=0.28)--> mid` (low salience 0.20, does NOT make top-k=2!).
+        // - `mid --e2 (normal link, w=0.80)--> hit` (high salience 0.98, lands in top-k=2 via 2-hop spread!).
+        // - `seed --e_splash (nascent REM spine, w=0.28, 9 days old)--> loser` (low salience 0.15, walked in BFS, NOT in top-k=2!).
+        // Distinct emotional valences (`Positive`, `Negative`, `Mixed`, `Neutral`) + distinct
+        // vocabulary so `auto_link` creates zero spurious shortcut edges between the 4 nodes!
+        let seed = cortex
+            .remember(
+                "amazing breakthrough uniquequasar telemetry pipeline anchor",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.90),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let mid = cortex
+            .remember(
+                "terrible crash intermediate relay station alpha",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.20),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let hit = cortex
+            .remember(
+                "excellent victory despite error in downstream target omega",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.98),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let loser = cortex
+            .remember(
+                "low priority dead end distractor branch",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.15),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+
+        let seed_vec = axis(0);
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&seed.id, &seed_vec)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&mid.id, &axis(1))
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&hit.id, &axis(2))
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&loser.id, &axis(3))
+                .await
+                .unwrap();
+        }
+
+        let now = Utc::now();
+        let nine_days_ago = now - Duration::days(9);
+        cortex
+            .associate(
+                seed.id.clone(),
+                mid.id.clone(),
+                AssociativeLink {
+                    source_id: seed.id.clone(),
+                    target_id: mid.id.clone(),
+                    link_type: LinkType::Causal,
+                    weight: 0.35,
+                    created_at: nine_days_ago,
+                    last_traversed: Some(nine_days_ago),
+                    traversal_count: 0,
+                },
+            )
+            .await
+            .unwrap();
+        cortex
+            .associate(
+                mid.id.clone(),
+                hit.id.clone(),
+                AssociativeLink::new(mid.id.clone(), hit.id.clone(), LinkType::Causal, 1.0),
+            )
+            .await
+            .unwrap();
+        cortex
+            .associate(
+                seed.id.clone(),
+                loser.id.clone(),
+                AssociativeLink {
+                    source_id: seed.id.clone(),
+                    target_id: loser.id.clone(),
+                    link_type: LinkType::Semantic,
+                    weight: 0.28,
+                    created_at: nine_days_ago,
+                    last_traversed: Some(nine_days_ago),
+                    traversal_count: 0,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Recall top-2 with `seed_vec` (`source_activation = 1.0`): returns `[seed, hit]` (`mid` and `loser` do NOT make top-2!).
+        let (results, _) = cortex
+            .recall_with_embedding("uniquequasar", Some(&seed_vec), 2, scope.clone())
+            .await
+            .unwrap();
+        let returned_ids: Vec<_> = results.iter().map(|(n, _)| n.id.clone()).collect();
+        assert!(returned_ids.contains(&seed.id) && returned_ids.contains(&hit.id));
+        assert!(!returned_ids.contains(&mid.id) && !returned_ids.contains(&loser.id));
+
+        // 1. Verify Hop-1 assist nascent spine `seed -> mid` graduated via LTP (`0.35 + 0.22 = 0.57`, `traversal_count = 1`)
+        //    AND logged an `l5_spine_ltp` audit row, while non-top-k `seed -> loser` was protected from BFS splash!
+        {
+            let storage = cortex.storage.read().await;
+            let links = storage.sqlite.list_links_from(&seed.id).await.unwrap();
+            let e1 = links.iter().find(|l| l.target_id == mid.id).unwrap();
+            assert!(
+                (e1.weight - 0.57).abs() < 1e-4
+                    && e1.traversal_count == 1
+                    && !e1.is_nascent_spine(),
+                "Hop-1 assist spine must graduate via LTP, got {e1:?}"
+            );
+
+            let e_splash = links.iter().find(|l| l.target_id == loser.id).unwrap();
+            assert!(
+                (e_splash.weight - 0.28).abs() < 1e-4
+                    && e_splash.traversal_count == 0
+                    && e_splash.is_nascent_spine(),
+                "BFS-splash guard: non-top-k nascent spine must stay traversal_count == 0, got {e_splash:?}"
+            );
+
+            let audits = storage
+                .sqlite
+                .query_audit(10, Some("FORGE"), Some("l5_spine_ltp"), None)
+                .await
+                .unwrap();
+            assert_eq!(audits.len(), 1, "must record l5_spine_ltp audit provenance");
+        }
+
+        // 2. Run Dream cycle: Exec #7 `pruning` must delete the 9-day-old untouched `seed -> loser`
+        //    nascent spine from BOTH SQLite and GraphStore while preserving graduated `seed -> mid`!
+        let report = cortex
+            .dream
+            .run_cycle(scope, std::sync::Arc::clone(&cortex), 0)
+            .await
+            .unwrap();
+        let prune_phase = report.phases.iter().find(|p| p.phase == "pruning").unwrap();
+        assert_eq!(prune_phase.spines_pruned, 1);
+
+        let storage = cortex.storage.read().await;
+        assert!(
+            storage
+                .sqlite
+                .has_link_between(&seed.id, &mid.id)
+                .await
+                .unwrap(),
+            "graduated LTP synapse must survive pruning"
+        );
+        assert!(
+            !storage
+                .sqlite
+                .has_link_between(&seed.id, &loser.id)
+                .await
+                .unwrap(),
+            "expired untouched nascent spine must be pruned from SQLite"
+        );
+        assert!(
+            !storage.graph.neighbors(&seed.id).contains(&&loser.id),
+            "expired untouched nascent spine must be pruned from GraphStore"
+        );
+    }
+
+    #[tokio::test]
+    async fn l5_hyper_associative_3hop_rem_unlocks_under_elevated_surprise() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("l5_hyper_rem.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 1,
+            offline_rem: true,
+            ..JepaConfig::default()
+        };
+        let cortex = std::sync::Arc::new(
+            CerebroCortex::new_with_jepa_and_l5(cfg, jepa_cfg, L5Config::default())
+                .await
+                .unwrap(),
+        );
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // Train a 3-hop schema-mediated chain (`sa --SchemaAbstraction--> s1 --CausalLink--> s2 --AnalogicalBridge--> sb`)
+        // where `cos(sa, sb) == 0.04` (below normal `0.10` surface floor, unlocked ONLY when `eta_rem > 1.25`!).
+        let sa = axis(0);
+        let s1 = axis(1);
+        let s2 = axis(2);
+        let sb = blend(0, 0.04, 3, 0.9992);
+
+        let mut pred = cerebro::jepa::MicroJepaPredictor::new_default(2026);
+        let mut samples = vec![
+            cerebro::jepa::TrainSample::sanitized(
+                &sa,
+                cerebro::jepa::TransitionCondition::SchemaAbstraction,
+                &s1,
+                1.5,
+                EMBEDDING_DIM,
+            )
+            .unwrap(),
+            cerebro::jepa::TrainSample::sanitized(
+                &s1,
+                cerebro::jepa::TransitionCondition::CausalLink,
+                &s2,
+                1.5,
+                EMBEDDING_DIM,
+            )
+            .unwrap(),
+            cerebro::jepa::TrainSample::sanitized(
+                &s2,
+                cerebro::jepa::TransitionCondition::AnalogicalBridge,
+                &sb,
+                1.5,
+                EMBEDDING_DIM,
+            )
+            .unwrap(),
+        ];
+        for i in 0..10 {
+            samples.push(
+                cerebro::jepa::TrainSample::sanitized(
+                    &axis(15 + i),
+                    cerebro::jepa::TransitionCondition::TemporalNext,
+                    &axis(35 + i),
+                    0.8,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+        }
+        cerebro::jepa::train_epochs(&mut pred, &samples, 175, 13, 8e-3, 1e-4, 77).unwrap();
+
+        // Elevated `ema_surprise = 0.85` -> `eta_rem = 1.0 + 0.70 * 0.60 = 1.42 > 1.25`!
+        let rec = cerebro::jepa::JepaModelRecord {
+            model_key: cerebro::jepa::MODEL_KEY_ASSOCIATIVE.to_string(),
+            embed_model_id: cerebro::config::EMBED_MODEL.to_string(),
+            embed_dim: EMBEDDING_DIM,
+            arch_version: cerebro::jepa::ARCH_VERSION_ASSOCIATIVE,
+            step_count: 160,
+            ema_loss: 0.6,
+            ema_surprise: 0.85,
+            var_surprise: 0.04,
+            weights_blob: pred.to_cjep_bytes(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .save_jepa_model(&rec)
+            .await
+            .unwrap();
+        cortex
+            .publish_associative_jepa(
+                cerebro::jepa::AssociativeJepaState::from_record(&rec).unwrap(),
+            )
+            .await;
+
+        let mem_a = cortex
+            .remember(
+                "excellent breakthrough solved alpha subsystem throughput",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let mem_b = cortex
+            .remember(
+                "terrible crash failure inside zeta telemetry collector",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&mem_a.id, &sa)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&mem_b.id, &sb)
+                .await
+                .unwrap();
+        }
+
+        let report = cortex
+            .dream
+            .run_cycle(scope, std::sync::Arc::clone(&cortex), 0)
+            .await
+            .unwrap();
+        let rem = report
+            .phases
+            .iter()
+            .find(|p| p.phase == "rem_recombination")
+            .unwrap();
+        assert!(
+            rem.offline_rem_bridges >= 1,
+            "3-hop hyper-associative REM must bridge sa -> sb under elevated surprise, got {rem:?}"
+        );
+        assert!(cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .has_link_between(&mem_a.id, &mem_b.id)
+            .await
+            .unwrap());
+    }
+}

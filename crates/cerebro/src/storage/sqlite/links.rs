@@ -8,8 +8,18 @@ use super::{
 };
 use crate::{
     models::AssociativeLink,
-    types::{LinkType, MemoryId},
+    types::{LinkType, MemoryId, VisibilityScope},
 };
+
+/// One waking recall edge maturation / Hebbian strengthening update (`L2`, `D16`).
+#[derive(Debug, Clone)]
+pub struct WakingLtpUpdate {
+    pub source_id: MemoryId,
+    pub target_id: MemoryId,
+    pub link_type: LinkType,
+    pub new_weight: f32,
+    pub graduated_nascent: bool,
+}
 
 impl SqliteStore {
     /// Insert a link, or treat a duplicate `(source_id, target_id, link_type)`
@@ -140,5 +150,154 @@ impl SqliteStore {
             |r| r.get(0),
         )?;
         Ok(count > 0)
+    }
+
+    /// Persist post-`top-k` waking edge LTP graduations and non-nascent traversals
+    /// atomically, recording `audit_log` `action = "l5_spine_ltp"` provenance rows
+    /// whenever a nascent REM spine matures (`L2`, `MSG-003` #3, `MSG-004` Guard #4).
+    pub async fn apply_waking_edge_updates(
+        &self,
+        ltp_updates: &[WakingLtpUpdate],
+        plain_traversals: &[(MemoryId, MemoryId, LinkType)],
+        agent_id: Option<&str>,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<()> {
+        if ltp_updates.is_empty() && plain_traversals.is_empty() {
+            return Ok(());
+        }
+        let now_str = now.to_rfc3339();
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        {
+            if !ltp_updates.is_empty() {
+                let mut ltp_stmt = tx.prepare(
+                    "UPDATE links \
+                     SET weight = ?1, last_traversed = ?2, traversal_count = traversal_count + 1 \
+                     WHERE source_id = ?3 AND target_id = ?4 AND link_type = ?5",
+                )?;
+                let mut audit_stmt = tx.prepare(
+                    "INSERT INTO audit_log (timestamp, agent_id, action, memory_id, details) \
+                     VALUES (?1, ?2, 'l5_spine_ltp', ?3, ?4)",
+                )?;
+                for u in ltp_updates {
+                    let lt_str = enum_to_str(&u.link_type)?;
+                    let changed = ltp_stmt.execute(params![
+                        u.new_weight as f64,
+                        now_str,
+                        u.source_id.0,
+                        u.target_id.0,
+                        lt_str,
+                    ])?;
+                    if changed > 0 && u.graduated_nascent {
+                        let w_round = (u.new_weight * 1000.0).round() / 1000.0;
+                        let details = serde_json::json!({
+                            "source_id": u.source_id.0,
+                            "target_id": u.target_id.0,
+                            "link_type": lt_str,
+                            "new_weight": w_round,
+                        })
+                        .to_string();
+                        audit_stmt.execute(params![now_str, agent_id, u.source_id.0, details,])?;
+                    }
+                }
+            }
+            if !plain_traversals.is_empty() {
+                let mut trav_stmt = tx.prepare(
+                    "UPDATE links SET last_traversed = ?1, traversal_count = traversal_count + 1 \
+                     WHERE source_id = ?2 AND target_id = ?3 AND link_type = ?4",
+                )?;
+                for (src, tgt, lt) in plain_traversals {
+                    trav_stmt.execute(params![now_str, src.0, tgt.0, enum_to_str(lt)?])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Delete untouched nascent REM spines (`traversal_count == 0`, `last_traversed <= cutoff`,
+    /// `weight <= 0.35`) within `scope` (`L2`, `D16`), returning removed keys so `GraphStore`
+    /// stays in sync without a full rebuild.
+    pub async fn prune_expired_nascent_spines(
+        &self,
+        scope: &VisibilityScope,
+        cutoff_rfc3339: &str,
+    ) -> Result<Vec<(MemoryId, MemoryId, LinkType)>> {
+        let (s_sql, s_params) = scope.sql_filter();
+        let s_ms = s_sql
+            .replace("visibility", "ms.visibility")
+            .replace("agent_id", "ms.agent_id");
+        let s_mt = s_sql
+            .replace("visibility", "mt.visibility")
+            .replace("agent_id", "mt.agent_id");
+        let max_w = AssociativeLink::NASCENT_SPINE_MAX_WEIGHT as f64;
+
+        let owner_clause = if scope.agent_id.is_some() {
+            " AND (ms.agent_id = ? OR mt.agent_id = ? OR (ms.agent_id IS NULL AND mt.agent_id IS NULL))"
+        } else {
+            ""
+        };
+
+        let select_sql = format!(
+            "SELECT l.source_id, l.target_id, l.link_type \
+             FROM links l \
+             JOIN memories ms ON ms.id = l.source_id AND ms.deleted_at IS NULL \
+             JOIN memories mt ON mt.id = l.target_id AND mt.deleted_at IS NULL \
+             WHERE l.traversal_count = 0 \
+               AND l.last_traversed IS NOT NULL \
+               AND l.weight <= ? \
+               AND l.last_traversed <= ? \
+               AND {s_ms} AND {s_mt}{owner_clause}"
+        );
+
+        let mut conn = self.conn.lock().await;
+        let doomed: Vec<(String, String, String)> = {
+            let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&max_w, &cutoff_rfc3339];
+            for p in &s_params {
+                dp.push(p);
+            }
+            for p in &s_params {
+                dp.push(p);
+            }
+            if let Some(ref caller) = scope.agent_id {
+                dp.push(&caller.0);
+                dp.push(&caller.0);
+            }
+            let mut stmt = conn.prepare(&select_sql)?;
+            let rows = stmt.query_map(dp.as_slice(), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
+        if doomed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let tx = conn.transaction()?;
+        let mut removed = Vec::with_capacity(doomed.len());
+        {
+            let mut del = tx.prepare(
+                "DELETE FROM links WHERE source_id = ?1 AND target_id = ?2 AND link_type = ?3 \
+                 AND traversal_count = 0",
+            )?;
+            for (src, tgt, lt_str) in doomed {
+                let changed = del.execute(params![src, tgt, lt_str])?;
+                if changed > 0 {
+                    let lt: LinkType = serde_json::from_value(serde_json::Value::String(lt_str))?;
+                    removed.push((MemoryId(src), MemoryId(tgt), lt));
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 }

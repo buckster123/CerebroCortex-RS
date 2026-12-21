@@ -749,8 +749,13 @@ impl CerebroCortex {
         }
 
         // 2. Unified spreading activation frontier (Channel A + gamma-discounted Channel B, `J-S2`).
+        // Exclude sub-threshold (`< 0.05`) `vec0` KNN tail entries from `seeds` so `0.0`-similarity
+        // neighbors don't pre-occupy `activated` as Hop-0 seeds and block Hop-2 `next_frontier` spread!
         let mut seed_weights_by_idx: HashMap<NodeIndex, f32> = HashMap::new();
         for (id, sim) in &candidates {
+            if *sim < crate::config::SPREADING_ACTIVATION_THRESHOLD {
+                continue;
+            }
             if let Some(&idx) = storage.graph.index.get(id) {
                 let e = seed_weights_by_idx.entry(idx).or_insert(0.0);
                 if *sim > *e {
@@ -798,17 +803,10 @@ impl CerebroCortex {
             };
         let (activated, events) = spread_events(&storage.graph.graph, &seeds, &visible_nodes);
 
-        let mut stamped: std::collections::HashSet<petgraph::graph::EdgeIndex> =
-            std::collections::HashSet::new();
-        let walked_keys: Vec<(MemoryId, MemoryId, crate::types::LinkType)> = events
-            .iter()
-            .filter(|e| stamped.insert(e.edge))
-            .filter_map(|e| storage.graph.graph.edge_weight(e.edge))
-            .map(|l| (l.source_id.clone(), l.target_id.clone(), l.link_type))
-            .collect();
-        storage.sqlite.record_traversals(&walked_keys).await?;
-
         // Wire-ready trace filtered strictly to `visible_nodes` (`H-11`, `J-S5`).
+        // Note (`L2`, `MSG-003` #1): traversal stamping & waking spine-head LTP are deferred
+        // until AFTER `top-k` selection below so 2-hop BFS splash never prematurely increments
+        // `traversal_count` on non-contributing nascent REM spines!
         let is_vis = |idx: NodeIndex| visible_nodes.get(&idx).copied().unwrap_or(false);
         let id_of = |idx: NodeIndex| storage.graph.graph.node_weight(idx).cloned();
         let trace_events: Vec<RecallTraceEvent> = events
@@ -947,6 +945,131 @@ impl CerebroCortex {
             .collect();
         storage.sqlite.record_accesses(&reinforcements).await?;
 
+        // 6. Layer-5 Waking Spine-Head Maturation (LTP) & BFS-Splash-Safe Traversal Stamping
+        // (`L2`, `MSG-003` #1, `MSG-004` Guard #1):
+        // - Up to 4 walked edges that directly reach `top-k` OR act as a Hop-1 bridge into a
+        //   Hop-2 `top-k` hit (`seed --e1--> mid --e2--> hit`) receive LTP maturation.
+        // - Non-`top-k` nascent REM spines (`is_nascent_spine()`) are NOT traversal-bumped by
+        //   incidental BFS splash so unused bridges remain eligible for 7-day pruning.
+        let (ltp_updates, plain_traversals) = {
+            let top_k_scores: HashMap<MemoryId, f32> =
+                results.iter().map(|(n, s)| (n.id.clone(), *s)).collect();
+
+            // Map `mid` NodeIndex -> best downstream top-k score reached on Hop 2.
+            let mut hop2_assist_scores: HashMap<NodeIndex, f32> = HashMap::new();
+            for e in &events {
+                if e.hop == 2 && is_vis(e.source) && is_vis(e.target) {
+                    if let Some(tid) = id_of(e.target) {
+                        if let Some(&sc) = top_k_scores.get(&tid) {
+                            let entry = hop2_assist_scores.entry(e.source).or_insert(0.0);
+                            if sc > *entry {
+                                *entry = sc;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Collect best `(tier, score)` per contributing walked EdgeIndex (`tier 0` = direct, `tier 1` = hop-1 assist).
+            let mut contrib_by_edge: HashMap<petgraph::graph::EdgeIndex, (u8, f32)> =
+                HashMap::new();
+            if self.l5_config.enabled {
+                for e in &events {
+                    if !is_vis(e.source) || !is_vis(e.target) {
+                        continue;
+                    }
+                    let direct_hit = id_of(e.target)
+                        .and_then(|tid| top_k_scores.get(&tid).copied())
+                        .map(|sc| (0u8, sc));
+                    let hop1_assist = if e.hop == 1 {
+                        hop2_assist_scores
+                            .get(&e.target)
+                            .copied()
+                            .map(|sc| (1u8, sc))
+                    } else {
+                        None
+                    };
+                    let candidate = match (direct_hit, hop1_assist) {
+                        (Some(d), _) => Some(d),
+                        (None, Some(a)) => Some(a),
+                        (None, None) => None,
+                    };
+                    if let Some((tier, sc)) = candidate {
+                        let cur = contrib_by_edge.entry(e.edge).or_insert((u8::MAX, -1.0));
+                        if tier < cur.0 || (tier == cur.0 && sc > cur.1) {
+                            *cur = (tier, sc);
+                        }
+                    }
+                }
+            }
+
+            let mut ranked_edges: Vec<(petgraph::graph::EdgeIndex, u8, f32)> = contrib_by_edge
+                .into_iter()
+                .map(|(eidx, (tier, sc))| (eidx, tier, sc))
+                .collect();
+            ranked_edges.sort_by(|a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| b.2.total_cmp(&a.2))
+                    .then_with(|| a.0.index().cmp(&b.0.index()))
+            });
+            let ltp_set: std::collections::HashSet<petgraph::graph::EdgeIndex> = ranked_edges
+                .into_iter()
+                .take(4)
+                .map(|(eidx, _, _)| eidx)
+                .collect();
+
+            let mut seen_edges: std::collections::HashSet<petgraph::graph::EdgeIndex> =
+                std::collections::HashSet::new();
+            let mut ltp_out = Vec::new();
+            let mut plain_out = Vec::new();
+            for e in &events {
+                if !seen_edges.insert(e.edge) {
+                    continue;
+                }
+                let Some(link) = storage.graph.graph.edge_weight(e.edge) else {
+                    continue;
+                };
+                if self.l5_config.enabled && ltp_set.contains(&e.edge) {
+                    let nascent = link.is_nascent_spine();
+                    let new_weight = if nascent {
+                        (link.weight + self.l5_config.spine_ltp_delta).min(0.85)
+                    } else {
+                        (link.weight + 0.02).min(0.95)
+                    };
+                    ltp_out.push(crate::storage::WakingLtpUpdate {
+                        source_id: link.source_id.clone(),
+                        target_id: link.target_id.clone(),
+                        link_type: link.link_type,
+                        new_weight,
+                        graduated_nascent: nascent,
+                    });
+                } else if self.l5_config.enabled && link.is_nascent_spine() {
+                    // BFS-splash guard: non-top-k nascent REM spine stays `traversal_count == 0`.
+                    continue;
+                } else {
+                    plain_out.push((
+                        link.source_id.clone(),
+                        link.target_id.clone(),
+                        link.link_type,
+                    ));
+                }
+            }
+            (ltp_out, plain_out)
+        };
+        drop(storage);
+
+        if !ltp_updates.is_empty() || !plain_traversals.is_empty() {
+            let mut storage_w = self.storage.write().await;
+            storage_w
+                .apply_waking_edge_updates(
+                    &ltp_updates,
+                    &plain_traversals,
+                    scope.agent_id.as_ref().map(|a| a.0.as_str()),
+                    now,
+                )
+                .await?;
+        }
+
         Ok((results, trace))
     }
 
@@ -1031,8 +1154,13 @@ impl CerebroCortex {
             return Ok(vec![]);
         }
 
+        // Exclude sub-threshold (`< 0.05`) `vec0` KNN tail entries from `seeds` so `0.0`-similarity
+        // neighbors don't pre-occupy `activated` as Hop-0 seeds and block Hop-2 `next_frontier` spread!
         let mut seed_weights_by_idx: HashMap<NodeIndex, f32> = HashMap::new();
         for (id, sim) in &candidates {
+            if *sim < crate::config::SPREADING_ACTIVATION_THRESHOLD {
+                continue;
+            }
             if let Some(&idx) = storage.graph.index.get(id) {
                 let e = seed_weights_by_idx.entry(idx).or_insert(0.0);
                 if *sim > *e {

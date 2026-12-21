@@ -16,6 +16,9 @@ pub struct AssociativeLink {
 }
 
 impl AssociativeLink {
+    /// Maximum stored weight of a zero-DDL speculative nascent REM spine (`L2`, `D16`).
+    pub const NASCENT_SPINE_MAX_WEIGHT: f32 = 0.35;
+
     pub fn new(source_id: MemoryId, target_id: MemoryId, link_type: LinkType, weight: f32) -> Self {
         Self {
             source_id,
@@ -42,6 +45,16 @@ impl AssociativeLink {
         }
         let decay = (1.0 + age_days / (9.0 * halflife_days)).powi(-1);
         self.weight * decay
+    }
+
+    /// Zero-DDL discriminator for speculative Dream REM nascent dendritic spines (`L2`, `D16`):
+    /// normal Hebbian/auto links start with `last_traversed == None`, and re-assertions or
+    /// waking walks bump `traversal_count >= 1`, whereas fresh REM bridges carry
+    /// `traversal_count == 0 && last_traversed.is_some() && weight <= 0.35`.
+    pub fn is_nascent_spine(&self) -> bool {
+        self.traversal_count == 0
+            && self.last_traversed.is_some()
+            && self.weight <= Self::NASCENT_SPINE_MAX_WEIGHT
     }
 }
 
@@ -100,5 +113,28 @@ mod tests {
             (eff - 1.0).abs() < 1e-6,
             "just traversed should be ~1.0, got {eff}"
         );
+    }
+
+    #[test]
+    fn nascent_spine_fingerprint_distinguishes_rem_bridges() {
+        let now = Utc::now();
+        let normal = make_link();
+        assert!(!normal.is_nascent_spine());
+
+        let rem_nascent = AssociativeLink {
+            source_id: MemoryId("a".into()),
+            target_id: MemoryId("b".into()),
+            link_type: LinkType::Semantic,
+            weight: 0.28,
+            created_at: now,
+            last_traversed: Some(now),
+            traversal_count: 0,
+        };
+        assert!(rem_nascent.is_nascent_spine());
+
+        let mut graduated = rem_nascent.clone();
+        graduated.weight = 0.50;
+        graduated.traversal_count = 1;
+        assert!(!graduated.is_nascent_spine());
     }
 }

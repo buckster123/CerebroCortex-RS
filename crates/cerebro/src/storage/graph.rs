@@ -133,6 +133,87 @@ impl GraphStore {
             Some(&idx) => self.graph.neighbors(idx).map(|n| &self.graph[n]).collect(),
         }
     }
+
+    /// Update an existing directed edge's weight, `last_traversed`, and `traversal_count`
+    /// in place after waking spine-head LTP (`L2`).
+    pub fn update_edge_traversal(
+        &mut self,
+        src: &MemoryId,
+        tgt: &MemoryId,
+        link_type: crate::types::LinkType,
+        new_weight: f32,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        use petgraph::visit::EdgeRef;
+        let (Some(&u), Some(&v)) = (self.index.get(src), self.index.get(tgt)) else {
+            return false;
+        };
+        let eid = self
+            .graph
+            .edges_connecting(u, v)
+            .find(|e| e.weight().link_type == link_type)
+            .map(|e| e.id());
+        if let Some(id) = eid {
+            if let Some(w) = self.graph.edge_weight_mut(id) {
+                w.weight = new_weight;
+                w.last_traversed = Some(now);
+                w.traversal_count = w.traversal_count.saturating_add(1);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Stamp `last_traversed` and `traversal_count += 1` in place without changing `weight` (`L2`).
+    pub fn record_edge_traversal_only(
+        &mut self,
+        src: &MemoryId,
+        tgt: &MemoryId,
+        link_type: crate::types::LinkType,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        use petgraph::visit::EdgeRef;
+        let (Some(&u), Some(&v)) = (self.index.get(src), self.index.get(tgt)) else {
+            return false;
+        };
+        let eid = self
+            .graph
+            .edges_connecting(u, v)
+            .find(|e| e.weight().link_type == link_type)
+            .map(|e| e.id());
+        if let Some(id) = eid {
+            if let Some(w) = self.graph.edge_weight_mut(id) {
+                w.last_traversed = Some(now);
+                w.traversal_count = w.traversal_count.saturating_add(1);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Swap-safe removal of a specific `(src, tgt, link_type)` edge (`L2`, `MSG-004` Guard #2):
+    /// resolves `EdgeIndex` fresh on every call because `petgraph::Graph::remove_edge`
+    /// swap-invalidates the highest `EdgeIndex` while keeping `NodeIndex` handles intact.
+    pub fn remove_edge_exact(
+        &mut self,
+        src: &MemoryId,
+        tgt: &MemoryId,
+        link_type: crate::types::LinkType,
+    ) -> bool {
+        use petgraph::visit::EdgeRef;
+        let (Some(&u), Some(&v)) = (self.index.get(src), self.index.get(tgt)) else {
+            return false;
+        };
+        let eid = self
+            .graph
+            .edges_connecting(u, v)
+            .find(|e| e.weight().link_type == link_type)
+            .map(|e| e.id());
+        match eid {
+            Some(id) => self.graph.remove_edge(id).is_some(),
+            None => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -178,5 +259,44 @@ mod tests {
         assert!((e.weight - 0.7).abs() < 1e-6);
         assert!(e.last_traversed.is_none());
         assert_eq!(e.traversal_count, 0);
+    }
+
+    #[test]
+    fn remove_edge_exact_is_swap_safe_across_multiple_deletions() {
+        let mut g = GraphStore::new();
+        let a = MemoryId("a".into());
+        let b = MemoryId("b".into());
+        let c = MemoryId("c".into());
+        g.add_node(a.clone());
+        g.add_node(b.clone());
+        g.add_node(c.clone());
+        g.add_edge(AssociativeLink::new(
+            a.clone(),
+            b.clone(),
+            LinkType::Semantic,
+            0.28,
+        ))
+        .unwrap();
+        g.add_edge(AssociativeLink::new(
+            b.clone(),
+            c.clone(),
+            LinkType::Semantic,
+            0.28,
+        ))
+        .unwrap();
+        g.add_edge(AssociativeLink::new(
+            a.clone(),
+            c.clone(),
+            LinkType::Causal,
+            0.50,
+        ))
+        .unwrap();
+
+        // Removing the first edge swap-relocates the third edge's EdgeIndex inside petgraph.
+        assert!(g.remove_edge_exact(&a, &b, LinkType::Semantic));
+        assert!(g.remove_edge_exact(&b, &c, LinkType::Semantic));
+        assert_eq!(g.graph.edge_count(), 1);
+        assert!(g.remove_edge_exact(&a, &c, LinkType::Causal));
+        assert_eq!(g.graph.edge_count(), 0);
     }
 }

@@ -4,7 +4,7 @@ pub mod graph;
 pub mod sqlite;
 pub mod vector;
 
-pub use sqlite::{ListFilter, SqliteStore};
+pub use sqlite::{ListFilter, SqliteStore, WakingLtpUpdate};
 pub use vector::VectorStore;
 
 /// StorageCoordinator owns all three storage backends and keeps them in sync.
@@ -159,6 +159,55 @@ impl StorageCoordinator {
             self.graph.strengthen_edge_between(a, b, delta);
         }
         Ok(updated)
+    }
+
+    /// Persist waking recall edge LTP graduations + plain traversals to SQLite first,
+    /// then mirror into `GraphStore` (`L2`, `D1`).
+    pub async fn apply_waking_edge_updates(
+        &mut self,
+        ltp_updates: &[WakingLtpUpdate],
+        plain_traversals: &[(
+            crate::types::MemoryId,
+            crate::types::MemoryId,
+            crate::types::LinkType,
+        )],
+        agent_id: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<()> {
+        self.sqlite
+            .apply_waking_edge_updates(ltp_updates, plain_traversals, agent_id, now)
+            .await?;
+        for u in ltp_updates {
+            self.graph.update_edge_traversal(
+                &u.source_id,
+                &u.target_id,
+                u.link_type,
+                u.new_weight,
+                now,
+            );
+        }
+        for (src, tgt, lt) in plain_traversals {
+            self.graph.record_edge_traversal_only(src, tgt, *lt, now);
+        }
+        Ok(())
+    }
+
+    /// Prune expired nascent REM spines from SQLite first, then swap-safely remove
+    /// each edge from `GraphStore` (`L2`, `MSG-004` Guard #2).
+    pub async fn prune_expired_nascent_spines(
+        &mut self,
+        scope: &crate::types::VisibilityScope,
+        cutoff_rfc3339: &str,
+    ) -> anyhow::Result<usize> {
+        let removed = self
+            .sqlite
+            .prune_expired_nascent_spines(scope, cutoff_rfc3339)
+            .await?;
+        let count = removed.len();
+        for (src, tgt, lt) in removed {
+            self.graph.remove_edge_exact(&src, &tgt, lt);
+        }
+        Ok(count)
     }
 
     /// Un-delete a memory and re-introduce it to the graph. A full rebuild (rare

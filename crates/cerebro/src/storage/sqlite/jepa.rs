@@ -149,6 +149,48 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Failure ratio (`failures / total`) across the most recent `window` `procedure_outcomes`
+    /// rows in `scope` (`L2` neuromodulatory REM apical gain $\eta_{\text{rem}}$).
+    /// Returns `0.0` until at least `4` outcomes exist.
+    pub async fn recent_procedure_failure_ratio(
+        &self,
+        scope: &crate::types::VisibilityScope,
+        window: usize,
+    ) -> Result<f32> {
+        if window == 0 {
+            return Ok(0.0);
+        }
+        let (s_sql, s_params) = scope.sql_filter();
+        let s_sql_m = qualify_memories_scope(s_sql, "m");
+        let win_i64 = window as i64;
+        let sql = format!(
+            "SELECT po.success \
+             FROM procedure_outcomes po \
+             JOIN memories m ON m.id = po.procedure_id \
+             WHERE m.deleted_at IS NULL AND {s_sql_m} \
+             ORDER BY po.id DESC LIMIT ?"
+        );
+        let conn = self.conn.lock().await;
+        let mut dp: Vec<&dyn rusqlite::ToSql> =
+            s_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        dp.push(&win_i64);
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |r| Ok(r.get::<_, i64>(0)? != 0))?;
+        let mut total = 0usize;
+        let mut fails = 0usize;
+        for row in rows {
+            total += 1;
+            if !row? {
+                fails += 1;
+            }
+        }
+        if total < 4 {
+            Ok(0.0)
+        } else {
+            Ok((fails as f32 / total as f32).clamp(0.0, 1.0))
+        }
+    }
+
     /// Harvest up to `max_samples` unit-norm `(s_ctx, s_proc, success)` supervision rows
     /// for Dream `skill_competition` `cerebellum_v1` training (`J4`, `J-S4`).
     pub async fn harvest_procedure_outcome_samples(

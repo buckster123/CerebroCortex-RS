@@ -26,6 +26,8 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
+pub use links::WakingLtpUpdate;
+
 /// Register the sqlite-vec extension exactly once for the process.
 /// Uses `sqlite3_auto_extension` so every subsequent `Connection::open*` call has `vec0`.
 fn register_sqlite_vec() -> bool {
