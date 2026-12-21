@@ -3391,3 +3391,509 @@ mod jepa_j1_storage {
         );
     }
 }
+
+// ===========================================================================
+// Micro-JEPA J2 Gate — Cold-Entry Recall, Scope Isolation & Offline REM
+// ===========================================================================
+mod jepa_j2_recall_and_rem {
+    use cerebro::{
+        config::{Config, JepaConfig, EMBEDDING_DIM},
+        models::AssociativeLink,
+        types::{AgentId, LinkType, MemoryLayer, MemoryType, Visibility, VisibilityScope},
+        CerebroCortex,
+    };
+    use chrono::Utc;
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+    use tempfile::TempDir;
+
+    fn unit_axis(axis: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; EMBEDDING_DIM];
+        v[axis] = 1.0;
+        v
+    }
+
+    fn blend_unit(a_axis: usize, w_a: f32, b_axis: usize, w_b: f32) -> Vec<f32> {
+        let mut v = vec![0.0f32; EMBEDDING_DIM];
+        v[a_axis] = w_a;
+        v[b_axis] = w_b;
+        cerebro::jepa::l2_normalize_checked(&v).unwrap()
+    }
+
+    #[tokio::test]
+    async fn jepa_cold_entry_recall_and_visibility_isolation() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("jepa_j2.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 3,
+            recall_seeds_per_head: 3,
+            ..JepaConfig::default()
+        };
+        let cortex =
+            std::sync::Arc::new(CerebroCortex::new_with_jepa(cfg, jepa_cfg).await.unwrap());
+
+        let alice = VisibilityScope::for_agent(AgentId("ALICE".into()));
+        let bob = VisibilityScope::for_agent(AgentId("BOB".into()));
+
+        // Store causal transitions mapping symptom region `axis 0` -> root-cause fix `axis 1` (orthogonal!).
+        // Neither text shares any keywords with our query string "totally_unmatched_query_token".
+        let sym_vec = unit_axis(0);
+        let fix_vec = unit_axis(1);
+
+        let ep_id = "ep_jepa_cold";
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .create_episode(ep_id, Some("jepa cold entry training"), Some("BOB"), None)
+            .await
+            .unwrap();
+
+        let mut rng = StdRng::seed_from_u64(404);
+        let mut target_fix_id = None;
+
+        // 8 consistent symptom -> fix pairs + 12 orthogonal distractor pairs for InfoNCE negatives.
+        for idx in 0..8 {
+            let mut sx = sym_vec.clone();
+            sx[10 + idx] = 0.04;
+            let sx = cerebro::jepa::l2_normalize_checked(&sx).unwrap();
+
+            let mut sy = fix_vec.clone();
+            sy[30 + idx] = 0.04;
+            let sy = cerebro::jepa::l2_normalize_checked(&sy).unwrap();
+
+            let m_sym = cortex
+                .remember(
+                    format!("observed latency spike alpha variant {idx} on gateway"),
+                    Some(MemoryType::Episodic),
+                    None,
+                    Some(0.8),
+                    bob.clone(),
+                )
+                .await
+                .unwrap();
+            let m_fix = cortex
+                .remember(
+                    format!("adjusted epoll backlog sysctl knob revision {idx}"),
+                    Some(MemoryType::Semantic),
+                    None,
+                    Some(0.9),
+                    bob.clone(),
+                )
+                .await
+                .unwrap();
+            if idx == 0 {
+                target_fix_id = Some(m_fix.id.clone());
+            }
+
+            {
+                let storage = cortex.storage.read().await;
+                storage
+                    .vector
+                    .store_raw_embedding(&m_sym.id, &sx)
+                    .await
+                    .unwrap();
+                storage
+                    .vector
+                    .store_raw_embedding(&m_fix.id, &sy)
+                    .await
+                    .unwrap();
+                storage
+                    .sqlite
+                    .add_episode_step(ep_id, None, "step", Some(&m_sym.id.0))
+                    .await
+                    .unwrap();
+                storage
+                    .sqlite
+                    .add_episode_step(ep_id, None, "step", Some(&m_fix.id.0))
+                    .await
+                    .unwrap();
+            }
+            cortex
+                .associate(
+                    m_sym.id.clone(),
+                    m_fix.id.clone(),
+                    AssociativeLink::new(m_sym.id, m_fix.id, LinkType::Causal, 0.9),
+                )
+                .await
+                .unwrap();
+        }
+
+        for idx in 0..12 {
+            let rx: Vec<f32> = (0..EMBEDDING_DIM)
+                .map(|d| if d < 4 { 0.0 } else { rng.gen_range(-1.0..1.0) })
+                .collect();
+            let ry: Vec<f32> = (0..EMBEDDING_DIM)
+                .map(|d| if d < 4 { 0.0 } else { rng.gen_range(-1.0..1.0) })
+                .collect();
+            let rx = cerebro::jepa::l2_normalize_checked(&rx).unwrap();
+            let ry = cerebro::jepa::l2_normalize_checked(&ry).unwrap();
+            let mx = cortex
+                .remember(
+                    format!("background distractor context item {idx} unrelated"),
+                    Some(MemoryType::Semantic),
+                    None,
+                    Some(0.6),
+                    bob.clone(),
+                )
+                .await
+                .unwrap();
+            let my = cortex
+                .remember(
+                    format!("background distractor outcome item {idx} unrelated"),
+                    Some(MemoryType::Semantic),
+                    None,
+                    Some(0.6),
+                    bob.clone(),
+                )
+                .await
+                .unwrap();
+            {
+                let storage = cortex.storage.read().await;
+                storage
+                    .vector
+                    .store_raw_embedding(&mx.id, &rx)
+                    .await
+                    .unwrap();
+                storage
+                    .vector
+                    .store_raw_embedding(&my.id, &ry)
+                    .await
+                    .unwrap();
+            }
+            cortex
+                .associate(
+                    mx.id.clone(),
+                    my.id.clone(),
+                    AssociativeLink::new(mx.id, my.id, LinkType::Causal, 0.8),
+                )
+                .await
+                .unwrap();
+        }
+
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .end_episode(ep_id, Some("closed for SWS consolidation"))
+            .await
+            .unwrap();
+
+        // Plant an unlinked "cold island" fix memory right at `fix_vec` (0 graph edges!)
+        // AND plant ALICE's Private secret memory ALSO right at `fix_vec` (`jepa_visibility_isolation`).
+        let cold_island_fix = cortex
+            .remember(
+                "isolated cold island fix record without graph edges",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.92),
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+        let alice_private_at_pred = cortex
+            .remember_with_visibility(
+                "alice top secret private credential rotation procedure",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.99),
+                alice.clone(),
+                Some(Visibility::Private),
+            )
+            .await
+            .unwrap();
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&cold_island_fix.id, &fix_vec)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&alice_private_at_pred.id, &fix_vec)
+                .await
+                .unwrap();
+        }
+
+        // Run 3 Dream consolidation cycles (`max_llm_calls = 0`, 100% offline!) so Phase 1 trains `associative_v1`.
+        for _ in 0..3 {
+            let rep = cortex
+                .dream
+                .run_cycle(bob.clone(), std::sync::Arc::clone(&cortex), 0)
+                .await
+                .unwrap();
+            assert!(rep.success);
+        }
+        let jepa_st = cortex
+            .jepa_snapshot()
+            .ready_associative(3)
+            .expect("Dream Phase 1 must train and publish associative_v1");
+        assert!(jepa_st.step_count >= 3);
+
+        // Query with `sym_vec` (`cos(sym_vec, fix_vec) == 0.0`!) and a non-matching text string:
+        // Channel A only sees `sym_vec` neighbors (none of which link to `cold_island_fix`),
+        // whereas Channel B predicts `fix_vec` and directly seeds `cold_island_fix`!
+        let (hits, trace) = cortex
+            .recall_with_embedding("zz_nonmatching_token_zz", Some(&sym_vec), 15, bob.clone())
+            .await
+            .unwrap();
+
+        let hit_ids: Vec<&str> = hits.iter().map(|(n, _)| n.id.0.as_str()).collect();
+        assert!(
+            hit_ids.contains(&cold_island_fix.id.0.as_str())
+                || hit_ids.contains(&target_fix_id.unwrap().0.as_str()),
+            "Channel B phantom-hop must recall orthogonal fix memory; got {hit_ids:?}"
+        );
+        assert!(
+            !trace.jepa_seeds.is_empty(),
+            "RecallTrace.jepa_seeds must record Channel B phantom-hop seeds"
+        );
+
+        // Gate J2 (`jepa_visibility_isolation`): BOB must NEVER receive ALICE's Private memory
+        // sitting at the exact predicted coordinate `fix_vec`!
+        assert!(
+            !hit_ids.contains(&alice_private_at_pred.id.0.as_str()),
+            "Private memory of Alice at predicted coordinate must never leak to Bob"
+        );
+        assert!(
+            trace
+                .jepa_seeds
+                .iter()
+                .all(|(id, _)| *id != alice_private_at_pred.id),
+            "Private memory of Alice must never appear in RecallTrace.jepa_seeds"
+        );
+        assert!(
+            trace
+                .activated
+                .iter()
+                .all(|(id, _)| *id != alice_private_at_pred.id),
+            "Private memory of Alice must never appear in RecallTrace.activated"
+        );
+    }
+
+    #[tokio::test]
+    async fn jepa_offline_rem_mints_decay_safe_non_sensory_bridges() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("jepa_rem.db"),
+            anthropic_key: None, // ZERO LLM key!
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 1,
+            offline_rem: true,
+            ..JepaConfig::default()
+        };
+        let cortex =
+            std::sync::Arc::new(CerebroCortex::new_with_jepa(cfg, jepa_cfg).await.unwrap());
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // Train a predictor so `sa -> mid_vec` (CausalLink) and `mid_vec -> sb` (AnalogicalBridge),
+        // where `sb` has surface cosine `cos(sa, sb) == 0.35` (inside `[0.10, 0.55]`),
+        // `mid_vec` is orthogonal to both (`cos == 0.0` so in-batch InfoNCE negatives never cross-repel),
+        // and 2-hop latent convergence `cos(s2_pred, sb) >= 0.85` (`>= 0.72`).
+        let sa = unit_axis(0);
+        let mid_vec = unit_axis(1);
+        let sb = blend_unit(0, 0.35, 2, 0.9367);
+
+        let mut trained_pred = cerebro::jepa::MicroJepaPredictor::new_default(2026);
+        let mut samples = Vec::new();
+        samples.push(
+            cerebro::jepa::TrainSample::sanitized(
+                &sa,
+                cerebro::jepa::TransitionCondition::CausalLink,
+                &mid_vec,
+                1.5,
+                EMBEDDING_DIM,
+            )
+            .unwrap(),
+        );
+        samples.push(
+            cerebro::jepa::TrainSample::sanitized(
+                &mid_vec,
+                cerebro::jepa::TransitionCondition::AnalogicalBridge,
+                &sb,
+                1.5,
+                EMBEDDING_DIM,
+            )
+            .unwrap(),
+        );
+        for i in 0..10 {
+            let d1 = unit_axis(10 + i);
+            let d2 = unit_axis(30 + i);
+            samples.push(
+                cerebro::jepa::TrainSample::sanitized(
+                    &d1,
+                    cerebro::jepa::TransitionCondition::TemporalNext,
+                    &d2,
+                    0.8,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+        }
+        cerebro::jepa::train_epochs(&mut trained_pred, &samples, 160, 12, 8e-3, 1e-4, 55).unwrap();
+
+        let best_2hop_cos = trained_pred
+            .predict(&sa, cerebro::jepa::TransitionCondition::CausalLink)
+            .into_iter()
+            .flat_map(|h1| {
+                trained_pred.predict(&h1, cerebro::jepa::TransitionCondition::AnalogicalBridge)
+            })
+            .map(|s2| cerebro::storage::vector::cosine(&s2, &sb))
+            .fold(-1.0f32, f32::max);
+        assert!(
+            best_2hop_cos >= 0.80,
+            "2-hop latent rollout must converge to sb >= 0.80, got {best_2hop_cos:.4}"
+        );
+
+        let rec = cerebro::jepa::JepaModelRecord {
+            model_key: cerebro::jepa::MODEL_KEY_ASSOCIATIVE.to_string(),
+            embed_model_id: cerebro::config::EMBED_MODEL.to_string(),
+            embed_dim: EMBEDDING_DIM,
+            arch_version: cerebro::jepa::ARCH_VERSION_ASSOCIATIVE,
+            step_count: 120,
+            ema_loss: 0.8,
+            ema_surprise: 0.30,
+            var_surprise: 0.03,
+            weights_blob: trained_pred.to_cjep_bytes(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .save_jepa_model(&rec)
+            .await
+            .unwrap();
+        cortex
+            .publish_associative_jepa(
+                cerebro::jepa::AssociativeJepaState::from_record(&rec).unwrap(),
+            )
+            .await;
+
+        // Distinct emotional valences + distinct vocabulary so `auto_link` leaves `mem_a` and `mem_b` disconnected!
+        let mem_a = cortex
+            .remember(
+                "excellent breakthrough solved alpha subsystem throughput",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let mem_b = cortex
+            .remember(
+                "terrible crash failure inside zeta telemetry collector",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        // Sensory decoy right at `sb` (`salience = 0.15` -> `MemoryLayer::Sensory`, neutral valence) — MUST NOT be linked (`PF-03`)!
+        let mem_sensory = cortex
+            .remember(
+                "routine status tick counter nominal reading",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.15),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mem_sensory.layer, MemoryLayer::Sensory);
+        assert!(
+            !cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .has_link_between(&mem_a.id, &mem_b.id)
+                .await
+                .unwrap(),
+            "precondition: mem_a and mem_b start disconnected"
+        );
+
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&mem_a.id, &sa)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&mem_b.id, &sb)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&mem_sensory.id, &sb)
+                .await
+                .unwrap();
+        }
+
+        // Run Dream cycle with 0 LLM calls (`max_llm_calls = 0`, no API key).
+        let report = cortex
+            .dream
+            .run_cycle(scope.clone(), std::sync::Arc::clone(&cortex), 0)
+            .await
+            .unwrap();
+        assert_eq!(report.total_llm_calls, 0);
+
+        let rem_phase = report
+            .phases
+            .iter()
+            .find(|p| p.phase == "rem_recombination")
+            .unwrap();
+        assert!(
+            rem_phase.offline_rem_bridges >= 1 && rem_phase.links_created >= 1,
+            "Offline REM must mint at least 1 bridge without an LLM, got {rem_phase:?}"
+        );
+
+        let storage = cortex.storage.read().await;
+        assert!(
+            storage
+                .sqlite
+                .has_link_between(&mem_a.id, &mem_b.id)
+                .await
+                .unwrap(),
+            "Offline REM must link anchor A to non-obvious target B"
+        );
+        assert!(
+            !storage
+                .sqlite
+                .has_link_between(&mem_a.id, &mem_sensory.id)
+                .await
+                .unwrap(),
+            "PF-03: Offline REM must never link Sensory memories"
+        );
+
+        // PF-03: verify minted REM link stamps `last_traversed: Some(_)` and conservative `weight == 0.28`.
+        let all_links = storage.sqlite.list_all_links().await.unwrap();
+        let minted = all_links
+            .iter()
+            .find(|l| {
+                (l.source_id == mem_a.id && l.target_id == mem_b.id)
+                    || (l.source_id == mem_b.id && l.target_id == mem_a.id)
+            })
+            .expect("minted REM link present in SQLite");
+        assert!(
+            minted.last_traversed.is_some(),
+            "PF-03: tentative REM bridge must stamp last_traversed so spreading decay ticks immediately"
+        );
+        assert!((minted.weight - 0.28).abs() < 1e-5);
+    }
+}

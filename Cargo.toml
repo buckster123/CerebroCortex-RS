@@ -82,3 +82,7 @@ strip       = true
 [profile.dev]
 opt-level   = 0
 debug       = true
+
+[profile.test]
+opt-level   = 1
+debug       = true
