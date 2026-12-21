@@ -47,6 +47,56 @@ pub fn apical_burst_multiplier(basal: f32, apical: f32, apical_gain: f32, basal_
     1.0 + gain * basal_gate * apical_clamped
 }
 
+/// Top-down Layer-5 apical tuft context bundle assembled once per waking recall (`L1`, `D16`).
+#[derive(Debug, Clone, Default)]
+pub struct ApicalTuftContext {
+    /// Agent's recency-weighted working-memory context $\bar{s}_{\text{ctx}}$ (scoped calls only).
+    pub traj_ctx: Option<Vec<f32>>,
+    /// 1-step `TemporalNext` JEPA predictions $\{\hat{s}_{\text{traj}, k}\}$ when `associative_v1` is mature.
+    pub traj_pred_heads: Vec<Vec<f32>>,
+    /// Micro-JEPA maturity factor $\gamma_{\text{mat}} \in [0.0, 0.85]$.
+    pub gamma_mat: f32,
+    /// Unit-norm embeddings of up to 4 active unresolved `Prospective` intentions in `scope`.
+    pub goal_vecs: Vec<Vec<f32>>,
+}
+
+impl ApicalTuftContext {
+    pub fn is_active(&self) -> bool {
+        self.traj_ctx.is_some() || !self.goal_vecs.is_empty()
+    }
+
+    /// Combined top-down apical expectation $A_m = \max(0.85 \cdot A_{\text{traj}}(m), A_{\text{goal}}(m)) \in [0, 1]$.
+    pub fn apical_signal(&self, s_m: &[f32]) -> f32 {
+        let a_traj = match self.traj_ctx {
+            Some(ref ctx) if ctx.len() == s_m.len() => {
+                let direct = positive_cosine(ctx, s_m);
+                let g = self.gamma_mat.clamp(0.0, 1.0);
+                if g > 0.0 && !self.traj_pred_heads.is_empty() {
+                    let pred_best = self
+                        .traj_pred_heads
+                        .iter()
+                        .filter(|h| h.len() == s_m.len())
+                        .map(|h| positive_cosine(h, s_m))
+                        .fold(0.0f32, f32::max);
+                    (1.0 - g) * direct + g * pred_best
+                } else {
+                    direct
+                }
+            }
+            _ => 0.0,
+        };
+
+        let a_goal = self
+            .goal_vecs
+            .iter()
+            .filter(|gv| gv.len() == s_m.len())
+            .map(|gv| positive_cosine(gv, s_m))
+            .fold(0.0f32, f32::max);
+
+        (0.85 * a_traj).max(a_goal).clamp(0.0, 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
