@@ -1214,6 +1214,7 @@ function phaseEffects(p) {
   add(p.champions_marked, 'champions');
   add(p.procedures_demoted, 'demoted');
   add(p.memories_pruned, 'pruned');
+  add(p.spines_pruned, 'spines pruned');
   add(p.episodes_consolidated, 'episodes');
   add(p.jepa_steps, 'JEPA steps');
   add(p.offline_rem_bridges, 'JEPA REM');
