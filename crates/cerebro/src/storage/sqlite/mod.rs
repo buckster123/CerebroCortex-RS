@@ -106,6 +106,7 @@ pub struct ListFilter {
     pub limit: usize,
     pub offset: usize,
     pub include_deleted: bool,
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Default for ListFilter {
@@ -115,6 +116,7 @@ impl Default for ListFilter {
             limit: 50,
             offset: 0,
             include_deleted: false,
+            since: None,
         }
     }
 }

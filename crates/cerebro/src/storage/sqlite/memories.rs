@@ -418,10 +418,21 @@ impl SqliteStore {
         } else {
             ""
         };
+        let since_str = filter.since.map(|dt| dt.to_rfc3339());
+        let since_clause = if since_str.is_some() {
+            "AND julianday(created_at) >= julianday(?) - 0.00002"
+        } else {
+            ""
+        };
+        let order_clause = if since_str.is_some() {
+            "ORDER BY created_at DESC"
+        } else {
+            "ORDER BY salience DESC, created_at DESC"
+        };
         let sql = format!(
             "SELECT {SELECT_COLS} FROM memories \
-             WHERE {scope_sql} {deleted_clause} {type_clause} \
-             ORDER BY salience DESC, created_at DESC \
+             WHERE {scope_sql} {deleted_clause} {type_clause} {since_clause} \
+             {order_clause} \
              LIMIT ? OFFSET ?"
         );
         let limit_val = filter.limit as i64;
@@ -434,6 +445,9 @@ impl SqliteStore {
         if let Some(ref ts) = type_str {
             dyn_params.push(ts);
         }
+        if let Some(ref ss) = since_str {
+            dyn_params.push(ss);
+        }
         dyn_params.push(&limit_val);
         dyn_params.push(&offset_val);
 
@@ -441,7 +455,13 @@ impl SqliteStore {
         let rows = stmt.query_map(dyn_params.as_slice(), row_to_raw)?;
         let mut results = Vec::new();
         for row in rows {
-            results.push(row?.into_memory_node()?);
+            let node = row?.into_memory_node()?;
+            if let Some(cutoff) = filter.since {
+                if node.created_at <= cutoff {
+                    continue;
+                }
+            }
+            results.push(node);
         }
         Ok(results)
     }

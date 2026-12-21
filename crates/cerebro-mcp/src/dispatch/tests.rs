@@ -1620,10 +1620,22 @@ async fn update_memory_orphan_guard_refuses_ownerless_privatize() {
         "privatizing an owner-less memory must be refused"
     );
 
+    let unscoped_heal = json!({
+        "jsonrpc":"2.0","id":245,"method":"tools/call",
+        "params":{"name":"update_memory","arguments":{
+            "memory_id": id, "visibility":"private", "set_agent_id":"FORGE"
+        }}
+    });
+    let resp = dispatch_tool(unscoped_heal, Arc::clone(&brain)).await;
+    assert!(
+        !resp["error"].is_null(),
+        "set_agent_id without caller agent_id must be refused"
+    );
+
     let heal = json!({
         "jsonrpc":"2.0","id":25,"method":"tools/call",
         "params":{"name":"update_memory","arguments":{
-            "memory_id": id, "visibility":"private", "set_agent_id":"FORGE"
+            "memory_id": id, "visibility":"private", "set_agent_id":"FORGE", "agent_id":"FORGE"
         }}
     });
     let resp = dispatch_tool(heal, Arc::clone(&brain)).await;
@@ -2127,4 +2139,140 @@ async fn strict_enum_validation_rejects_bogus_memory_and_link_types() {
     )
     .await;
     assert_eq!(bad_link["error"]["code"].as_i64(), Some(-32602));
+}
+
+// SA-5 (`eaebc9d` parity): `set_agent_id` is strictly orphan-claim-only to the stamped caller,
+// `send_message` ignores forged `from_agent_id`, and `export_memories(since=...)` filters strictly after cutoff.
+#[tokio::test]
+async fn sa5_caller_alias_guards_and_export_since_filter() {
+    let (brain, _dir) = make_brain().await;
+    let call = |name: &str, args: Value| {
+        json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name": name, "arguments": args}
+        })
+    };
+
+    // 1. Owned memory refuses set_agent_id even when equal to caller.
+    let owned_resp = dispatch_tool(
+        call(
+            "remember",
+            json!({
+                "content": "owned memory that must not accept set_agent_id again",
+                "agent_id": "FORGE"
+            }),
+        ),
+        Arc::clone(&brain),
+    )
+    .await;
+    let owned_id =
+        serde_json::from_str::<Value>(owned_resp["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    let repeat_claim = dispatch_tool(
+        call(
+            "update_memory",
+            json!({
+                "memory_id": owned_id,
+                "agent_id": "FORGE",
+                "set_agent_id": "FORGE"
+            }),
+        ),
+        Arc::clone(&brain),
+    )
+    .await;
+    assert!(
+        !repeat_claim["error"].is_null(),
+        "set_agent_id on already-owned memory must fail"
+    );
+
+    // 2. send_message requires agent_id and ignores forged from_agent_id.
+    let no_caller = dispatch_tool(
+        call(
+            "send_message",
+            json!({
+                "content": "forged message without stamped caller",
+                "to_agent_id": "APEX",
+                "from_agent_id": "CASTOR"
+            }),
+        ),
+        Arc::clone(&brain),
+    )
+    .await;
+    assert!(
+        !no_caller["error"].is_null(),
+        "send_message without agent_id must fail"
+    );
+
+    let stamped_msg = dispatch_tool(
+        call(
+            "send_message",
+            json!({
+                "content": "authentic message from FORGE despite spoofed from_agent_id",
+                "to_agent_id": "APEX",
+                "from_agent_id": "SPOOFED",
+                "agent_id": "FORGE"
+            }),
+        ),
+        Arc::clone(&brain),
+    )
+    .await;
+    assert!(stamped_msg["error"].is_null(), "{}", stamped_msg["error"]);
+    let msg_node: Value = serde_json::from_str(
+        stamped_msg["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let tags: Vec<&str> = msg_node["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(tags.contains(&"from:FORGE"), "tags={tags:?}");
+    assert!(!tags.contains(&"from:SPOOFED"), "tags={tags:?}");
+
+    // 3. export_memories(since=...) returns only memories created strictly after cutoff.
+    let cutoff = chrono::Utc::now();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let fresh_resp = dispatch_tool(
+        call(
+            "remember",
+            json!({
+                "content": "newly consolidated schematic memory after dream start",
+                "memory_type": "schematic",
+                "salience": 0.4,
+                "agent_id": "FORGE"
+            }),
+        ),
+        Arc::clone(&brain),
+    )
+    .await;
+    let fresh_id =
+        serde_json::from_str::<Value>(fresh_resp["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    let exported = dispatch_tool(
+        call(
+            "export_memories",
+            json!({
+                "since": cutoff.to_rfc3339(),
+                "agent_id": "FORGE"
+            }),
+        ),
+        Arc::clone(&brain),
+    )
+    .await;
+    assert!(exported["error"].is_null(), "{}", exported["error"]);
+    let arr: Vec<Value> =
+        serde_json::from_str(exported["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"].as_str(), Some(fresh_id.as_str()));
 }

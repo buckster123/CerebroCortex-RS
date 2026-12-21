@@ -197,16 +197,27 @@ pub(super) async fn try_route(
                 .map(str::trim)
                 .filter(|a| !a.is_empty());
 
-            if let Some(ref caller) = scope.agent_id {
-                if let Some(target_owner) = set_agent_arg {
-                    if target_owner != caller.0 {
-                        anyhow::bail!(
-                            "update_memory refused: scoped agent {} cannot assign ownership to {}",
-                            caller.0,
-                            target_owner
-                        );
-                    }
+            if let Some(target_owner) = set_agent_arg {
+                let Some(ref caller) = scope.agent_id else {
+                    anyhow::bail!(
+                        "update_memory refused: set_agent_id requires a caller agent_id; identity reassignment is admin-only"
+                    );
+                };
+                if target_owner != caller.0 {
+                    anyhow::bail!(
+                        "update_memory refused: scoped agent {} cannot assign ownership to {}",
+                        caller.0,
+                        target_owner
+                    );
                 }
+                if node.agent_id.is_some() {
+                    anyhow::bail!(
+                        "update_memory refused: set_agent_id is only for owner-less memories — transfer an owned memory with share_memory"
+                    );
+                }
+            }
+
+            if let Some(ref caller) = scope.agent_id {
                 let claiming_orphan =
                     node.agent_id.is_none() && set_agent_arg == Some(caller.0.as_str());
                 if !scope.can_write(node.agent_id.as_ref()) && !claiming_orphan {
@@ -516,6 +527,14 @@ pub(super) async fn try_route(
             let scope = agent_scope(args);
             let memory_type = parse_memory_type_opt(args)?;
             let limit = args["limit"].as_u64().unwrap_or(1000) as usize;
+            let since = match args["since"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => Some(
+                    chrono::DateTime::parse_from_rfc3339(raw)
+                        .map_err(|e| anyhow::anyhow!("invalid RFC3339 `since` timestamp '{raw}': {e} (required)"))?
+                        .with_timezone(&chrono::Utc),
+                ),
+                None => None,
+            };
             let nodes = brain
                 .storage
                 .read()
@@ -526,6 +545,7 @@ pub(super) async fn try_route(
                     &ListFilter {
                         memory_type,
                         limit,
+                        since,
                         ..Default::default()
                     },
                 )
@@ -590,10 +610,17 @@ pub(super) async fn try_route(
             let to_agent = args["to_agent_id"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("to_agent_id is required"))?;
-            let from_agent = args["from_agent_id"]
+            // SA-5: sender is derived strictly from the stamped caller (`agent_id`).
+            // `from_agent_id` is a model-visible alias and is never honored.
+            let from_agent = args["agent_id"]
                 .as_str()
-                .or_else(|| args["agent_id"].as_str())
-                .unwrap_or("unknown");
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "send_message requires a caller agent_id (from_agent_id is not honored)"
+                    )
+                })?;
             let thread_id = args["thread_id"].as_str().map(str::to_string);
             let scope = agent_scope(args);
             let tags = vec![

@@ -9,8 +9,12 @@ license.workspace = true
 name = "cerebro-mcp"
 path = "src/main.rs"
 
+[features]
+default    = ["embeddings"]
+embeddings = ["cerebro/embeddings"]
+
 [dependencies]
-cerebro          = { path = "../cerebro" }
+cerebro          = { path = "../cerebro", default-features = false }
 tokio.workspace  = true
 serde.workspace  = true
 serde_json.workspace = true

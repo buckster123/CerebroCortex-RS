@@ -1454,6 +1454,7 @@ mod storage_basic {
             limit: 50,
             offset: 0,
             include_deleted: false,
+            ..Default::default()
         };
         let results = store
             .sqlite
