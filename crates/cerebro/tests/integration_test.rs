@@ -588,14 +588,35 @@ mod storage_basic {
         assert!(!store.sqlite.restore_memory(&id, &bob).await.unwrap());
         assert!(store.sqlite.restore_memory(&id, &alice).await.unwrap());
 
-        // Scoped prune_thread: a shared row in the thread dies, alice's private
-        // row survives bob's prune.
-        let mut shared = MemoryNode::new("shared thread note", MemoryType::Semantic);
-        shared.thread_id = Some("thread-x".into());
-        store.sqlite.insert_memory(&shared).await.unwrap();
-        assert_eq!(
-            store.sqlite.prune_thread("thread-x", &bob).await.unwrap(),
-            1
+        // Scoped prune_thread (`C-06` + `H-11`): bob's own shared row in the thread
+        // is pruned + evicted from petgraph, while alice's private/shared rows AND
+        // ownerless commons rows survive bob's scoped prune.
+        let mut bob_shared = MemoryNode::new("bob shared thread note", MemoryType::Semantic);
+        bob_shared.agent_id = Some(AgentId("bob".into()));
+        bob_shared.thread_id = Some("thread-x".into());
+        let bob_shared_id = bob_shared.id.clone();
+        store.sqlite.insert_memory(&bob_shared).await.unwrap();
+        store.graph.add_node(bob_shared_id.clone());
+
+        let mut commons = MemoryNode::new("commons thread note", MemoryType::Semantic);
+        commons.thread_id = Some("thread-x".into());
+        let commons_id = commons.id.clone();
+        store.sqlite.insert_memory(&commons).await.unwrap();
+        store.graph.add_node(commons_id.clone());
+
+        assert_eq!(store.prune_thread("thread-x", &bob).await.unwrap(), 1);
+        assert!(
+            !store.graph.index.contains_key(&bob_shared_id),
+            "coordinator prune_thread must evict pruned node from petgraph"
+        );
+        assert!(
+            store
+                .sqlite
+                .get_memory(&commons_id, &VisibilityScope::global())
+                .await
+                .unwrap()
+                .is_some(),
+            "ownerless commons row survives bob's scoped thread prune"
         );
         assert!(
             store
@@ -659,7 +680,7 @@ mod storage_basic {
             .await
             .unwrap());
 
-        // Alice shares her own memory to the commons.
+        // Alice shares her own memory to the commons (`C-07`: authorship is preserved!).
         assert!(store.sqlite.share_memory(&id, None, &alice).await.unwrap());
 
         // Now bob CAN see it (shared) — but seizing it is refused LOUDLY.
@@ -669,17 +690,27 @@ mod storage_basic {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("not owned by bob"), "got: {err}");
-        // Alice no longer owns it either (commons memory) — also refused.
+
+        // Alice retains authorship (`agent_id = Some("alice")`) and CAN re-privatize her own note (`C-07`).
         assert!(store
             .sqlite
             .share_memory(&id, Some("alice"), &alice)
             .await
-            .is_err());
+            .unwrap());
 
-        // The admin (global scope) may re-own — the fossil-heal/operator path.
+        // An ownerless commons memory (`agent_id: None`) cannot be seized by Alice or Bob;
+        // only the admin (`global()` scope) may assign ownership.
+        let commons = MemoryNode::new("ownerless commons wisdom", MemoryType::Semantic);
+        let cid = commons.id.clone();
+        store.sqlite.insert_memory(&commons).await.unwrap();
         assert!(store
             .sqlite
-            .share_memory(&id, Some("alice"), &VisibilityScope::global())
+            .share_memory(&cid, Some("alice"), &alice)
+            .await
+            .is_err());
+        assert!(store
+            .sqlite
+            .share_memory(&cid, Some("alice"), &VisibilityScope::global())
             .await
             .unwrap());
     }
@@ -2790,6 +2821,11 @@ mod cortex_pipeline {
                 .add_episode_step("ep_dream_test", 1, "fixed", Some(&b.id.0))
                 .await
                 .unwrap();
+            storage
+                .sqlite
+                .end_episode("ep_dream_test", Some("resolved lock inversion"))
+                .await
+                .unwrap();
         }
 
         let cortex = Arc::new(cortex);
@@ -2802,12 +2838,22 @@ mod cortex_pipeline {
 
         assert_eq!(
             report.episodes_consolidated, 1,
-            "one 2-memory episode should be consolidated, got {}",
+            "one closed 2-memory episode should be consolidated, got {}",
             report.episodes_consolidated
         );
-        // 8 phases since the exo-evolution port: the original 6 plus `variation`
-        // (E2) and `skill_competition` (E1) — see docs/evolutionary-layer.md.
+        // 8 phases since the exo-evolution port.
         assert_eq!(report.phases.len(), 8, "all 8 phases should be present");
+
+        // H-08 / R-03: re-running dream must NOT re-consolidate already consolidated episodes.
+        let report2 = cortex
+            .dream
+            .run_cycle(VisibilityScope::global(), Arc::clone(&cortex), 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            report2.episodes_consolidated, 0,
+            "consolidated watermark must prevent nightly compounding"
+        );
     }
 }
 

@@ -126,6 +126,9 @@ pub enum DreamPhase {
     SwsReplay,
     PatternExtraction,
     SchemaFormation,
+    SkillDistillation,
+    Variation,
+    SkillCompetition,
     EmotionalReprocessing,
     Pruning,
     RemRecombination,
@@ -170,14 +173,29 @@ impl VisibilityScope {
         if self.shared_only {
             return matches!(visibility, Visibility::Shared);
         }
+        let Some(ref caller) = self.agent_id else {
+            return true;
+        };
         match visibility {
             Visibility::Shared => true,
-            Visibility::Private => self.agent_id.as_ref() == node_agent_id,
-            Visibility::Thread => true, // thread_id checked separately
+            Visibility::Private | Visibility::Thread => node_agent_id == Some(caller),
         }
     }
 
-    /// SQL fragment — mirrors Python _scope_sql()
+    /// Write-ownership check (`C-06` / `D5`): `shared_only` never writes,
+    /// `global()` (`agent_id: None`) is unrestricted admin scope, and
+    /// `for_agent(caller)` may modify only rows owned by `caller`.
+    pub fn can_write(&self, node_agent_id: Option<&AgentId>) -> bool {
+        if self.shared_only {
+            return false;
+        }
+        match &self.agent_id {
+            None => true,
+            Some(caller) => node_agent_id == Some(caller),
+        }
+    }
+
+    /// Read-visibility SQL fragment — mirrors Python `_scope_sql()`.
     pub fn sql_filter(&self) -> (&'static str, Vec<String>) {
         if self.shared_only {
             return ("visibility='shared'", vec![]);
@@ -185,9 +203,37 @@ impl VisibilityScope {
         match &self.agent_id {
             None => ("1=1", vec![]),
             Some(id) => (
-                "(visibility='shared' OR (visibility='private' AND agent_id=?))",
+                "(visibility='shared' OR (visibility IN ('private','thread') AND agent_id=?))",
                 vec![id.0.clone()],
             ),
+        }
+    }
+
+    /// Read-visibility SQL fragment inside an explicit `thread_id` query
+    /// (`get_thread_memories`): `visibility='thread'` notes in that thread are
+    /// readable alongside `shared` and the caller's own `private` notes.
+    pub fn thread_sql_filter(&self) -> (&'static str, Vec<String>) {
+        if self.shared_only {
+            return ("visibility='shared'", vec![]);
+        }
+        match &self.agent_id {
+            None => ("1=1", vec![]),
+            Some(id) => (
+                "(visibility IN ('shared','thread') OR (visibility='private' AND agent_id=?))",
+                vec![id.0.clone()],
+            ),
+        }
+    }
+
+    /// Write-ownership SQL fragment (`C-06` / `D5`): an agent-scoped destructive
+    /// or mutating statement touches ONLY rows owned by that `agent_id`.
+    pub fn write_sql_filter(&self) -> (&'static str, Vec<String>) {
+        if self.shared_only {
+            return ("0=1", vec![]);
+        }
+        match &self.agent_id {
+            None => ("1=1", vec![]),
+            Some(id) => ("agent_id=?", vec![id.0.clone()]),
         }
     }
 }

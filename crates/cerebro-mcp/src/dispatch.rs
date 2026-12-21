@@ -255,12 +255,19 @@ fn audit_memory_id(args: &Value, result: &Value) -> Option<String> {
 }
 
 /// Compact context for an audit row: a content/query preview, capped hard —
-/// the audit log is a timeline, not a second content store.
+/// redacting `visibility: "private"` payloads so global audit / SSE streams
+/// never leak private content across agents (`H-12`).
 fn audit_details(args: &Value) -> Option<String> {
     let src = args["content"]
         .as_str()
         .or_else(|| args["session_summary"].as_str())
         .or_else(|| args["description"].as_str())?;
+    if args["visibility"]
+        .as_str()
+        .is_some_and(|v| v.eq_ignore_ascii_case("private"))
+    {
+        return Some("[private]".to_string());
+    }
     let mut s: String = src.chars().take(120).collect();
     if src.chars().count() > 120 {
         s.push('…');
@@ -268,17 +275,30 @@ fn audit_details(args: &Value) -> Option<String> {
     Some(s)
 }
 
-/// Map a handler error message to a JSON-RPC error code (C-RS-006).
-///
-/// Per the audit's sanctioned "inspect the message" approach: every
-/// argument-validation error in `route()` is phrased with the word `required`,
-/// and the not-implemented fallthrough says `not implemented`. Everything else
-/// is a genuine internal failure (sqlite, serde, downstream engines).
+/// Validate optional `salience` in `[0.0, 1.0]` (`H-05`).
+fn parse_salience_opt(args: &Value) -> anyhow::Result<Option<f32>> {
+    if args["salience"].is_null() {
+        return Ok(None);
+    }
+    let Some(raw) = args["salience"].as_f64() else {
+        anyhow::bail!("invalid salience: number in [0.0, 1.0] required");
+    };
+    let s = raw as f32;
+    if !s.is_finite() || !(0.0..=1.0).contains(&s) {
+        anyhow::bail!("invalid salience {raw}: must be in [0.0, 1.0]");
+    }
+    Ok(Some(s))
+}
+
+/// Map a handler error message to a JSON-RPC error code (`C-RS-006`, `L-02`).
 fn error_code(message: &str) -> i64 {
     let m = message.to_ascii_lowercase();
     if m.contains("not implemented") {
         -32601 // Method not found / not implemented
-    } else if m.contains("required") {
+    } else if m.contains("required")
+        || m.contains("invalid salience")
+        || m.contains("unknown visibility")
+    {
         -32602 // Invalid params
     } else {
         -32603 // Internal error
@@ -412,7 +432,7 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             } else {
                 Some(tag_vec)
             };
-            let salience = args["salience"].as_f64().map(|f| f as f32);
+            let salience = parse_salience_opt(args)?;
             let scope = agent_scope(args);
             let visibility = parse_visibility(args)?;
             let node = brain
@@ -425,7 +445,7 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             let query = args["query"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("query is required"))?;
-            let k = args["top_k"].as_u64().unwrap_or(10) as usize;
+            let k = (args["top_k"].as_u64().unwrap_or(10) as usize).clamp(1, 200);
             // visibility:"shared" → the federation scope: ONLY shared memories
             // (narrower than any agent scope — private never matches, and
             // private nodes don't even influence the spread). Used by a node
@@ -511,26 +531,45 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 .ok_or_else(|| anyhow::anyhow!("memory not found: {id}"))?;
             drop(storage);
 
+            let set_agent_arg = args["set_agent_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|a| !a.is_empty());
+
+            // C-06: enforce write-ownership on agent-scoped updates.
+            // An agent-scoped caller may update only rows it owns, OR claim an
+            // owner-less fossil (`node.agent_id == None`) to itself (`set_agent_id == caller`).
+            if let Some(ref caller) = scope.agent_id {
+                if let Some(target_owner) = set_agent_arg {
+                    if target_owner != caller.0 {
+                        anyhow::bail!(
+                            "update_memory refused: scoped agent {} cannot assign ownership to {}",
+                            caller.0,
+                            target_owner
+                        );
+                    }
+                }
+                let claiming_orphan =
+                    node.agent_id.is_none() && set_agent_arg == Some(caller.0.as_str());
+                if !scope.can_write(node.agent_id.as_ref()) && !claiming_orphan {
+                    anyhow::bail!(
+                        "update_memory refused: memory {id} is not owned by {}",
+                        caller.0
+                    );
+                }
+            }
+
             let content_changed = args["content"].as_str().is_some();
             if let Some(c) = args["content"].as_str() {
                 node.content = c.to_string();
             }
-            if let Some(s) = args["salience"].as_f64() {
-                node.salience = s as f32;
+            if let Some(s) = parse_salience_opt(args)? {
+                node.salience = s;
             }
             if !args["tags"].is_null() {
                 node.tags = coerce_str_list(&args["tags"]);
             }
-            // Ownership re-attribution (colony C1: fossils with agent_id null).
-            // Model-originated calls are safe by construction — the supervisor
-            // stamps agent_id with the caller's own identity, so a model can only
-            // claim a memory to itself; explicit reassignment is a DirectCall
-            // (daemon migration) privilege.
-            if let Some(a) = args["set_agent_id"]
-                .as_str()
-                .map(str::trim)
-                .filter(|a| !a.is_empty())
-            {
+            if let Some(a) = set_agent_arg {
                 node.agent_id = Some(AgentId(a.to_string()));
             }
             // Visibility change (colony C1: privatize leaked evolution residue).
@@ -590,7 +629,7 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 } else {
                     Some(tag_vec)
                 };
-                let salience = args["salience"].as_f64().map(|f| f as f32);
+                let salience = parse_salience_opt(args)?;
                 let scope = agent_scope(args);
                 let visibility = parse_visibility(args)?;
                 let node = brain
@@ -608,7 +647,7 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 let query = args["query"]
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("query is required"))?;
-                let k = args["top_k"].as_u64().unwrap_or(10) as usize;
+                let k = (args["top_k"].as_u64().unwrap_or(10) as usize).clamp(1, 200);
                 let scope = agent_scope(args);
                 let results = brain.recall(query, k, scope).await?;
                 let out: Vec<Value> = results.into_iter()
@@ -716,7 +755,7 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                     content,
                     Some(MemoryType::Episodic),
                     Some(tags),
-                    args["salience"].as_f64().map(|f| f as f32),
+                    parse_salience_opt(args)?,
                     scope,
                 )
                 .await?;
@@ -727,12 +766,12 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             let query = args["query"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("query is required"))?;
-            let k = args["top_k"].as_u64().unwrap_or(10) as usize;
+            let k = (args["top_k"].as_u64().unwrap_or(10) as usize).clamp(1, 200);
             let priority_filter = args["priority"].as_str();
             let type_filter = args["session_type"].as_str();
             let scope = agent_scope(args);
-            // Over-fetch so filtering doesn't deplete results
-            let results = brain.recall(query, k * 5, scope).await?;
+            // Over-fetch so filtering doesn't deplete results (`H-03` saturating_mul)
+            let results = brain.recall(query, k.saturating_mul(5), scope).await?;
             let out: Vec<Value> = results
                 .into_iter()
                 .filter(|(n, _)| n.tags.iter().any(|t| t == "session_note"))
@@ -798,12 +837,13 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
 
         "purge_all_deleted" => {
             let scope = agent_scope(args);
+            let older_than_days = args["older_than_days"].as_u64().map(|d| d as u32);
             let count = brain
                 .storage
                 .read()
                 .await
                 .sqlite
-                .purge_all_deleted(&scope)
+                .purge_deleted_older_than(&scope, older_than_days)
                 .await?;
             Ok(json!({ "purged_count": count }))
         }
@@ -992,9 +1032,8 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             let scope = agent_scope(args);
             let count = brain
                 .storage
-                .read()
+                .write()
                 .await
-                .sqlite
                 .prune_thread(thread_id, &scope)
                 .await?;
             Ok(json!({ "pruned_count": count }))
@@ -1220,17 +1259,17 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             let episode_id = args["episode_id"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("episode_id is required"))?;
-            let step_index = args["step_index"].as_i64().unwrap_or(0);
+            let requested_idx = args["step_index"].as_i64();
             let description = args["description"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("description is required"))?;
             let memory_id = args["memory_id"].as_str();
-            brain
+            let step_index = brain
                 .storage
                 .read()
                 .await
                 .sqlite
-                .add_episode_step(episode_id, step_index, description, memory_id)
+                .add_episode_step(episode_id, requested_idx, description, memory_id)
                 .await?;
             Ok(json!({ "status": "ok", "episode_id": episode_id, "step_index": step_index }))
         }
@@ -1321,7 +1360,7 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             let content = args["content"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("content required"))?;
-            let salience = args["salience"].as_f64().unwrap_or(0.7) as f32;
+            let salience = parse_salience_opt(args)?.unwrap_or(0.7);
             let scope = agent_scope(args);
             let mut tags = vec!["intention".to_string()];
             tags.extend(coerce_str_list(&args["tags"]));
@@ -1372,6 +1411,14 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 .get_memory(&mid, &scope)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("intention not found: {memory_id}"))?;
+            if node.memory_type != MemoryType::Prospective {
+                anyhow::bail!("memory {memory_id} is not a prospective intention");
+            }
+            if !scope.can_write(node.agent_id.as_ref()) {
+                anyhow::bail!(
+                    "resolve_intention refused: intention {memory_id} is not owned by caller"
+                );
+            }
             node.salience = 0.1;
             node.tags.retain(|t| !t.starts_with("status:"));
             node.tags.push("status:resolved".to_string());
@@ -1386,7 +1433,7 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             let content = args["content"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("content required"))?;
-            let salience = args["salience"].as_f64().unwrap_or(0.8) as f32;
+            let salience = parse_salience_opt(args)?.unwrap_or(0.8);
             let scope = agent_scope(args);
             let mut tags = vec!["procedure".to_string()];
             tags.extend(coerce_str_list(&args["tags"]));
@@ -1583,6 +1630,9 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 .get_memory(&mid, &scope)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("procedure not found: {procedure_id}"))?;
+            if node.memory_type != MemoryType::Procedural {
+                anyhow::bail!("memory {procedure_id} is not a procedural memory");
+            }
             // Real selection pressure (evolutionary layer, slice #3): success
             // promotes, failure DEMOTES. Asymmetric — a failure (−0.15) bites
             // harder than a success rewards (+0.1), so a procedure must earn
@@ -1632,7 +1682,7 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("content required"))?;
             let source_ids = coerce_str_list(&args["source_ids"]);
-            let salience = args["salience"].as_f64().unwrap_or(0.7) as f32;
+            let salience = parse_salience_opt(args)?.unwrap_or(0.7);
             let scope = agent_scope(args);
             let mut tags = vec!["schema".to_string(), "support_count:0".to_string()];
             tags.extend(coerce_str_list(&args["tags"]));
@@ -1744,10 +1794,15 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id required"))?;
             let limit = args["limit"].as_u64().unwrap_or(10) as usize;
-            let versions = brain
-                .storage
-                .read()
-                .await
+            let scope = agent_scope(args);
+            let storage = brain.storage.read().await;
+            // H-12: verify the caller can access the parent memory before returning historical bodies.
+            storage
+                .sqlite
+                .get_memory(&MemoryId(memory_id.to_string()), &scope)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("memory not found: {memory_id}"))?;
+            let versions = storage
                 .sqlite
                 .get_memory_versions_raw(memory_id, limit)
                 .await?;
@@ -1772,19 +1827,44 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 .get_memory(&mid, &scope)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("memory {memory_id_str} not found"))?;
+            if !scope.can_write(node.agent_id.as_ref()) {
+                anyhow::bail!(
+                    "restore_version refused: memory {memory_id_str} is not owned by caller"
+                );
+            }
+            let restored_content = ver["content"].as_str().unwrap_or("").to_string();
+            let content_changed = node.content != restored_content;
+            node.content = restored_content;
+            node.tags =
+                serde_json::from_str(ver["tags_json"].as_str().unwrap_or("[]")).unwrap_or_default();
+            node.salience = (ver["salience"].as_f64().unwrap_or(0.5) as f32).clamp(0.0, 1.0);
+            if let Some(vis_str) = ver["visibility"].as_str() {
+                let restored_vis = match vis_str {
+                    "private" => Visibility::Private,
+                    "thread" => Visibility::Thread,
+                    _ => Visibility::Shared,
+                };
+                if !(restored_vis == Visibility::Private && node.agent_id.is_none()) {
+                    node.visibility = restored_vis;
+                }
+            }
+            // H-15 / CB-006: `update_memory_noted` snapshots the prior content once
+            // inside the transaction (avoiding duplicate snapshots), and re-embeds
+            // when content changed so `memory_vectors` stays synchronized.
             storage
                 .sqlite
-                .log_memory_version(
+                .update_memory_noted(
                     &node,
                     args["agent_id"].as_str(),
                     Some("auto-snapshot before restore"),
                 )
                 .await?;
-            node.content = ver["content"].as_str().unwrap_or("").to_string();
-            node.tags =
-                serde_json::from_str(ver["tags_json"].as_str().unwrap_or("[]")).unwrap_or_default();
-            node.salience = ver["salience"].as_f64().unwrap_or(0.5) as f32;
-            storage.sqlite.update_memory(&node).await?;
+            if content_changed {
+                storage
+                    .vector
+                    .embed_and_store(&node.id, &node.content)
+                    .await?;
+            }
             Ok(json!({
                 "status":       "ok",
                 "restored_to":  version_id,
@@ -2829,6 +2909,11 @@ mod tests {
         assert_eq!(d.chars().count(), 121, "120 chars + ellipsis");
         assert!(d.ends_with('…'));
         assert!(audit_details(&json!({"limit": 5})).is_none());
+        assert_eq!(
+            audit_details(&json!({"content": "secret token", "visibility": "private"})).as_deref(),
+            Some("[private]"),
+            "private payloads must be redacted in audit details (H-12)"
+        );
     }
 
     #[test]
@@ -4028,5 +4113,153 @@ mod tests {
             .await
             .expect("non-object frame must return -32600");
         assert_eq!(batch_err["error"]["code"], -32600);
+    }
+
+    #[tokio::test]
+    async fn s2a_scope_ownership_private_versions_single_restore_snapshot_and_salience_bounds() {
+        let (brain, _dir) = make_brain().await;
+        let call = |name: &str, args: Value| {
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            })
+        };
+
+        // 1. Out-of-range salience rejected at MCP boundary with -32602 (`H-05`).
+        let bad_sal = dispatch_tool(
+            call(
+                "remember",
+                json!({
+                    "content": "valid length content with negative salience",
+                    "salience": -0.5
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert_eq!(bad_sal["error"]["code"], -32602);
+
+        // 2. Alice stores a private memory and edits it once -> 1 version snapshot.
+        let r1 = dispatch_tool(
+            call(
+                "remember",
+                json!({
+                    "content": "alice private draft one for version gating",
+                    "agent_id": "alice",
+                    "visibility": "private"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        let mem_id =
+            serde_json::from_str::<Value>(r1["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+
+        let r2 = dispatch_tool(
+            call(
+                "update_memory",
+                json!({
+                    "memory_id": mem_id,
+                    "content": "alice private draft two for version gating",
+                    "agent_id": "alice"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(r2["error"].is_null(), "{}", r2["error"]);
+
+        // Bob cannot read Alice's private version history (`H-12`).
+        let bob_vers = dispatch_tool(
+            call(
+                "get_memory_versions",
+                json!({ "memory_id": mem_id, "agent_id": "bob" }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(!bob_vers["error"].is_null());
+
+        // Alice sees 1 version; restoring it creates exactly 1 pre-restore snapshot (not 2, `H-15`).
+        let alice_vers = dispatch_tool(
+            call(
+                "get_memory_versions",
+                json!({ "memory_id": mem_id, "agent_id": "alice" }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        let vers: Vec<Value> =
+            serde_json::from_str(alice_vers["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(vers.len(), 1);
+        let vid = vers[0]["id"].as_i64().unwrap();
+
+        let restored = dispatch_tool(
+            call(
+                "restore_version",
+                json!({ "version_id": vid, "agent_id": "alice" }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(restored["error"].is_null(), "{}", restored["error"]);
+
+        let after_vers = dispatch_tool(
+            call(
+                "get_memory_versions",
+                json!({ "memory_id": mem_id, "agent_id": "alice" }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        let vers_after: Vec<Value> =
+            serde_json::from_str(after_vers["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(
+            vers_after.len(),
+            2,
+            "restore_version must create exactly 1 snapshot, not double-snapshot"
+        );
+
+        // 3. Alice shares a memory; Bob can read it, but Bob's scoped `update_memory` is refused (`C-06`).
+        let s1 = dispatch_tool(
+            call(
+                "remember",
+                json!({
+                    "content": "alice shared design contract across the colony",
+                    "agent_id": "alice"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        let shared_id =
+            serde_json::from_str::<Value>(s1["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+
+        let hijack = dispatch_tool(
+            call(
+                "update_memory",
+                json!({
+                    "memory_id": shared_id,
+                    "content": "bob overwrote alice shared contract",
+                    "agent_id": "bob"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(
+            !hijack["error"].is_null(),
+            "scoped foreign agent must not overwrite another agent's shared memory"
+        );
     }
 }

@@ -69,6 +69,9 @@ pub fn reachable_frontier(
                     } else {
                         edge.source()
                     };
+                    if neighbor == node {
+                        continue;
+                    }
                     if reached.insert(neighbor) {
                         next.insert(neighbor);
                     }
@@ -195,7 +198,20 @@ pub fn spread_events(
         let hop_decay = decay_per_hop.powi(hop as i32 + 1);
         let mut next_frontier: HashSet<NodeIndex> = HashSet::new();
 
-        'frontier: for &node in &frontier {
+        // M-07: sort frontier deterministically (highest activation first, tie-break
+        // on MemoryId) so asymmetric multi-path accumulation never depends on
+        // randomized HashSet SipHash iteration order.
+        let mut ordered_frontier: Vec<NodeIndex> = frontier.into_iter().collect();
+        ordered_frontier.sort_by(|&a, &b| {
+            let act_a = activated.get(&a).copied().unwrap_or(0.0);
+            let act_b = activated.get(&b).copied().unwrap_or(0.0);
+            act_b
+                .total_cmp(&act_a)
+                .then_with(|| graph[a].0.cmp(&graph[b].0))
+                .then_with(|| a.index().cmp(&b.index()))
+        });
+
+        'frontier: for node in ordered_frontier {
             let source_activation = *activated.get(&node).unwrap_or(&0.0);
             if source_activation < threshold {
                 continue;
@@ -209,6 +225,9 @@ pub fn spread_events(
                     } else {
                         edge.source()
                     };
+                    if neighbor == node {
+                        continue;
+                    }
                     if !visible_nodes.get(&neighbor).copied().unwrap_or(false) {
                         continue;
                     }
@@ -403,5 +422,54 @@ mod tests {
             activated.contains_key(&neighbor),
             "the association-only neighbor must be reachable past 50 seeds"
         );
+    }
+
+    #[test]
+    fn asymmetric_multi_source_spread_is_deterministic_and_skips_self_loops() {
+        let mut g: Graph<MemoryId, AssociativeLink> = Graph::new();
+        let a = g.add_node(MemoryId("seed_hi".into()));
+        let b = g.add_node(MemoryId("seed_lo".into()));
+        let t = g.add_node(MemoryId("target".into()));
+        g.add_edge(
+            a,
+            a,
+            AssociativeLink::new(
+                MemoryId("seed_hi".into()),
+                MemoryId("seed_hi".into()),
+                LinkType::Causal,
+                1.0,
+            ),
+        );
+        g.add_edge(
+            a,
+            t,
+            AssociativeLink::new(
+                MemoryId("seed_hi".into()),
+                MemoryId("target".into()),
+                LinkType::Causal,
+                0.9,
+            ),
+        );
+        g.add_edge(
+            b,
+            t,
+            AssociativeLink::new(
+                MemoryId("seed_lo".into()),
+                MemoryId("target".into()),
+                LinkType::Causal,
+                0.9,
+            ),
+        );
+        let visible: HashMap<NodeIndex, bool> = [(a, true), (b, true), (t, true)].into();
+        let seeds = [(b, 0.4f32), (a, 0.95f32)];
+        let (baseline, events) = spread_events(&g, &seeds, &visible);
+        assert!(
+            events.iter().all(|e| e.source != e.target),
+            "self-loops must never fire"
+        );
+        for _ in 0..32 {
+            let (again, _) = spread_events(&g, &seeds, &visible);
+            assert_eq!(baseline[&t].to_bits(), again[&t].to_bits());
+        }
     }
 }

@@ -39,6 +39,10 @@ const MIN_CHUNK_LENGTH: usize = 10;
 /// Python CSVAdapter.ROW_THRESHOLD — above this, store a schema summary
 /// instead of one memory per row.
 const CSV_ROW_THRESHOLD: usize = 200;
+/// Maximum size for text/code/markdown/json/csv/html ingestion (16 MiB, `H-10`).
+const MAX_TEXT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum size for PDF ingestion (32 MiB, `H-10`).
+const MAX_PDF_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// What the router decided a file is — reported back so the caller can see
 /// which handler ran (and tests can assert routing).
@@ -138,10 +142,10 @@ pub async fn ingest_file(
     if !path.exists() {
         return Err(anyhow!("file not found: {}", path.display()));
     }
-    if !path.is_file() {
-        return Err(anyhow!("not a file: {}", path.display()));
-    }
     let Some(kind) = classify(path) else {
+        if !path.is_file() {
+            return Err(anyhow!("not a file: {}", path.display()));
+        }
         return Err(anyhow!(
             "no handler for file type '{}' (supported: text/code, md, json, csv, html, pdf, png/jpg/gif/webp)",
             path.extension().and_then(|e| e.to_str()).unwrap_or("<none>"),
@@ -160,7 +164,7 @@ pub async fn ingest_file(
 
     match kind {
         FileKind::Text => {
-            let text = read_text(path)?;
+            let text = read_text(path).await?;
             store_chunks(
                 cortex,
                 chunk_text(&text),
@@ -172,7 +176,7 @@ pub async fn ingest_file(
             .await;
         }
         FileKind::Html => {
-            let text = strip_html(&read_text(path)?);
+            let text = strip_html(&read_text(path).await?);
             store_chunks(
                 cortex,
                 chunk_text(&text),
@@ -184,27 +188,21 @@ pub async fn ingest_file(
             .await;
         }
         FileKind::Markdown => {
-            ingest_markdown(
-                cortex,
-                &read_text(path)?,
-                base_tags.clone(),
-                &scope,
-                &mut report,
-            )
-            .await;
+            let text = read_text(path).await?;
+            ingest_markdown(cortex, &text, base_tags.clone(), &scope, &mut report).await;
         }
         FileKind::Json => {
-            ingest_json(cortex, &read_text(path)?, &base_tags, &scope, &mut report).await;
+            let text = read_text(path).await?;
+            ingest_json(cortex, &text, &base_tags, &scope, &mut report).await;
         }
         FileKind::Csv => {
-            // Python's CSVAdapter tags `csv` + `file:<name>` (its own
-            // convention) — kept for DB parity with Python-ingested rows.
             let mut csv_tags = base_tags.clone();
             csv_tags.push("csv".to_string());
             csv_tags.push(format!("file:{file_name}"));
-            ingest_csv(cortex, &read_text(path)?, &csv_tags, &scope, &mut report).await;
+            let text = read_text(path).await?;
+            ingest_csv(cortex, &text, &csv_tags, &scope, &mut report).await;
         }
-        FileKind::Pdf => match extract_pdf_text(path) {
+        FileKind::Pdf => match extract_pdf_text_async(path).await {
             Ok(text) => {
                 store_chunks(
                     cortex,
@@ -227,11 +225,13 @@ pub async fn ingest_file(
     Ok(report)
 }
 
-fn read_text(path: &Path) -> Result<String> {
-    // Python reads with errors="replace" — mirror: lossy, never fail on
-    // stray bytes in an otherwise-text file.
-    let bytes = std::fs::read(path)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+async fn read_text(path: &Path) -> Result<String> {
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let (_, bytes) = crate::vision::read_bounded_regular_file(&owned, MAX_TEXT_FILE_BYTES)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
+    .await?
 }
 
 /// Store a list of chunks through `remember`, tallying into the report.
@@ -650,55 +650,73 @@ fn sniff_delimiter(text: &str) -> char {
 
 // ── html ────────────────────────────────────────────────────────────────────
 
+/// Case-insensitive ASCII prefix probe directly on `&str` without allocating a
+/// `to_lowercase()` copy whose UTF-8 byte offsets diverge on multibyte chars (`H-09`).
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+}
+
+/// Case-insensitive search for an ASCII `needle` inside `haystack`.
+/// Because ASCII bytes (`< 0x80`) never appear inside multibyte UTF-8 sequences,
+/// any matched byte offset is guaranteed to be a valid UTF-8 char boundary (`H-09`).
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    debug_assert!(needle.is_ascii());
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() || hb.len() < nb.len() {
+        return None;
+    }
+    hb.windows(nb.len())
+        .position(|w| w.eq_ignore_ascii_case(nb))
+}
+
 /// Drop `<script>`/`<style>` blocks, strip tags, decode the common entities.
-/// Deliberately naive (like Python's stdlib-only parser) — good enough to
-/// make saved pages searchable, not a browser.
 pub fn strip_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 2);
-    let lower = html.to_lowercase();
-    let mut skip_until: Option<&str> = None;
+    let mut skip_until: Option<&'static str> = None;
     let mut i = 0usize;
     for (idx, c) in html.char_indices() {
         if idx < i {
-            continue; // already consumed by a skip
+            continue;
         }
+        let rest = &html[idx..];
         if let Some(close) = skip_until {
-            if let Some(pos) = lower[idx..].find(close) {
+            if let Some(pos) = find_ignore_ascii_case(rest, close) {
                 i = idx + pos + close.len();
                 skip_until = None;
             } else {
-                break; // unterminated script/style — drop the rest
+                break;
             }
             continue;
         }
         if c == '<' {
-            if lower[idx..].starts_with("<script") {
+            if starts_with_ignore_ascii_case(rest, "<script") {
                 skip_until = Some("</script>");
                 continue;
             }
-            if lower[idx..].starts_with("<style") {
+            if starts_with_ignore_ascii_case(rest, "<style") {
                 skip_until = Some("</style>");
                 continue;
             }
-            // Block-level closes read better as paragraph breaks.
-            if lower[idx..].starts_with("</p>")
-                || lower[idx..].starts_with("</div>")
-                || lower[idx..].starts_with("</h")
-                || lower[idx..].starts_with("<br")
+            if starts_with_ignore_ascii_case(rest, "</p>")
+                || starts_with_ignore_ascii_case(rest, "</div>")
+                || starts_with_ignore_ascii_case(rest, "</h")
+                || starts_with_ignore_ascii_case(rest, "<br")
             {
                 out.push('\n');
                 out.push('\n');
             }
-            if let Some(pos) = html[idx..].find('>') {
+            if let Some(pos) = rest.find('>') {
                 i = idx + pos + 1;
             } else {
-                break; // unterminated tag
+                break;
             }
             continue;
         }
         out.push(c);
     }
-    // The handful of entities that matter for readability.
     out.replace("&nbsp;", " ")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
@@ -709,11 +727,11 @@ pub fn strip_html(html: &str) -> String {
 
 // ── pdf ─────────────────────────────────────────────────────────────────────
 
-/// Extract all page text with lopdf. Basic (no layout reconstruction), but
-/// pure Rust — Python needed the optional PyMuPDF for the same job.
+/// Extract all page text with `lopdf` over bounded file bytes (`H-10`).
 fn extract_pdf_text(path: &Path) -> Result<String> {
-    let doc = lopdf::Document::load(path)?;
-    let pages: Vec<u32> = doc.get_pages().keys().cloned().collect();
+    let (_, bytes) = crate::vision::read_bounded_regular_file(path, MAX_PDF_FILE_BYTES)?;
+    let doc = lopdf::Document::load_mem(&bytes)?;
+    let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
     if pages.is_empty() {
         return Err(anyhow!("PDF has no pages"));
     }
@@ -724,11 +742,13 @@ fn extract_pdf_text(path: &Path) -> Result<String> {
     Ok(text)
 }
 
+async fn extract_pdf_text_async(path: &Path) -> Result<String> {
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || extract_pdf_text(&owned)).await?
+}
+
 // ── images ──────────────────────────────────────────────────────────────────
 
-/// Caption via the tiered VLM backend, remember the caption (Episodic,
-/// tagged `vision` like describe_image{remember} does), and best-effort
-/// CLIP-index the image for search_vision.
 async fn ingest_image(
     cortex: &CerebroCortex,
     path: &Path,
@@ -736,10 +756,17 @@ async fn ingest_image(
     scope: &VisibilityScope,
     report: &mut IngestReport,
 ) {
-    let image = match crate::vision::prepare_from_path(&path.to_string_lossy()) {
-        Ok(img) => img,
-        Err(e) => {
+    let path_str = path.to_string_lossy().to_string();
+    let prep =
+        tokio::task::spawn_blocking(move || crate::vision::prepare_from_path(&path_str)).await;
+    let image = match prep {
+        Ok(Ok(img)) => img,
+        Ok(Err(e)) => {
             report.errors.push(format!("image read failed: {e}"));
+            return;
+        }
+        Err(e) => {
+            report.errors.push(format!("image read task failed: {e}"));
             return;
         }
     };
@@ -870,6 +897,30 @@ mod tests {
         assert!(!text.contains("var x"), "script content must be dropped");
         assert!(!text.contains("color:red"), "style content must be dropped");
         assert!(!text.contains('<'), "no tags may survive");
+    }
+
+    #[test]
+    fn strip_html_handles_multibyte_case_expanding_utf8_without_panic() {
+        // H-09 regression: `'İ'` (2 bytes) expands to `"i\u{307}"` (3 bytes) under `to_lowercase()`,
+        // which used to panic on UTF-8 char boundaries when slicing `lower[idx..]`.
+        let html = "İ<b>Ç</b><SCRIPT>var s = 'İ';</SCRIPT><p>årsak &amp; café</p>";
+        let text = strip_html(html);
+        assert!(text.contains("İÇ"));
+        assert!(text.contains("årsak & café"));
+        assert!(!text.contains("var s"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_reader_rejects_proc_symlinks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let link = dir.path().join("sneaky.txt");
+        std::os::unix::fs::symlink("/proc/self/cmdline", &link).unwrap();
+        let err = crate::vision::read_bounded_regular_file(&link, 1024).unwrap_err();
+        assert!(
+            err.to_string().contains("virtual or device path"),
+            "got: {err}"
+        );
     }
 
     #[test]

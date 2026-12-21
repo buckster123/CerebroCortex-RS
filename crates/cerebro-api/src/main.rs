@@ -404,6 +404,9 @@ async fn update_memory(
         .get_memory(&MemoryId(id.clone()), &scope)
         .await?
         .ok_or_else(|| not_found(&id))?;
+    if !scope.can_write(node.agent_id.as_ref()) {
+        return Err(anyhow::anyhow!("memory {id} is not owned by caller").into());
+    }
     let content_changed = req.content.is_some();
     if let Some(c) = req.content {
         node.content = c;
@@ -412,7 +415,11 @@ async fn update_memory(
         node.tags = t;
     }
     if let Some(s) = req.salience {
-        node.salience = s as f32;
+        let sf = s as f32;
+        if !sf.is_finite() || !(0.0..=1.0).contains(&sf) {
+            return Err(anyhow::anyhow!("salience must be in [0.0, 1.0]").into());
+        }
+        node.salience = sf;
     }
     // Visibility change mirrors the MCP orphan guard: private + no owner
     // would be visible to no one.
@@ -475,13 +482,15 @@ async fn get_memory_versions(
     Query(q): Query<LimitQuery>,
     State(brain): State<Brain>,
 ) -> AppResult {
-    let versions = brain
-        .storage
-        .read()
-        .await
+    let scope = scope_from(q.agent_id.as_deref());
+    let storage = brain.storage.read().await;
+    // H-12: verify visibility scope before exposing historical content snapshots.
+    storage
         .sqlite
-        .get_memory_versions_raw(&id, q.limit)
-        .await?;
+        .get_memory(&MemoryId(id.clone()), &scope)
+        .await?
+        .ok_or_else(|| not_found(&id))?;
+    let versions = storage.sqlite.get_memory_versions_raw(&id, q.limit).await?;
     Ok(Json(Value::Array(versions)))
 }
 
@@ -542,29 +551,19 @@ async fn episode_add_step(
     State(brain): State<Brain>,
     Json(req): Json<EpisodeStepReq>,
 ) -> AppResult {
-    let step_index = {
-        let ids = brain
-            .storage
-            .read()
-            .await
-            .sqlite
-            .get_episode_memory_ids(&episode_id)
-            .await?;
-        ids.len() as i64
-    };
-    brain
+    let step_index = brain
         .storage
         .read()
         .await
         .sqlite
         .add_episode_step(
             &episode_id,
-            step_index,
+            None,
             req.role.as_deref().unwrap_or("memory"),
             Some(&req.memory_id),
         )
         .await?;
-    Ok(Json(json!({ "status": "ok" })))
+    Ok(Json(json!({ "status": "ok", "step_index": step_index })))
 }
 
 async fn episode_end(
@@ -1292,6 +1291,9 @@ async fn resolve_intention(
         .get_memory(&mid, &scope)
         .await?
         .ok_or_else(|| not_found(&memory_id))?;
+    if !scope.can_write(node.agent_id.as_ref()) {
+        return Err(anyhow::anyhow!("intention {memory_id} is not owned by caller").into());
+    }
     node.tags.retain(|t| !t.starts_with("status:"));
     node.tags.push("status:resolved".into());
     node.salience = 0.1;
@@ -1533,9 +1535,8 @@ async fn get_thread_memories(
 async fn prune_thread(Path(thread_id): Path<String>, State(brain): State<Brain>) -> AppResult {
     let count = brain
         .storage
-        .read()
+        .write()
         .await
-        .sqlite
         .prune_thread(&thread_id, &VisibilityScope::global())
         .await?;
     Ok(Json(json!({ "deleted": count })))

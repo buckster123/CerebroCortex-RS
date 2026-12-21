@@ -25,33 +25,33 @@ impl GraphStore {
         }
     }
 
-    pub async fn rebuild_from_db(sqlite: &SqliteStore) -> anyhow::Result<Self> {
+    pub fn from_snapshot(ids: Vec<MemoryId>, links: Vec<AssociativeLink>) -> Self {
         let mut store = Self::new();
-
-        // Load all non-deleted memory IDs and register as graph nodes.
-        let ids = sqlite.list_all_memory_ids().await?;
         for id in ids {
             store.add_node(id);
         }
-
-        // Load all links (endpoints both non-deleted) and add as directed edges.
-        let links = sqlite.list_all_links().await?;
         for link in links {
-            // Defensive: skip if either endpoint is somehow not in the index.
             if let Err(e) = store.add_edge(link) {
                 tracing::warn!("graph rebuild: skipping orphan link — {e}");
             }
         }
-
         tracing::info!(
             nodes = store.graph.node_count(),
             edges = store.graph.edge_count(),
             "graph rebuilt from SQLite"
         );
-        Ok(store)
+        store
+    }
+
+    pub async fn rebuild_from_db(sqlite: &SqliteStore) -> anyhow::Result<Self> {
+        let (_, ids, links) = sqlite.load_graph_snapshot().await?;
+        Ok(Self::from_snapshot(ids, links))
     }
 
     pub fn add_node(&mut self, id: MemoryId) -> NodeIndex {
+        if let Some(&existing) = self.index.get(&id) {
+            return existing;
+        }
         let idx = self.graph.add_node(id.clone());
         self.index.insert(id, idx);
         idx
@@ -103,10 +103,80 @@ impl GraphStore {
         Ok(())
     }
 
+    /// Boost existing edge weights between `a` and `b` (either direction) by `delta`
+    /// without altering `last_traversed` or `traversal_count` (`M-12` / `R-30`).
+    pub fn strengthen_edge_between(&mut self, a: &MemoryId, b: &MemoryId, delta: f32) -> bool {
+        use petgraph::visit::EdgeRef;
+        let (Some(&ai), Some(&bi)) = (self.index.get(a), self.index.get(b)) else {
+            return false;
+        };
+        let edge_ids: Vec<_> = self
+            .graph
+            .edges_connecting(ai, bi)
+            .chain(self.graph.edges_connecting(bi, ai))
+            .map(|e| e.id())
+            .collect();
+        if edge_ids.is_empty() {
+            return false;
+        }
+        for eid in edge_ids {
+            if let Some(w) = self.graph.edge_weight_mut(eid) {
+                w.weight = (w.weight + delta).min(1.0);
+            }
+        }
+        true
+    }
+
     pub fn neighbors(&self, id: &MemoryId) -> Vec<&MemoryId> {
         match self.index.get(id) {
             None => vec![],
             Some(&idx) => self.graph.neighbors(idx).map(|n| &self.graph[n]).collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::LinkType;
+
+    #[test]
+    fn add_node_is_idempotent_and_remove_repairs_swapped_index() {
+        let mut g = GraphStore::new();
+        let a = MemoryId("a".into());
+        let b = MemoryId("b".into());
+        let c = MemoryId("c".into());
+        let ia1 = g.add_node(a.clone());
+        let ia2 = g.add_node(a.clone());
+        assert_eq!(ia1, ia2);
+        assert_eq!(g.graph.node_count(), 1);
+
+        g.add_node(b.clone());
+        g.add_node(c.clone());
+        g.remove_node(&a); // swaps `c` into `a`'s old NodeIndex(0)
+        assert_eq!(g.graph[g.index[&c]], c);
+        assert_eq!(g.graph[g.index[&b]], b);
+    }
+
+    #[test]
+    fn add_edge_ratchets_and_strengthen_preserves_timestamps() {
+        let mut g = GraphStore::new();
+        let a = MemoryId("a".into());
+        let b = MemoryId("b".into());
+        g.add_node(a.clone());
+        g.add_node(b.clone());
+
+        g.add_edge(AssociativeLink::new(
+            a.clone(),
+            b.clone(),
+            LinkType::Temporal,
+            0.5,
+        ))
+        .unwrap();
+        assert!(g.strengthen_edge_between(&b, &a, 0.2));
+        let e = g.graph.edge_weights().next().unwrap();
+        assert!((e.weight - 0.7).abs() < 1e-6);
+        assert!(e.last_traversed.is_none());
+        assert_eq!(e.traversal_count, 0);
     }
 }

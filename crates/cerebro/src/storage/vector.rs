@@ -74,19 +74,18 @@ impl VectorStore {
         .await??;
 
         let blob = vec_to_blob(&embedding);
-        let conn = self.conn.lock().await;
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
 
-        // Persist in memories.embedding column
-        conn.execute(
+        // Persist in memories.embedding column + vec0 inside one transaction (`M-03`).
+        tx.execute(
             "UPDATE memories SET embedding = ?1 WHERE id = ?2",
             params![blob, memory_id.0],
         )?;
-
-        // Upsert into the vec0 index, keyed by the memories table's integer rowid
-        // (vec0 rejects INSERT OR REPLACE — see upsert_memory_vector).
         if self.vec_available {
-            upsert_memory_vector(&conn, memory_id, &blob)?;
+            upsert_memory_vector(&tx, memory_id, &blob)?;
         }
+        tx.commit()?;
 
         Ok(embedding)
     }
@@ -94,14 +93,16 @@ impl VectorStore {
     /// Store a pre-computed embedding (for testing / offline ingestion).
     pub async fn store_raw_embedding(&self, memory_id: &MemoryId, embedding: &[f32]) -> Result<()> {
         let blob = vec_to_blob(embedding);
-        let conn = self.conn.lock().await;
-        conn.execute(
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE memories SET embedding = ?1 WHERE id = ?2",
             params![blob, memory_id.0],
         )?;
         if self.vec_available {
-            upsert_memory_vector(&conn, memory_id, &blob)?;
+            upsert_memory_vector(&tx, memory_id, &blob)?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -132,18 +133,31 @@ impl VectorStore {
         Ok(())
     }
 
-    /// Brute-force cosine search over stored CLIP image vectors. Returns
-    /// `(memory_id, similarity, image_path)` for the top `k`, unscoped — the caller
-    /// (Cortex) fetches the memory nodes and applies visibility scope.
+    /// Brute-force cosine search over stored CLIP image vectors, joined against
+    /// `memories` so soft-deleted and out-of-scope images never starve `k` (`H-04` / `PF-09`).
     pub async fn vision_search(
         &self,
         query: &[f32],
         k: usize,
+        scope_sql: &str,
+        scope_params: &[String],
     ) -> Result<Vec<(MemoryId, f32, Option<String>)>> {
+        if k == 0 {
+            return Ok(Vec::new());
+        }
         let conn = self.conn.lock().await;
-        let mut stmt =
-            conn.prepare("SELECT memory_id, embedding, image_path FROM vision_embeddings")?;
-        let rows = stmt.query_map([], |row| {
+        let sql = format!(
+            "SELECT ve.memory_id, ve.embedding, ve.image_path \
+             FROM vision_embeddings ve \
+             JOIN memories m ON m.id = ve.memory_id \
+             WHERE {scope_sql} AND m.deleted_at IS NULL"
+        );
+        let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |row| {
             let id: String = row.get(0)?;
             let blob: Vec<u8> = row.get(1)?;
             let path: Option<String> = row.get(2)?;
@@ -158,6 +172,22 @@ impl VectorStore {
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         scored.truncate(k);
         Ok(scored)
+    }
+
+    /// Direct cosine KNN over `memory_vectors` given an already-computed 384-dim
+    /// vector (`PF-05` — also powers Micro-JEPA latent phantom-hop queries in `J2`).
+    pub async fn search_by_vector(
+        &self,
+        query_vec: &[f32],
+        k: usize,
+        scope_sql: &str,
+        scope_params: &[String],
+    ) -> Result<Vec<(MemoryId, f32)>> {
+        if !self.vec_available || k == 0 {
+            return Ok(Vec::new());
+        }
+        self.vec_search_blob(query_vec, k, scope_sql, scope_params)
+            .await
     }
 
     /// Return top-k most similar memory IDs.
@@ -255,9 +285,16 @@ impl VectorStore {
         scope_sql: &str,
         scope_params: &[String],
     ) -> Result<Vec<(MemoryId, f32)>> {
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+        // H-03: `sqlite-vec 0.1.9` enforces `SQLITE_VEC_VEC0_K_MAX = 4096` and
+        // hard-errors (`SQLITE_ERROR`) on larger `LIMIT`s; `saturating_mul` prevents
+        // `usize` overflow while `clamp(64, 4096)` keeps small-`k` scoped queries healthy.
+        const VEC0_MAX_K: usize = 4096;
         let query_blob = vec_to_blob(query_vec);
-        let candidates = (k * 5) as i64;
-        let k_i64 = k as i64;
+        let candidates = k.saturating_mul(5).clamp(64, VEC0_MAX_K) as i64;
+        let k_i64 = k.min(VEC0_MAX_K) as i64;
 
         // Over-fetch from vec0, then apply scope + deleted filter in outer query.
         // vec0 distance is cosine distance [0, 1]; similarity = 1 - distance.
@@ -302,7 +339,14 @@ impl VectorStore {
         // while safely neutralizing any FTS5 operators in the raw query string.
         let safe_query: String = query
             .split_whitespace()
-            .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+            .filter_map(|w| {
+                let clean = w.replace('\0', "");
+                if clean.is_empty() {
+                    None
+                } else {
+                    Some(format!("\"{}\"", clean.replace('"', "\"\"")))
+                }
+            })
             .collect::<Vec<_>>()
             .join(" ");
         let safe_query = if safe_query.is_empty() {
@@ -404,7 +448,7 @@ fn upsert_memory_vector(
     )?;
     conn.execute(
         "INSERT INTO memory_vectors(rowid, embedding) \
-         SELECT rowid, ?1 FROM memories WHERE id = ?2",
+         SELECT rowid, ?1 FROM memories WHERE id = ?2 AND deleted_at IS NULL",
         params![blob, memory_id.0],
     )?;
     Ok(())
@@ -490,11 +534,18 @@ mod tests {
     // round-trip, and the ON CONFLICT replace.
     #[tokio::test]
     async fn vision_store_and_search_ranks_by_cosine() {
+        use crate::types::{AgentId, Visibility, VisibilityScope};
+
         let (sqlite, vector, _dir) = fresh_store().await;
         let a = MemoryNode::new("a red bicycle", MemoryType::Episodic);
         let b = MemoryNode::new("a blue car", MemoryType::Episodic);
+        let mut priv_other = MemoryNode::new("alice private diagram", MemoryType::Episodic);
+        priv_other.agent_id = Some(AgentId("alice".into()));
+        priv_other.visibility = Visibility::Private;
+
         sqlite.insert_memory(&a).await.unwrap();
         sqlite.insert_memory(&b).await.unwrap();
+        sqlite.insert_memory(&priv_other).await.unwrap();
 
         vector
             .store_vision_embedding(&a.id, &[1.0, 0.0, 0.0, 0.0], Some("imgs/a.png"))
@@ -504,10 +555,16 @@ mod tests {
             .store_vision_embedding(&b.id, &[0.0, 1.0, 0.0, 0.0], None)
             .await
             .unwrap();
+        vector
+            .store_vision_embedding(&priv_other.id, &[1.0, 0.0, 0.0, 0.0], Some("imgs/priv.png"))
+            .await
+            .unwrap();
 
-        // A query closest to `a`.
+        // Scoped to Bob: Alice's private image must be excluded before truncate(k) (`H-04`).
+        let bob = VisibilityScope::for_agent(AgentId("bob".into()));
+        let (bob_sql, bob_params) = bob.sql_filter();
         let hits = vector
-            .vision_search(&[0.9, 0.1, 0.0, 0.0], 5)
+            .vision_search(&[0.9, 0.1, 0.0, 0.0], 5, bob_sql, &bob_params)
             .await
             .unwrap();
         assert_eq!(hits.len(), 2);
@@ -525,7 +582,7 @@ mod tests {
             .await
             .unwrap();
         let hits2 = vector
-            .vision_search(&[0.0, 0.0, 1.0, 0.0], 1)
+            .vision_search(&[0.0, 0.0, 1.0, 0.0], 1, bob_sql, &bob_params)
             .await
             .unwrap();
         assert_eq!(hits2[0].0, a.id);
@@ -534,5 +591,16 @@ mod tests {
             Some("imgs/a2.png"),
             "path updated on conflict"
         );
+
+        // Soft-deleting `a` removes it from `vision_search` immediately (`H-04`).
+        sqlite
+            .delete_memory(&a.id, &VisibilityScope::global())
+            .await
+            .unwrap();
+        let hits3 = vector
+            .vision_search(&[0.0, 0.0, 1.0, 0.0], 5, bob_sql, &bob_params)
+            .await
+            .unwrap();
+        assert!(hits3.iter().all(|(id, _, _)| *id != a.id));
     }
 }

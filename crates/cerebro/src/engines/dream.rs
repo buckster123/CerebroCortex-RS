@@ -1,8 +1,12 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::Result;
 use chrono::Utc;
-use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
+use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -11,7 +15,7 @@ use crate::{
     cortex::CerebroCortex,
     models::{AssociativeLink, MemoryNode},
     storage::ListFilter,
-    types::{LinkType, MemoryLayer, MemoryType, VisibilityScope},
+    types::{LinkType, MemoryId, MemoryLayer, MemoryType, VisibilityScope},
 };
 
 // Mirror Python config.py DREAM_* constants
@@ -209,27 +213,37 @@ Find an unexpected but meaningful connection.\n\
 // ---------------------------------------------------------------------------
 pub struct DreamEngine {
     anthropic_key: Option<String>,
+    /// Single-flight guard (`H-07`) so overlapping MCP / REST `dream_run` calls
+    /// cannot double-ratchet link weights or double-spend LLM budget.
+    run_lock: tokio::sync::Mutex<()>,
 }
 
 impl DreamEngine {
     pub fn new(anthropic_key: Option<String>) -> Self {
-        Self { anthropic_key }
+        Self {
+            anthropic_key,
+            run_lock: tokio::sync::Mutex::new(()),
+        }
     }
 
-    /// Run a full 6-phase dream consolidation cycle.
-    /// `max_llm_calls` caps total LLM API calls (capped at MAX_LLM_CALLS=20).
+    /// Run a full 8-phase dream consolidation cycle.
+    /// `max_llm_calls` caps total LLM API calls (capped at `MAX_LLM_CALLS = 20`).
     pub async fn run_cycle(
         &self,
         scope: VisibilityScope,
         cortex: Arc<CerebroCortex>,
         max_llm_calls: usize,
     ) -> Result<DreamReport> {
+        let Ok(_flight_guard) = self.run_lock.try_lock() else {
+            anyhow::bail!("dream consolidation cycle already in progress");
+        };
+
         let cycle_start = std::time::Instant::now();
         let mut calls_used = 0usize;
         let effective_budget = max_llm_calls.min(MAX_LLM_CALLS);
 
         // Pre-phase cleanup (C-RS-004): auto-close stale open episodes so they
-        // don't accumulate across cycles. Mirrors Python's pre-phase step.
+        // become eligible for consolidation after 24h without touching fresh active ones.
         match cortex
             .storage
             .read()
@@ -243,10 +257,7 @@ impl DreamEngine {
             Err(e) => tracing::warn!("dream pre-phase: close_stale_episodes failed: {e}"),
         }
 
-        // Pre-phase retention (CB-021): bound the three forever-growing tables
-        // (memory_versions / dream_reports / audit_log). Nightly cadence rides
-        // the dream like the episode cleanup; fail-soft — a failed sweep never
-        // blocks consolidation. The sweep audits itself when it prunes.
+        // Pre-phase retention (CB-021): bound the three forever-growing tables.
         let caps = RetentionCaps::from_env();
         match cortex.storage.read().await.sqlite
             .retention_sweep(caps.versions_per_memory, caps.dream_reports, caps.audit_rows).await {
@@ -256,7 +267,18 @@ impl DreamEngine {
             Err(e) => tracing::warn!("dream pre-phase: retention_sweep failed: {e}"),
         }
 
-        let p1 = self.sws_replay(&scope, &cortex).await;
+        // H-08 / R-03: fetch closed, unconsolidated episodes ONCE for Phases 1, 3a, and 5,
+        // then advance `episodes.consolidated = 1` at the end of the cycle.
+        let agent_id_str = scope.agent_id.as_ref().map(|a| a.0.as_str());
+        let episodes = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_unconsolidated_episodes(agent_id_str, 100)
+            .await?;
+
+        let p1 = self.sws_replay(&episodes, &cortex).await;
         let p2 = self
             .pattern_extraction(
                 &scope,
@@ -269,15 +291,13 @@ impl DreamEngine {
         let p3 = self
             .schema_formation(
                 &scope,
+                &episodes,
                 &cortex,
                 &mut calls_used,
                 effective_budget.min(LLM_BUDGET_SCHEMA),
                 effective_budget,
             )
             .await;
-        // Variation/mutation (exo-evolution E2): refine struggling procedures into
-        // fresh variants so competition has new alternatives. LLM-assisted; shares
-        // the overall budget (served after the hungrier pattern/schema passes).
         let pv = self
             .variation(
                 &scope,
@@ -287,10 +307,9 @@ impl DreamEngine {
                 effective_budget,
             )
             .await;
-        let p4 = self.emotional_reprocessing(&scope, &cortex).await;
-        // Niche competition (exo-evolution E1): runs after distillation so champions
-        // are marked, and BEFORE pruning so a rival demoted to the floor this
-        // cycle can be retired the same cycle. Algorithmic — no LLM budget.
+        let p4 = self
+            .emotional_reprocessing(&scope, &episodes, &cortex)
+            .await;
         let pc = self.skill_competition(&scope, &cortex).await;
         let p5 = self.pruning(&scope, &cortex).await;
         let p6 = self
@@ -303,10 +322,37 @@ impl DreamEngine {
             )
             .await;
 
-        let phases: Vec<PhaseResult> = [p1, p2, p3, pv, p4, pc, p5, p6]
-            .into_iter()
-            .map(|r| r.unwrap_or_else(|e| PhaseResult::failed(&e.to_string())))
-            .collect();
+        let p1_ok = p1.is_ok();
+        let phases: Vec<PhaseResult> = [
+            ("sws_replay", p1),
+            ("pattern_extraction", p2),
+            ("schema_formation", p3),
+            ("variation", pv),
+            ("emotional_reprocessing", p4),
+            ("skill_competition", pc),
+            ("pruning", p5),
+            ("rem_recombination", p6),
+        ]
+        .into_iter()
+        .map(|(name, r)| r.unwrap_or_else(|e| PhaseResult::failed(name, &e.to_string())))
+        .collect();
+
+        if p1_ok && !episodes.is_empty() {
+            let ep_ids: Vec<String> = episodes
+                .iter()
+                .filter_map(|ep| ep["id"].as_str().map(String::from))
+                .collect();
+            if let Err(e) = cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .mark_episodes_consolidated(&ep_ids)
+                .await
+            {
+                tracing::warn!("dream: mark_episodes_consolidated failed: {e}");
+            }
+        }
 
         // Episodes consolidated = those replayed in phase 1 (SWS) — no longer
         // hardcoded 0 (C-RS-004).
@@ -348,22 +394,13 @@ impl DreamEngine {
     // -------------------------------------------------------------------------
     async fn sws_replay(
         &self,
-        scope: &VisibilityScope,
+        episodes: &[serde_json::Value],
         cortex: &Arc<CerebroCortex>,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("sws_replay");
 
-        let agent_id_str = scope.agent_id.as_ref().map(|a| a.0.as_str());
-        let episodes = cortex
-            .storage
-            .read()
-            .await
-            .sqlite
-            .list_episodes(agent_id_str, 100)
-            .await?;
-
-        for ep in &episodes {
+        for ep in episodes {
             let ep_id = ep["id"].as_str().unwrap_or("");
             let mem_ids = cortex
                 .storage
@@ -381,23 +418,21 @@ impl DreamEngine {
 
             for window in mem_ids.windows(2) {
                 let (src, tgt) = (window[0].clone(), window[1].clone());
-                let existing = cortex
+                if src == tgt {
+                    continue;
+                }
+                // M-12(3) / R-30: boost existing link weight in place without
+                // overwriting `last_traversed` backwards or bumping `traversal_count`.
+                let boosted = cortex
                     .storage
-                    .read()
+                    .write()
                     .await
-                    .sqlite
-                    .list_links_from(&src)
+                    .strengthen_link_between(&src, &tgt, 0.08)
                     .await?;
-
-                let link = if let Some(existing_link) = existing.iter().find(|l| l.target_id == tgt)
-                {
+                if boosted {
                     result.links_strengthened += 1;
-                    let mut l = existing_link.clone();
-                    l.weight = (l.weight + 0.08).min(1.0);
-                    l
                 } else {
-                    result.links_created += 1;
-                    AssociativeLink {
+                    let link = AssociativeLink {
                         source_id: src.clone(),
                         target_id: tgt.clone(),
                         link_type: LinkType::Temporal,
@@ -405,9 +440,11 @@ impl DreamEngine {
                         created_at: Utc::now(),
                         last_traversed: None,
                         traversal_count: 0,
+                    };
+                    if cortex.associate(src, tgt, link).await.is_ok() {
+                        result.links_created += 1;
                     }
-                };
-                cortex.associate(src, tgt, link).await?;
+                }
             }
         }
 
@@ -659,6 +696,7 @@ impl DreamEngine {
     async fn schema_formation(
         &self,
         scope: &VisibilityScope,
+        all_unconsolidated: &[serde_json::Value],
         cortex: &Arc<CerebroCortex>,
         calls_used: &mut usize,
         budget: usize,
@@ -676,14 +714,7 @@ impl DreamEngine {
             Some(k) => k.clone(),
         };
 
-        let agent_id_str = scope.agent_id.as_ref().map(|a| a.0.as_str());
-        let episodes = cortex
-            .storage
-            .read()
-            .await
-            .sqlite
-            .list_episodes(agent_id_str, 50)
-            .await?;
+        let episodes = &all_unconsolidated[..all_unconsolidated.len().min(50)];
 
         let mut budget_remaining = budget;
         let mut total_schemas = 0usize;
@@ -693,7 +724,7 @@ impl DreamEngine {
         // budget the episode pass leaves unused.
         let skill_reserve = (budget / 2).max(1);
 
-        for ep in &episodes {
+        for ep in episodes {
             if budget_remaining <= skill_reserve || *calls_used >= overall_budget {
                 break;
             }
@@ -796,7 +827,25 @@ impl DreamEngine {
                             {
                                 Ok(_) => {
                                     total_schemas += 1;
-                                    result.links_created += mem_ids.len();
+                                    // M-12(4): materialize real `DerivedFrom` edges in SQLite + petgraph.
+                                    for src in &mem_ids {
+                                        if *src == node.id {
+                                            continue;
+                                        }
+                                        let link = AssociativeLink::new(
+                                            node.id.clone(),
+                                            src.clone(),
+                                            LinkType::DerivedFrom,
+                                            0.7,
+                                        );
+                                        if cortex
+                                            .associate(node.id.clone(), src.clone(), link)
+                                            .await
+                                            .is_ok()
+                                        {
+                                            result.links_created += 1;
+                                        }
+                                    }
                                 }
                                 Err(e) => tracing::warn!(
                                     "Phase 3 schema persist failed for {}: {e}",
@@ -827,10 +876,15 @@ impl DreamEngine {
             )
             .await?;
 
-        // Selection pressure: keep only outcome-successful procedures.
+        // Selection pressure (`M-12(5)`): require ≥1 graded outcome success in
+        // addition to `procedure_fitness >= SKILL_MIN_FITNESS` so brand-new
+        // untested Phase 2 procedures are not prematurely distilled into skills.
         let successful: Vec<&MemoryNode> = procedures
             .iter()
-            .filter(|n| procedure_fitness(n) >= SKILL_MIN_FITNESS)
+            .filter(|n| {
+                procedure_fitness(n) >= SKILL_MIN_FITNESS
+                    && outcome_stats(n).is_some_and(|(s, _)| s >= 1)
+            })
             .collect();
 
         // Cluster the survivors by topical tag (structural markers excluded).
@@ -963,7 +1017,25 @@ impl DreamEngine {
                         {
                             Ok(_) => {
                                 total_skills += 1;
-                                result.links_created += source_ids.len();
+                                for src_str in &source_ids {
+                                    let src_id = MemoryId(src_str.clone());
+                                    if src_id == node.id {
+                                        continue;
+                                    }
+                                    let link = AssociativeLink::new(
+                                        node.id.clone(),
+                                        src_id.clone(),
+                                        LinkType::DerivedFrom,
+                                        0.7,
+                                    );
+                                    if cortex
+                                        .associate(node.id.clone(), src_id, link)
+                                        .await
+                                        .is_ok()
+                                    {
+                                        result.links_created += 1;
+                                    }
+                                }
                             }
                             Err(e) => tracing::warn!(
                                 "Phase 3 skill persist failed for {}: {e}",
@@ -999,21 +1071,14 @@ impl DreamEngine {
     async fn emotional_reprocessing(
         &self,
         scope: &VisibilityScope,
+        episodes: &[serde_json::Value],
         cortex: &Arc<CerebroCortex>,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("emotional_reprocessing");
+        let mut seen_ids: HashSet<MemoryId> = HashSet::new();
 
-        let agent_id_str = scope.agent_id.as_ref().map(|a| a.0.as_str());
-        let episodes = cortex
-            .storage
-            .read()
-            .await
-            .sqlite
-            .list_episodes(agent_id_str, 100)
-            .await?;
-
-        for ep in &episodes {
+        for ep in episodes {
             let ep_id = ep["id"].as_str().unwrap_or("");
             let mem_ids = cortex
                 .storage
@@ -1023,29 +1088,48 @@ impl DreamEngine {
                 .get_episode_memory_ids(ep_id)
                 .await?;
 
-            for mid in &mem_ids {
-                if let Some(node) = cortex
+            for mid in mem_ids {
+                if !seen_ids.insert(mid.clone()) {
+                    continue;
+                }
+                if let Some(mut node) = cortex
                     .storage
                     .read()
                     .await
                     .sqlite
-                    .get_memory(mid, scope)
+                    .get_memory(&mid, scope)
                     .await?
                 {
-                    let enriched = cortex.amygdala.apply_emotion(node);
-                    // CB-024: only count memories whose re-scored state persisted.
+                    if node
+                        .metadata
+                        .get("emotion_reprocessed")
+                        .and_then(|v| v.as_bool())
+                        == Some(true)
+                    {
+                        continue;
+                    }
+                    // H-08: refresh emotional valence & arousal idempotently without
+                    // re-adding store-time `salience_adj` a second time.
+                    let (valence, arousal, _) = cortex.amygdala.analyze_emotion(&node.content);
+                    node.emotional_valence = Some(valence);
+                    node.emotional_intensity = node.emotional_intensity.max(arousal);
+                    if let serde_json::Value::Object(ref mut map) = node.metadata {
+                        map.insert("emotion_reprocessed".to_string(), json!(true));
+                    } else {
+                        node.metadata = json!({ "emotion_reprocessed": true });
+                    }
                     match cortex
                         .storage
                         .read()
                         .await
                         .sqlite
-                        .update_memory(&enriched)
+                        .update_memory(&node)
                         .await
                     {
                         Ok(_) => result.memories_processed += 1,
                         Err(e) => tracing::warn!(
                             "Phase 4 emotional persist failed for {}: {e}",
-                            enriched.id.0
+                            node.id.0
                         ),
                     }
                 }
@@ -1212,7 +1296,21 @@ impl DreamEngine {
                     .update_memory(&node)
                     .await
                 {
-                    Ok(_) => total_mutated += 1,
+                    Ok(_) => {
+                        total_mutated += 1;
+                        let pid = MemoryId(parent_id);
+                        if pid != node.id {
+                            let link = AssociativeLink::new(
+                                node.id.clone(),
+                                pid.clone(),
+                                LinkType::DerivedFrom,
+                                0.7,
+                            );
+                            if cortex.associate(node.id.clone(), pid, link).await.is_ok() {
+                                result.links_created += 1;
+                            }
+                        }
+                    }
                     Err(e) => tracing::warn!("variation persist failed for {}: {e}", node.id.0),
                 }
             }
@@ -1307,7 +1405,23 @@ impl DreamEngine {
                     .update_memory(&node)
                     .await
                 {
-                    Ok(_) => total_merged += 1,
+                    Ok(_) => {
+                        total_merged += 1;
+                        for pstr in &parent_ids {
+                            let pid = MemoryId(pstr.clone());
+                            if pid != node.id {
+                                let link = AssociativeLink::new(
+                                    node.id.clone(),
+                                    pid.clone(),
+                                    LinkType::DerivedFrom,
+                                    0.7,
+                                );
+                                if cortex.associate(node.id.clone(), pid, link).await.is_ok() {
+                                    result.links_created += 1;
+                                }
+                            }
+                        }
+                    }
                     Err(e) => {
                         tracing::warn!("variation merge persist failed for {}: {e}", node.id.0)
                     }
@@ -1387,12 +1501,16 @@ impl DreamEngine {
                         node.tags.push(SKILL_CHAMPION_TAG.to_string());
                         changed = true;
                     }
+                    // L-02 / R-14: clear stale `prune_candidate` on recovered champions.
+                    if node.salience > PRUNE_CANDIDATE_SALIENCE
+                        && node.tags.iter().any(|t| t == "prune_candidate")
+                    {
+                        node.tags.retain(|t| t != "prune_candidate");
+                        changed = true;
+                    }
                     champions_marked += 1;
                 }
                 CompetitionAction::Demote => {
-                    // No longer champion → drop the stale marker, then select
-                    // against it: bounded decay + a difficulty nudge, flagged for
-                    // pruning once it reaches the floor.
                     if has_champion_tag {
                         node.tags.retain(|t| t != SKILL_CHAMPION_TAG);
                     }
@@ -1407,10 +1525,14 @@ impl DreamEngine {
                     changed = true;
                 }
                 CompetitionAction::Leave => {
-                    // Keep the champion marker honest — clear it if this procedure
-                    // is no longer champion of any niche.
                     if has_champion_tag {
                         node.tags.retain(|t| t != SKILL_CHAMPION_TAG);
+                        changed = true;
+                    }
+                    if node.salience > PRUNE_CANDIDATE_SALIENCE
+                        && node.tags.iter().any(|t| t == "prune_candidate")
+                    {
+                        node.tags.retain(|t| t != "prune_candidate");
                         changed = true;
                     }
                 }
@@ -1458,40 +1580,26 @@ impl DreamEngine {
         let mut result = PhaseResult::new("pruning");
 
         let cutoff = Utc::now() - chrono::Duration::hours(PRUNING_MIN_AGE_HOURS);
+        let cutoff_str = cutoff.to_rfc3339();
 
-        let all_memories = cortex
+        // H-06: query stale low-salience sensory & `prune_candidate` targets directly
+        // in SQL (ordered lowest-salience-first) so >1,000-row brains never starve pruning.
+        let candidates = cortex
             .storage
             .read()
             .await
             .sqlite
-            .list_memories_scoped(
-                scope,
-                &ListFilter {
-                    limit: 1000,
-                    ..Default::default()
-                },
-            )
+            .list_prune_candidates(scope, &cutoff_str, PRUNING_MAX_SALIENCE, 1000)
             .await?;
 
         let mut pruned = 0usize;
         let mut demoted_pruned = 0usize;
-        for node in &all_memories {
-            // Both prune classes require the memory to be stale.
-            if node.created_at > cutoff {
-                continue;
-            }
-
+        for node in &candidates {
             let prune_candidate = node.tags.iter().any(|t| t == "prune_candidate");
 
             let should_prune = if prune_candidate {
-                // Class B: explicitly demoted by repeated failure (slice #3) —
-                // retire regardless of layer or links; the flag IS the decision.
                 true
             } else if node.layer == MemoryLayer::Sensory && node.salience <= PRUNING_MAX_SALIENCE {
-                // Class A: isolated, low-salience, stale sensory memory.
-                // Isolation is direction-blind — spreading traverses links both
-                // ways, so any live-endpoint link (in or out) keeps a node
-                // reachable and off the prune list.
                 !cortex
                     .storage
                     .read()
@@ -1506,9 +1614,6 @@ impl DreamEngine {
                 continue;
             }
 
-            // CB-024: only count a prune that actually soft-deleted a live row.
-            // Through the coordinator so the node is also pruned from the in-memory
-            // graph (write lock; bound first so the guard releases before the match).
             let prune_result = cortex
                 .storage
                 .write()
@@ -1522,17 +1627,17 @@ impl DreamEngine {
                         demoted_pruned += 1;
                     }
                 }
-                Ok(false) => {} // no-op (already deleted) — don't over-count
+                Ok(false) => {}
                 Err(e) => tracing::warn!("Phase 5 prune failed for {}: {e}", node.id.0),
             }
         }
 
-        result.memories_processed = all_memories.len();
+        result.memories_processed = candidates.len();
         result.memories_pruned = pruned;
         result.notes = format!(
-            "Pruned {} memories of {} scanned ({} demoted procedures, {} isolated sensory)",
+            "Pruned {} memories of {} candidates ({} demoted procedures, {} isolated sensory)",
             pruned,
-            all_memories.len(),
+            candidates.len(),
             demoted_pruned,
             pruned - demoted_pruned,
         );
@@ -1564,52 +1669,34 @@ impl DreamEngine {
             Some(k) => k.clone(),
         };
 
-        let all_ids = cortex
-            .storage
-            .read()
-            .await
-            .sqlite
-            .list_all_memory_ids()
-            .await?;
-
-        if all_ids.len() < 4 {
-            result.notes = "Not enough memories for REM recombination".into();
-            result.duration_secs = start.elapsed().as_secs_f64();
-            return Ok(result);
-        }
-
-        let mut rng = StdRng::from_entropy();
-        let sample_count = all_ids.len().min(REM_SAMPLE_SIZE);
-        let sample_ids: Vec<_> = all_ids
-            .choose_multiple(&mut rng, sample_count)
-            .cloned()
-            .collect();
-
+        // M-12(2) / PF-03: sample directly within `scope` and exclude transient `Sensory` rows.
         let nodes = cortex
             .storage
             .read()
             .await
             .sqlite
-            .get_memories_by_ids(&sample_ids, scope)
+            .sample_rem_candidates(scope, REM_SAMPLE_SIZE)
             .await?;
 
-        if nodes.len() < 2 {
+        if nodes.len() < 4 {
             result.notes = "Not enough accessible memories for REM recombination".into();
             result.duration_secs = start.elapsed().as_secs_f64();
             return Ok(result);
         }
 
+        let mut rng = StdRng::from_entropy();
         result.memories_processed = nodes.len();
 
         let mut budget_remaining = budget;
         let mut links_created = 0usize;
         let mut pairs_checked = 0usize;
+        let mut seen_pairs: HashSet<(usize, usize)> = HashSet::new();
 
-        for _ in 0..REM_PAIR_CHECKS {
-            if budget_remaining == 0 || *calls_used >= overall_budget {
-                break;
-            }
-            if nodes.len() < 2 {
+        for _ in 0..(REM_PAIR_CHECKS * 2) {
+            if pairs_checked >= REM_PAIR_CHECKS
+                || budget_remaining == 0
+                || *calls_used >= overall_budget
+            {
                 break;
             }
 
@@ -1617,6 +1704,10 @@ impl DreamEngine {
             let mut j = rng.gen_range(0..nodes.len());
             while j == i {
                 j = rng.gen_range(0..nodes.len());
+            }
+            let pair_key = if i < j { (i, j) } else { (j, i) };
+            if !seen_pairs.insert(pair_key) {
+                continue;
             }
 
             let node_a = &nodes[i];
@@ -1663,13 +1754,16 @@ impl DreamEngine {
                                         "contradicts" => LinkType::Contradicts,
                                         _ => LinkType::Semantic,
                                     };
+                                // PF-03: stamp `last_traversed = Some(now)` so unused speculative
+                                // REM bridges decay over `LINK_DECAY_HALFLIFE_DAYS` in `spreading.rs`.
+                                let now = Utc::now();
                                 let link = AssociativeLink {
                                     source_id: node_a.id.clone(),
                                     target_id: node_b.id.clone(),
                                     link_type,
                                     weight,
-                                    created_at: Utc::now(),
-                                    last_traversed: None,
+                                    created_at: now,
+                                    last_traversed: Some(now),
                                     traversal_count: 0,
                                 };
                                 if cortex
@@ -1701,7 +1795,10 @@ impl DreamEngine {
 // LLM client — Anthropic Messages API (claude-haiku: fast, cheap, good at JSON)
 // ---------------------------------------------------------------------------
 async fn llm_call(api_key: &str, system: &str, prompt: &str) -> Result<String> {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
+        .build()?;
     let body = json!({
         "model":       "claude-haiku-4-5-20251001",
         "max_tokens":  1024,
@@ -1716,7 +1813,12 @@ async fn llm_call(api_key: &str, system: &str, prompt: &str) -> Result<String> {
         .json(&body)
         .send()
         .await?;
+    let status = resp.status();
     let data: serde_json::Value = resp.json().await?;
+    if !status.is_success() {
+        let msg = data["error"]["message"].as_str().unwrap_or("API error");
+        anyhow::bail!("Anthropic {status}: {msg}");
+    }
     let text = data["content"][0]["text"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("unexpected Anthropic response: {}", data))?
@@ -1725,10 +1827,19 @@ async fn llm_call(api_key: &str, system: &str, prompt: &str) -> Result<String> {
 }
 
 // ---------------------------------------------------------------------------
-// JSON extraction helpers — handle markdown fences and preamble text
+// JSON extraction helpers — handle `<think>` blocks, markdown fences & prose (`M-12`)
 // ---------------------------------------------------------------------------
 fn strip_fences(text: &str) -> String {
-    let cleaned = text.trim();
+    let mut s = text.trim().to_string();
+    // Strip `<think>...</think>` blocks emitted by reasoning models.
+    while let Some(open) = s.find("<think>") {
+        if let Some(rel_close) = s[open + 7..].find("</think>") {
+            s.replace_range(open..open + 7 + rel_close + 8, "");
+        } else {
+            break;
+        }
+    }
+    let cleaned = s.trim();
     if cleaned.contains("```") {
         cleaned
             .lines()
@@ -1747,12 +1858,16 @@ fn parse_json_array(text: &str) -> Option<Vec<serde_json::Value>> {
     if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(&cleaned) {
         return Some(arr);
     }
-    let start = cleaned.find('[')?;
-    let end = cleaned.rfind(']')?;
-    if end <= start {
-        return None;
+    for (idx, ch) in cleaned.char_indices() {
+        if ch == '[' {
+            let mut stream = serde_json::Deserializer::from_str(&cleaned[idx..])
+                .into_iter::<serde_json::Value>();
+            if let Some(Ok(serde_json::Value::Array(arr))) = stream.next() {
+                return Some(arr);
+            }
+        }
     }
-    serde_json::from_str(&cleaned[start..=end]).ok()
+    None
 }
 
 fn parse_json_object(text: &str) -> Option<serde_json::Value> {
@@ -1762,12 +1877,18 @@ fn parse_json_object(text: &str) -> Option<serde_json::Value> {
             return Some(v);
         }
     }
-    let start = cleaned.find('{')?;
-    let end = cleaned.rfind('}')?;
-    if end <= start {
-        return None;
+    for (idx, ch) in cleaned.char_indices() {
+        if ch == '{' {
+            let mut stream = serde_json::Deserializer::from_str(&cleaned[idx..])
+                .into_iter::<serde_json::Value>();
+            if let Some(Ok(v)) = stream.next() {
+                if v.is_object() {
+                    return Some(v);
+                }
+            }
+        }
     }
-    serde_json::from_str(&cleaned[start..=end]).ok()
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -2229,8 +2350,8 @@ impl PhaseResult {
         }
     }
 
-    fn failed(notes: &str) -> Self {
-        let mut r = Self::new("unknown");
+    fn failed(phase: &str, notes: &str) -> Self {
+        let mut r = Self::new(phase);
         r.success = false;
         r.notes = notes.into();
         r
@@ -2751,8 +2872,6 @@ mod report_compat_tests {
 
     #[test]
     fn phase_result_deserializes_without_rediscovered_field() {
-        // Older persisted DreamReports predate the C2 novel/rediscovery split —
-        // the serde(default) must keep them loadable (dream_status reads them back).
         let old = r#"{"phase":"pattern_extraction","episodes_consolidated":0,
             "memories_processed":10,"links_created":0,"links_strengthened":0,
             "memories_pruned":0,"schemas_extracted":0,"procedures_extracted":3,
@@ -2760,5 +2879,19 @@ mod report_compat_tests {
         let r: PhaseResult = serde_json::from_str(old).unwrap();
         assert_eq!(r.procedures_rediscovered, 0);
         assert_eq!(r.procedures_extracted, 3);
+    }
+
+    #[test]
+    fn parse_json_handles_think_blocks_and_prose_braces() {
+        let obj_resp =
+            "<think>Maybe {not json} or [1,2]</think>Here is {note}: ```json\n{\"content\":\"ok\",\"tags\":[\"a\"]}\n```";
+        let parsed = super::parse_json_object(obj_resp).expect("must extract trailing object");
+        assert_eq!(parsed["content"], "ok");
+
+        let arr_resp =
+            "Note [draft]:\n[{\"content\":\"use vec0 cosine\",\"source_indices\":[0],\"tags\":[\"vec\"]}]";
+        let arr = super::parse_json_array(arr_resp).expect("must extract valid array");
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["content"], "use vec0 cosine");
     }
 }
