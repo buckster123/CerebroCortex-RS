@@ -190,3 +190,82 @@ impl JepaConfig {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Layer-5 (L5) pyramidal cortical integration config (`L0..L4`, `D16`)
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone)]
+pub struct L5Config {
+    /// Master toggle (`CEREBRO_L5_ENABLED`, default `true` when embeddings active).
+    pub enabled: bool,
+    /// Top-down apical coincidence gain $\gamma_{\text{apical}}$ (`CEREBRO_L5_APICAL_GAIN`, default `0.30`).
+    pub apical_gain: f32,
+    /// Bottom-up basal evidence floor $\theta_B$ (`CEREBRO_L5_BASAL_FLOOR`, default `0.22`).
+    pub basal_floor: f32,
+    /// Nascent REM spine TTL in days before pruning (`CEREBRO_L5_NASCENT_TTL_DAYS`, default `7.0`).
+    pub nascent_ttl_days: f32,
+    /// Waking spine-head LTP maturation delta (`CEREBRO_L5_SPINE_LTP_DELTA`, default `0.22`).
+    pub spine_ltp_delta: f32,
+    /// Minimum JEPA surprise $z$-score for one-shot BTSP plateau (`CEREBRO_L5_BTSP_SURPRISE_Z`, default `2.5`).
+    pub btsp_surprise_z: f32,
+    /// Minimum amygdala arousal for one-shot BTSP plateau (`CEREBRO_L5_BTSP_AROUSAL`, default `0.65`).
+    pub btsp_arousal: f32,
+}
+
+impl Default for L5Config {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            apical_gain: 0.30,
+            basal_floor: 0.22,
+            nascent_ttl_days: 7.0,
+            spine_ltp_delta: 0.22,
+            btsp_surprise_z: 2.5,
+            btsp_arousal: 0.65,
+        }
+    }
+}
+
+impl L5Config {
+    pub fn from_env(embed_model: &str) -> Self {
+        let parse_bool = |key: &str, default: bool| -> bool {
+            match env::var(key).ok().as_deref().map(str::trim) {
+                Some(v)
+                    if v.eq_ignore_ascii_case("0")
+                        || v.eq_ignore_ascii_case("false")
+                        || v.eq_ignore_ascii_case("off")
+                        || v.eq_ignore_ascii_case("no") =>
+                {
+                    false
+                }
+                Some(v)
+                    if v.eq_ignore_ascii_case("1")
+                        || v.eq_ignore_ascii_case("true")
+                        || v.eq_ignore_ascii_case("on")
+                        || v.eq_ignore_ascii_case("yes") =>
+                {
+                    true
+                }
+                _ => default,
+            }
+        };
+        let parse_f32 = |key: &str, default: f32, lo: f32, hi: f32| -> f32 {
+            env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(default)
+                .clamp(lo, hi)
+        };
+
+        Self {
+            enabled: !embed_model.trim().is_empty() && parse_bool("CEREBRO_L5_ENABLED", true),
+            apical_gain: parse_f32("CEREBRO_L5_APICAL_GAIN", 0.30, 0.0, 1.0),
+            basal_floor: parse_f32("CEREBRO_L5_BASAL_FLOOR", 0.22, 0.05, 0.60),
+            nascent_ttl_days: parse_f32("CEREBRO_L5_NASCENT_TTL_DAYS", 7.0, 0.1, 365.0),
+            spine_ltp_delta: parse_f32("CEREBRO_L5_SPINE_LTP_DELTA", 0.22, 0.0, 0.75),
+            btsp_surprise_z: parse_f32("CEREBRO_L5_BTSP_SURPRISE_Z", 2.5, 0.5, 3.0),
+            btsp_arousal: parse_f32("CEREBRO_L5_BTSP_AROUSAL", 0.65, 0.1, 1.0),
+        }
+    }
+}
