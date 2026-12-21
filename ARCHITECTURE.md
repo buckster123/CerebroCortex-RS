@@ -1,294 +1,211 @@
 # CerebroCortex-RS — Architecture
 
-> Reference doc for anyone implementing a build-order step or reviewing a PR.
+> Reference doc for anyone implementing a slice or reviewing a PR.  
+> Operating charter & binding locks: [`GEMINI.md`](GEMINI.md) · [`docs/CHARTER.md`](docs/CHARTER.md) · [`docs/gotchas.md`](docs/gotchas.md)  
 > Python original: `../CerebroCortex` (read-only reference — do not modify).
 
 ---
 
 ## Overview
 
-CerebroCortex is a brain-analogous AI memory system. It models six memory types (episodic, semantic, procedural, affective, prospective, schematic) across four durability layers (sensory, working, long-term, cortex) using:
+CerebroCortex is a brain-analogous AI memory system. It models six memory types (`episodic`, `semantic`, `procedural`, `affective`, `prospective`, `schematic`) across four durability layers (`sensory`, `working`, `long_term`, `cortex`) using:
 
-- **ACT-R activation** — `B(t) = ln(Σ t_k^{-d})` — recency + frequency decay
-- **FSRS retrievability** — `R(t, S) = (1 + t/9S)^{-1}` — spaced-repetition forgetting curve
-- **Spreading activation** — Collins & Loftus, 2 hops, 0.6 decay/hop, 50-node cap
-- **9 brain-region engines** — each handles a cognitive function
-- **8-phase dream engine** — memory consolidation cycle (4 algorithmic + 4 LLM)
+- **ACT-R base-level activation** — `B(t) = ln(Σ t_k^{-d})` (deterministic recency + frequency decay) mapped through a logistic retrieval probability `P(A) = sigmoid((A - τ) / s)`
+- **FSRS retrievability** — `R(t, S) = (1 + t / 9S)^{-1}` — spaced-repetition power-law forgetting curve
+- **Spreading activation** — Collins & Loftus undirected 2-hop BFS (`0.6` decay/hop, 50-new-node growth cap, `0.05` threshold)
+- **9 brain-region engines** + **`ingest`** & **`vision`** multimodal pipelines
+- **8-phase dream engine** — memory consolidation & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
+- **Lucida dual-observatory** — 5-lens Canvas2D web UI (`ui-web/`, embedded in `cerebro-api`) + native Slint mirror (`ui-slint/`, binary `cerebro-ui`)
 
-The Rust port is a clean translation of the Python semantics. The cognitive architecture, MCP tool surface (67 tools), and wire format are preserved exactly.
-
-### Engine pipeline
+### `remember` / `recall` pipeline
 
 ```mermaid
 flowchart LR
     subgraph remember
-        TH[Thalamus\nsalience gate] --> AM[Amygdala\nemotion]
-        AM --> TE[Temporal\nconcepts]
-        TE --> HI[Hippocampus\nepisodic]
-        TE --> AS[Association\nHebbian links]
+        TH["Thalamus\nsalience & size gate\n+ exact-content dedup"] --> AM["Amygdala\nvalence & arousal"]
+        AM --> TE["Temporal\nconcepts & bigrams"]
+        TE --> EMB["fastembed\n384-d BGE (lock-free)"]
+        EMB --> AL["Auto-Link\ntags · concepts · valence"]
     end
     subgraph storage
-        SQ[(SQLite)] --- VE[sqlite-vec\nANN]
-        SQ --- GR[petgraph\ngraph]
+        SQ[("SQLite\ncerebro.db (truth)")] --- VE["sqlite-vec (vec0)\n+ FTS5 fallback\n+ vision_embeddings"]
+        SQ --- GR["petgraph\nin-memory cache"]
     end
     subgraph recall
-        PF[Prefrontal\nranking] --> NC[Neocortex\nschemas]
+        SEED["Vector / FTS5\nseed search"] --> SPR["Spreading Activation\n2-hop BFS + trace"]
+        SPR --> PF["Prefrontal\ncombined recall_score"]
+        PF --> Reinf["ACT-R / FSRS\n+ link traversal stamp"]
     end
     remember --> storage --> recall
 ```
 
-### Dream consolidation
+### 8-phase Dream consolidation (`DreamEngine::run_cycle` execution order)
 
 ```mermaid
 flowchart LR
-    SWS["① SWS Replay\nalgorithmic"] --> PAT["② Pattern Extraction\nLLM"]
-    PAT --> SCH["③ Schema Formation\nLLM"]
-    SCH --> EMO["④ Emotional Reprocessing\nalgorithmic"]
-    EMO --> PRU["⑤ Pruning\nalgorithmic"]
-    PRU --> REM["⑥ REM Recombination\nLLM"]
+    P1["① SWS Replay\nalgorithmic"] --> P2["② Pattern Extraction\nLLM"]
+    P2 --> P3["③ Schema Formation\nLLM (episodes + skills)"]
+    P3 --> P4["④ Variation\nLLM (mutate + merge)"]
+    P4 --> P5["⑤ Emotional Reprocessing\nalgorithmic"]
+    P5 --> P6["⑥ Skill Competition\nalgorithmic (Wilson LB)"]
+    P6 --> P7["⑦ Pruning\nalgorithmic"]
+    P7 --> P8["⑧ REM Recombination\nLLM / future JEPA offline"]
 ```
+
+*(Note: `skill_competition` runs immediately before `pruning` so dominated rival procedures demoted to the `0.25` salience floor can be retired in the same dream cycle.)*
 
 ---
 
-## Workspace layout
+## Workspace layout (5 Cargo members + `ui-web/`)
 
-```
+```text
 CerebroCortex-RS/
-├── Cargo.toml                        # workspace
-├── CLAUDE.md                         # agent + developer guide
-├── ARCHITECTURE.md                   # this file
-├── CONTRIBUTING.md                   # PR guide
+├── Cargo.toml                        # Workspace (5 members)
+├── Cargo.lock                        # Committed for reproducible x86_64 & Pi 5 builds
+├── GEMINI.md                         # Primary agent & developer operating charter
+├── ARCHITECTURE.md                   # This file
+├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4)
+├── CONTRIBUTING.md                   # PR & contribution guide
+├── LICENSE                           # MIT (core crates; see ui-slint/README.md for Slint binary terms)
+├── docs/
+│   ├── CHARTER.md                    # Binding decisions D1-D15
+│   ├── gotchas.md                    # Failure-earned sharp-edges ledger
+│   ├── UI-DESIGN.md                  # Lucida 5-lens observatory charter & field notes
+│   ├── MAKEOVER_REVIEW_AND_JEPA_PLAN.md
+│   ├── reviews/                      # Adversarially verified codebase audits
+│   ├── archive/                      # Historical bootstrap & backport ledgers
+│   └── ideas/                        # Topology findings & RFC-JEPA-00..04 specs
 ├── crates/
-│   ├── cerebro/                      # library — all cognitive logic
-│   │   └── src/
-│   │       ├── lib.rs
-│   │       ├── types.rs              # enums + newtype IDs + VisibilityScope
-│   │       ├── config.rs             # all tunable parameters + env resolution
-│   │       ├── cortex.rs            # CerebroCortex coordinator (step 7)
-│   │       ├── ingest.rs            # ingest_file adapter pipeline (text/md/json/csv/pdf/image)
-│   │       ├── vision.rs            # tiered VLM captioning (describe_image)
-│   │       ├── models/
-│   │       │   ├── memory.rs        # MemoryNode, StrengthState
-│   │       │   ├── link.rs          # AssociativeLink (with link-age decay)
-│   │       │   ├── episode.rs       # Episode, EpisodeStep
-│   │       │   └── agent.rs         # Agent
-│   │       ├── activation/
-│   │       │   ├── actr.rs          # B(t) = ln(Σ t_k^{-d}) + ε
-│   │       │   ├── fsrs.rs          # R(t,S), update_stability, update_difficulty
-│   │       │   ├── spreading.rs     # Collins & Loftus 2-hop spreading
-│   │       │   └── mod.rs           # recall_score() weighted blend
-│   │       ├── storage/
-│   │       │   ├── sqlite.rs        # SQLite schema + CRUD (source of truth)
-│   │       │   ├── graph.rs         # petgraph in-memory (rebuilt on init)
-│   │       │   ├── vector.rs        # sqlite-vec ANN + FTS5 fallback
-│   │       │   └── mod.rs           # StorageCoordinator
-│   │       └── engines/
-│   │           ├── thalamus.rs      # GatingEngine — salience gating
-│   │           ├── amygdala.rs      # AffectEngine — emotional salience
-│   │           ├── temporal.rs      # SemanticEngine — facts + concepts
-│   │           ├── hippocampus.rs   # EpisodicEngine — sequences
-│   │           ├── association.rs   # LinkEngine — Hebbian links
-│   │           ├── cerebellum.rs    # ProceduralEngine — workflows
-│   │           ├── prefrontal.rs    # ExecutiveEngine — intentions
-│   │           ├── neocortex.rs     # SchemaEngine — abstractions
-│   │           └── dream.rs         # DreamEngine — 8-phase consolidation
-│   ├── cerebro-mcp/                  # MCP-over-stdio binary (67 tools)
-│   │   └── src/
-│   │       ├── main.rs
-│   │       ├── transport.rs         # newline-delimited JSON-RPC over stdio
-│   │       ├── dispatch.rs          # initialize handshake + tool routing
-│   │       └── tools.rs             # tool schema registry (67 tools)
-│   ├── cerebro-api/                  # axum REST API + the Lucida observatory (serves ui-web/ at /)
-│   └── cerebro-cli/                  # clap CLI (step 11)
-├── ui-web/                           # Lucida: 5-lens web observatory (vanilla JS, no build step) — docs/UI-DESIGN.md
-├── ui-slint/                         # cerebro-ui: Lucida's native mirror (Slint; dashboard + Atlas + Thought)
-├── tests/
-│   ├── integration_test.rs           # build-order gate tests
-│   └── fixtures/
-│       └── activation.json           # generated by scripts/gen_activation_fixtures.py
-├── crates/cerebro/benches/
-│   └── activation_bench.rs           # criterion benchmarks (ACT-R, FSRS)
-├── deploy/
-│   └── cerebro.service               # systemd unit
+│   ├── cerebro/                      # Library — cognitive core (MIT)
+│   │   ├── src/
+│   │   │   ├── lib.rs
+│   │   │   ├── types.rs              # Enums + MemoryId/AgentId + VisibilityScope
+│   │   │   ├── config.rs             # Tunable cognitive constants + env config
+│   │   │   ├── cortex.rs             # CerebroCortex coordinator + RecallTrace + vision search
+│   │   │   ├── ingest.rs             # ingest_file pipeline (text/html/md/json/csv/pdf/image)
+│   │   │   ├── vision.rs             # Tiered VLM captioning + CLIP image/text embeddings
+│   │   │   ├── models/               # MemoryNode, StrengthState, AssociativeLink, Episode, Agent
+│   │   │   ├── activation/           # actr.rs, fsrs.rs, spreading.rs, mod.rs (recall_score)
+│   │   │   ├── storage/              # StorageCoordinator, SqliteStore, GraphStore, VectorStore
+│   │   │   └── engines/              # thalamus, amygdala, temporal, hippocampus, association,
+│   │   │                             # cerebellum, prefrontal, neocortex, dream
+│   │   ├── benches/
+│   │   │   └── activation_bench.rs   # Criterion benchmarks
+│   │   └── tests/
+│   │       ├── integration_test.rs   # 12 build-order & DB-migration gate tests
+│   │       └── fixtures/
+│   │           └── activation.json   # Python ground-truth numeric fixtures
+│   ├── cerebro-mcp/                  # 67-tool JSON-RPC 2.0 MCP-over-stdio binary
+│   │   └── src/                      # main.rs, transport.rs, dispatch.rs, tools.rs
+│   ├── cerebro-api/                  # axum 0.8 REST API (:8765) + embedded Lucida web UI
+│   └── cerebro-cli/                  # clap CLI (`cerebro`)
+├── ui-web/                           # Lucida 5-lens web observatory (index.html, app.js, style.css)
+├── ui-slint/                         # `cerebro-ui` native Slint observatory (src/main.rs, logic.rs, ui/main.slint)
+├── deploy/                           # Systemd service unit(s)
 └── scripts/
-    └── gen_activation_fixtures.py    # generates ground-truth activation.json
+    ├── backup-cerebro.sh             # WAL-safe multi-brain backup capsule script
+    ├── gen_activation_fixtures.py    # Python parity fixture generator
+    └── topo/                         # Persistent-homology / H0 graph topology scripts
 ```
 
 ---
 
-## Dependency map (Python → Rust)
+## Core types & scoping
 
-| Python | Rust | Notes |
-|--------|------|-------|
-| `python-igraph` | `petgraph` | DFS/BFS/shortest path built in |
-| `chromadb` | `sqlite-vec` | ANN in SQLite — zero extra process |
-| `sentence-transformers` | `fastembed` | ONNX Runtime, 384-dim, ~33MB, no GPU |
-| FTS5 fallback | SQLite FTS5 (built-in) | Keyword search when sqlite-vec unavailable |
-| `fastapi` + `uvicorn` | `axum` | Same family as agentd |
-| MCP Python SDK | Hand-rolled JSON-RPC over stdio | Avoids SDK churn |
-| `anthropic` (dream LLM) | `reqwest` + JSON | Direct HTTP — same pattern as agentd |
-| `pydantic` | `serde` + `serde_json` | Derive macros replace field decorators |
-| `click` | `clap` | Near-identical ergonomics |
-| `watchdog` | `notify` | Cross-platform inotify wrapper |
-| `pillow`/`pytesseract`/`pymupdf` | `image` + `lopdf` | Vision extras — Phase 3 only |
-| `pytest` | `cargo test` | Built-in, parallel by default |
+### Memory types, layers, and visibility
 
-**Key insight:** `sqlite-vec` + FTS5 means the entire storage layer lives in **one SQLite file** with zero external services. This is cleaner than Python's triple-backend (SQLite + igraph in-memory + chromadb process).
-
----
-
-## Core types
-
-### Memory types and layers
-
-```
-MemoryType: Episodic | Semantic | Procedural | Affective | Prospective | Schematic
-MemoryLayer: Sensory (minutes) | Working (days) | LongTerm (months) | Cortex (permanent)
-Visibility: Private (agent-only) | Shared (all agents) | Thread (cross-agent dialogue)
+```text
+MemoryType:  Episodic | Semantic | Procedural | Affective | Prospective | Schematic
+MemoryLayer: Sensory (transient) | Working (active) | LongTerm (consolidated) | Cortex (permanent)
+Visibility:  Private (agent-only) | Shared (all agents, default) | Thread (thread-scoped)
+LinkType:    Temporal | Causal | Semantic | Affective | Contextual | Contradicts | Supports | DerivedFrom | PartOf
 ```
 
-### VisibilityScope
+### `VisibilityScope`
 
-Every SQL query and graph traversal carries a `VisibilityScope`. It produces a SQL fragment that is AND-ed into every query — this is the multi-agent isolation boundary.
+Every SQL query and graph traversal carries a `VisibilityScope`:
 
 ```rust
-pub struct VisibilityScope { pub agent_id: Option<AgentId> }
-// None  → "1=1"          (global view)
-// Some  → "(visibility='shared' OR (visibility='private' AND agent_id=?))"
+pub struct VisibilityScope {
+    pub agent_id: Option<AgentId>,
+    pub shared_only: bool, // Federation scope: strictly `visibility = 'shared'` only
+}
 ```
-
-### AssociativeLink
-
-Links carry an `effective_weight()` method that applies time-based decay (half-life 30 days). Spreading activation uses this, not the raw weight. This mirrors Python's `LINK_DECAY_HALFLIFE_DAYS`.
+- `VisibilityScope::global()` (`agent_id: None, shared_only: false`) — unrestricted admin view (`1=1`).
+- `VisibilityScope::for_agent(id)` — caller's `Private` memories plus `Shared` commons.
+- `VisibilityScope::shared_only()` — federation/public view (`visibility = 'shared'` only).
 
 ---
 
-## Activation system
+## Activation & ranking math
 
-Three subsystems, all pure numerical computation. No external dependencies.
+All numeric parameters use `f32` and match Python ground-truth fixtures within `1e-4`.
 
-### ACT-R base-level activation
-```
-B(t) = ln( Σ t_k^{-d} ) + ε
-```
-- `t_k` = seconds since k-th access
-- `d` = decay rate (default 0.5)
-- `ε` ~ Uniform(-noise, +noise), default noise = 0.4
-- Access timestamps capped at 50 per memory (`MAX_STORED_TIMESTAMPS`)
-
-### FSRS retrievability
-```
-R(t, S) = (1 + t / 9S)^{-1}
-```
-- `t` = days since last review
-- `S` = stability (days; range [0.1, 365])
-- Updated on retrieval: success → S grows; failure → S × 0.5
-
-### Combined recall score
-```
-score = 0.35 × vector_sim + 0.30 × actr_norm + 0.20 × fsrs + 0.15 × salience
-```
-Weights in `config.rs` mirror Python `SCORE_WEIGHT_*` constants exactly.
-
-### Spreading activation
-Collins & Loftus: BFS from seed nodes, max 2 hops, 0.6 decay per hop, 50-node cap, 0.05 threshold. Conductance per edge = `link_type.activation_weight() × link.effective_weight(now, halflife)`.
+1. **ACT-R base-level activation (`activation/actr.rs`):**
+   - `B(t) = ln( Σ t_k^{-d} )` (`d = 0.5`, `t_k >= 1.0s`, up to `MAX_STORED_TIMESTAMPS = 50` recent accesses; deterministic).
+   - Combined with spreading activation `A(t) = B(t) + associative` and mapped to `[0, 1]` via `recall_probability(A) = 1 / (1 + exp(-(A - τ) / s))` (`τ = 0.0`, `s = ACTR_NOISE = 0.4`).
+2. **FSRS forgetting curve (`activation/fsrs.rs`):**
+   - `R(t, S) = (1 + t / (9 × S))^{-1}` (`t` in days, `S` in `[0.1, 365.0]`).
+   - Recall reinforcement updates stability via `SInc = exp(11 - D) × S^{-0.2} × (exp((1 - R) × 9) - 1)`; lapses scale `S × 0.3 × (11 - D)^{0.2}`.
+3. **Link conductance & decay (`models/link.rs` vs `activation/spreading.rs`):**
+   - `AssociativeLink::effective_weight(now, H)` decays from `last_traversed.unwrap_or(created_at)` via `(1 + age_days / (9 × H))^{-1}` (`H = 30` days $\implies 0.9\times$ at 30d, `0.5\times` at 270d).
+   - `spreading::decayed_link_weight` deliberately leaves `last_traversed == None` links un-decayed (Python `spreading.py` parity) and begins aging once traversed/stamped.
+4. **Combined recall score (`activation/mod.rs`):**
+   - `score = 0.35 × vector_sim + 0.30 × activation_prob + 0.20 × fsrs + 0.15 × salience`
 
 ---
 
-## Storage
+## Storage architecture
 
-**SQLite is the single source of truth.** The graph and vector index are derived caches:
+**SQLite is the single source of truth** (`WAL` mode + `PRAGMA data_version` cross-process cache invalidation):
 
-- `GraphStore` — petgraph `Graph<MemoryId, AssociativeLink>` rebuilt from `links` table on init. Fast neighbor traversal and spreading activation.
-- `VectorStore` — sqlite-vec extension for cosine ANN search on `memories.embedding` column. Falls back to FTS5 keyword search if the extension is not loaded.
-
-Write order: **SQLite first, then update graph/vector in memory.** Never write to graph or vector independently.
-
-### Schema highlights
-
-- `memories` — 19 columns including `access_times` (JSON array of ISO timestamps for ACT-R), `fsrs_stability`, `fsrs_difficulty`, `embedding` (BLOB for sqlite-vec), `deleted_at` (soft delete)
-- `links` — `(source_id, target_id, link_type)` PK; `last_traversed` + `traversal_count` for link-age decay
-- `memories_fts` — FTS5 virtual table with INSERT/DELETE/UPDATE triggers keeping it in sync
-- `audit_log` — append-only record of every agent action
-- `dream_reports` — persisted dream cycle results
-
----
-
-## Dream engine (8-phase consolidation)
-
-| Phase | Type | Description |
-|-------|------|-------------|
-| 1 — SWS Replay | Algorithmic | Replay recent episodes; strengthen temporal links |
-| 2 — Pattern Extraction | LLM | Cluster similar memories; LLM summarises patterns |
-| 3 — Schema Formation | LLM | Abstract episodes → schematic memories |
-| 4 — Emotional Reprocessing | Algorithmic | Adjust salience based on emotional markers |
-| 5 — Pruning | Algorithmic | Remove stale, low-salience, orphan sensory-layer memories |
-| 6 — REM Recombination | LLM | Find non-obvious connections across the graph |
-| 7 — Variation | LLM | Refine underperforming procedures; merge strong same-niche pairs (`dream_mutated` / `dream_merged`) |
-| 8 — Skill Competition | Algorithmic | Wilson-rank same-niche procedures; crown `skill_champion`, decay dominated rivals |
-
-LLM call budget: `DREAM_MAX_LLM_CALLS = 20` per cycle per agent. The LLM phases (2, 3, 6, 7) share this budget; the engine stops early if exhausted.
+- **Tables in `cerebro.db`:**
+  - `memories` — 20 columns (content, type, layer, salience, JSON `tags`, `agent_id`, `visibility`, `thread_id`, emotion fields, timestamps, `access_count`, JSON `access_times`, `fsrs_*`, JSON `metadata`, `embedding` BLOB, `deleted_at`)
+  - `memories_fts` — external-content FTS5 virtual table kept in sync for live (`deleted_at IS NULL`) rows by triggers
+  - `memory_vectors` — `sqlite-vec` (`vec0`) 384-dim ANN virtual table keyed by `memories.rowid`
+  - `vision_embeddings` — 512-dim CLIP image embeddings + `image_path`
+  - `links` — `(source_id, target_id, link_type)` PK with `weight`, `created_at`, `last_traversed`, `traversal_count`
+  - `memory_versions` — pre-edit content/tags/salience/visibility snapshots for undo (`restore_version`)
+  - `episodes` & `episode_steps` — sequential episodic trajectories
+  - `agents` — registered colony agent profiles
+  - `graph_layout` — cached 2D PCA coordinates (`[-1, 1]^2`) for Lucida
+  - `dream_reports` — JSON-serialized per-cycle consolidation reports
+  - `audit_log` — append-only mutation ledger (powers `query_audit` and Lucida's Live `/events` SSE stream)
+  - `schema_version` — tracks one-time Python `cerebro.db` in-place migration (`version = 100`)
 
 ---
 
-## MCP server
+## Dream engine (8-phase consolidation & exo-evolution)
 
-`cerebro-mcp` exposes 67 tools over newline-delimited JSON-RPC on stdin/stdout. Stderr is for tracing logs. The protocol version is `"2024-11-05"`.
+| Exec # | Phase (`PhaseResult.phase`) | Type | Description |
+| :---: | :--- | :--- | :--- |
+| 1 | `sws_replay` | Algorithmic | Replay episodes; strengthen temporal links |
+| 2 | `pattern_extraction` | LLM | Cluster topical memories $\rightarrow$ reusable `Procedural` memories (with semantic rediscovery reinforcement) |
+| 3 | `schema_formation` | LLM | Abstract episodes $\rightarrow$ `Schematic` principles + distil proven procedure clusters $\rightarrow$ `skill`-tagged schemas |
+| 4 | `variation` | LLM | Refine struggling procedures (`dream_mutated`) & merge strong same-niche pairs (`dream_merged`) |
+| 5 | `emotional_reprocessing` | Algorithmic | Re-evaluate emotional valence/arousal across episodic memories |
+| 6 | `skill_competition` | Algorithmic | Rank same-niche procedures by 95% Wilson lower bound; crown `skill_champion`, demote dominated rivals toward `0.25` prune floor (novelty-exempt `< 2` graded uses) |
+| 7 | `pruning` | Algorithmic | Soft-delete stale isolated low-salience `Sensory` rows and `prune_candidate`-flagged procedures |
+| 8 | `rem_recombination` | LLM | Discover non-obvious cross-graph bridges |
 
-**Tool categories:**
-- Core: `remember`, `recall`, `get_memory`, `update_memory`, `delete_memory`
-- Association: `associate`, `memory_neighbors`, `common_neighbors`, `find_path`, `check_near_duplicates`
-- Session/thread: `session_save`, `session_recall`, `get_thread_memories`, `prune_thread`
-- Episodic: `episode_start/add_step/end`, `get_episode`, `get_episode_memories`, `list_episodes`
-- Dream: `dream_run`, `dream_status`
-- Prospective: `store_intention`, `list_intentions`, `resolve_intention`
-- Procedural: `store_procedure`, `list_procedures`, `find_relevant_procedures`, `record_procedure_outcome`
-- Analytics: `emotional_summary`, `activation_curve`, `activation_heatmap`, `activation_at_risk`, `memory_health`, `cortex_stats`, `memory_graph_stats`, `audit_summary`, `query_audit`
-- Tags: `list_tags`, `delete_tag`, `rename_tag`, `merge_tags`
-- Schema: `create_schema`, `list_schemas`, `find_matching_schemas`, `get_schema_sources`
-- Multi-agent: `register_agent`, `list_agents`, `share_memory`, `send_message`, `check_inbox`, `list_threads`
-- System: `cognitive_bootstrap`, `ingest_file`, `describe_image`, `search_vision`, `export_memories`
-- Lifecycle: `list_deleted`, `restore_memory`, `purge_memory`, `bulk_delete`, `purge_all_deleted`, `get_memory_versions`, `restore_version`
-
-Tool descriptions are verbatim from Python `interfaces/mcp_server.py` — they are agent-facing strings and must not change.
-
-> **Note:** the Python server had 63 tools at the time the port began; the count grew to 66 as the Python version was updated in parallel, then to 67 with the vision wave. All 67 are wired in `cerebro-mcp/src/dispatch.rs`.
+Pre-phase maintenance auto-closes stale episodes (`24h`) and enforces configurable retention caps (`CEREBRO_RETAIN_VERSIONS=10`, `_DREAM_REPORTS=90`, `_AUDIT_ROWS=20000`).
 
 ---
 
-## Build order and gates
+## MCP server (`cerebro-mcp` — 67 tools)
 
-All 12 steps are complete and production-deployed.
+`cerebro-mcp` exposes all **67 tools** over newline-delimited JSON-RPC 2.0 (`"2024-11-05"`) on `stdin`/`stdout` (`stderr` for `tracing`):
 
-| Step | Gate | Status |
-|------|------|--------|
-| 1 | `cargo test types_roundtrip` — serde round-trips | ✓ |
-| 2 | `cargo test activation_fixtures` — ACT-R + FSRS + spreading within 1e-4 of Python | ✓ |
-| 3 | `cargo test storage_basic` — schema init, insert, scope-filtered get | ✓ |
-| 4 | `cargo test storage_vector` — cosine search returns expected ordering | ✓ |
-| 5 | `cargo test storage_graph` — neighbor traversal matches SQLite links | ✓ |
-| 6 | `cargo test engines_*` — all 8 deterministic engines pass | ✓ |
-| 7 | `cargo test cortex` — `remember()` persists, `recall()` returns matching memory | ✓ |
-| 8 | MCP handshake against agentd — `remember` + `recall` tools | ✓ |
-| 9 | All 67 tools respond without panic | ✓ |
-| 10 | Dream cycle runs all 8 phases with live Anthropic key | ✓ |
-| 11 | `cerebro stats` and REST `/health` respond correctly | ✓ |
-| 12 | `cargo test db_compat` — Rust opens a Python-generated `cerebro.db`, migrates, reads memories | ✓ |
-
----
-
-## Python → Rust quick reference
-
-| Python | Rust |
-|--------|------|
-| `@dataclass` / Pydantic model | `#[derive(Debug, Clone, Serialize, Deserialize)] struct` |
-| `Enum` | `enum` + `#[serde(rename_all = "snake_case")]` |
-| `Optional[T]` | `Option<T>` |
-| `list[T]` | `Vec<T>` |
-| `dict[K, V]` | `HashMap<K, V>` |
-| `async def` / `await` | `async fn` / `.await` |
-| `datetime.utcnow()` | `Utc::now()` (chrono) |
-| `uuid4()` | `Uuid::new_v4()` |
-| `float` (weights, salience) | `f32` (half the memory of f64, sufficient precision) |
-| `logging.getLogger` | `tracing::info!` / `tracing::error!` |
-| `pytest` fixture | `#[tokio::test]` + shared `TestDb` helper |
+- **Core (7):** `remember`, `memory_store`, `recall`, `memory_search`, `get_memory`, `update_memory`, `delete_memory`
+- **Association & Graph (5):** `associate`, `memory_neighbors`, `common_neighbors`, `find_path`, `check_near_duplicates`
+- **Session & Thread (4):** `session_save`, `session_recall`, `get_thread_memories`, `prune_thread`
+- **Episodic (6):** `episode_start`, `episode_add_step`, `episode_end`, `get_episode`, `get_episode_memories`, `list_episodes`
+- **Dream (2):** `dream_run`, `dream_status`
+- **Prospective (3):** `store_intention`, `list_intentions`, `resolve_intention`
+- **Procedural (4):** `store_procedure`, `list_procedures`, `find_relevant_procedures`, `record_procedure_outcome`
+- **Analytics & Audit (9):** `emotional_summary`, `activation_curve`, `activation_heatmap`, `activation_at_risk`, `memory_health`, `cortex_stats`, `memory_graph_stats`, `audit_summary`, `query_audit`
+- **Tags (5):** `find_by_tags`, `list_tags`, `delete_tag`, `rename_tag`, `merge_tags`
+- **Schemas (4):** `create_schema`, `list_schemas`, `find_matching_schemas`, `get_schema_sources`
+- **Multi-Agent (6):** `register_agent`, `list_agents`, `share_memory`, `send_message`, `check_inbox`, `list_threads`
+- **Multimodal & Bootstrap (5):** `cognitive_bootstrap`, `ingest_file`, `describe_image`, `search_vision`, `export_memories`
+- **Trash & Versioning (7):** `list_deleted`, `restore_memory`, `purge_memory`, `bulk_delete`, `purge_all_deleted`, `get_memory_versions`, `restore_version`

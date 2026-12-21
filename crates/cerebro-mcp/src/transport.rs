@@ -29,17 +29,22 @@ pub enum Frame {
 
 /// Read one bounded frame from any buffered reader. Extracted from the
 /// transport so the cap + drain logic is unit-testable without stdin.
+///
+/// Uses byte-level `read_until(b'\n')` rather than `read_line` (H-01): if an
+/// oversized frame splits a multibyte UTF-8 character across `max_bytes` (or a
+/// stray non-UTF-8 byte arrives), `read_line` would fail with `InvalidData` and
+/// terminate the daemon instead of draining and returning `Oversized`/`ParseError`.
 pub async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R, max_bytes: u64) -> Result<Frame> {
-    let mut line = String::new();
+    let mut raw = Vec::new();
     let n = {
         let mut limited = reader.take(max_bytes);
-        let n = limited.read_line(&mut line).await?;
+        let n = limited.read_until(b'\n', &mut raw).await?;
         n as u64
     };
     if n == 0 {
         return Ok(Frame::Eof);
     }
-    if n >= max_bytes && !line.ends_with('\n') {
+    if n >= max_bytes && !raw.ends_with(b"\n") {
         // The cap cut the line mid-way. Drain the remainder in buffer-sized
         // steps (never accumulating it) up to and including the newline, so
         // the next read starts on a frame boundary.
@@ -60,10 +65,21 @@ pub async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R, max_bytes: u64)
         }
         return Ok(Frame::Oversized { bytes: drained });
     }
-    match serde_json::from_str(line.trim()) {
+    let trimmed = trim_ascii_whitespace(&raw);
+    match serde_json::from_slice(trimmed) {
         Ok(v)  => Ok(Frame::Value(v)),
         Err(e) => Ok(Frame::ParseError(e)),
     }
+}
+
+fn trim_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() { bytes = rest; } else { break; }
+    }
+    while let Some((&last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() { bytes = rest; } else { break; }
+    }
+    bytes
 }
 
 /// Newline-delimited JSON over stdin/stdout — the MCP wire format.
@@ -149,6 +165,33 @@ mod tests {
         match read_frame(&mut reader, 8).await.unwrap() {
             Frame::Value(v) => assert_eq!(v["a"], 1),
             _ => panic!("exact-cap frame with newline must parse"),
+        }
+    }
+
+    #[tokio::test]
+    async fn multibyte_utf8_split_at_cap_does_not_crash() {
+        // H-01 regression: "🧠" is 4 UTF-8 bytes; cap=33 splits mid-codepoint.
+        let big = format!("{}\n{{\"ok\":true}}\n", "🧠".repeat(20));
+        let mut reader = tokio::io::BufReader::new(Cursor::new(big.into_bytes()));
+        match read_frame(&mut reader, 33).await.unwrap() {
+            Frame::Oversized { bytes } => assert_eq!(bytes, 81),
+            _ => panic!("expected Oversized on multibyte split"),
+        }
+        match read_frame(&mut reader, 33).await.unwrap() {
+            Frame::Value(v) => assert_eq!(v["ok"], true),
+            _ => panic!("subsequent valid frame must parse"),
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_bytes_yield_parse_error_not_io_crash() {
+        let mut bytes = vec![0xff, 0xfe, b'\n'];
+        bytes.extend_from_slice(b"{\"ok\":true}\n");
+        let mut reader = tokio::io::BufReader::new(Cursor::new(bytes));
+        assert!(matches!(read_frame(&mut reader, 1024).await.unwrap(), Frame::ParseError(_)));
+        match read_frame(&mut reader, 1024).await.unwrap() {
+            Frame::Value(v) => assert_eq!(v["ok"], true),
+            _ => panic!("daemon must survive non-UTF-8 line"),
         }
     }
 }

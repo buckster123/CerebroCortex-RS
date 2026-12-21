@@ -53,6 +53,66 @@ pub fn handle_initialize(req: &Value) -> Value {
     })
 }
 
+pub fn handle_ping(req: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": req["id"],
+        "result": {}
+    })
+}
+
+pub fn invalid_request(id: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": -32600, "message": "Invalid Request" }
+    })
+}
+
+/// Route one parsed JSON-RPC frame through the MCP session state machine.
+///
+/// - Handles `initialize` and `ping` inside the loop so clients that probe
+///   newer discovery methods (`server/discover`) before falling back to
+///   `initialize` complete the handshake cleanly (AGY CLI standard).
+/// - Distinguishes missing `"id"` (notification -> `None`) from explicit
+///   `"id": null` or non-object JSON frames (H-02).
+pub async fn handle_frame(
+    initialized: &mut bool,
+    msg: Value,
+    brain: Arc<CerebroCortex>,
+) -> Option<Value> {
+    let Some(obj) = msg.as_object() else {
+        return Some(invalid_request(Value::Null));
+    };
+
+    let has_id = obj.contains_key("id");
+    let method_opt = obj.get("method").and_then(Value::as_str);
+
+    if !has_id || method_opt.is_some_and(|m| m.starts_with("notifications/")) {
+        return None;
+    }
+
+    let Some(method) = method_opt else {
+        return Some(invalid_request(obj.get("id").cloned().unwrap_or(Value::Null)));
+    };
+
+    let resp = match method {
+        "initialize" => {
+            *initialized = true;
+            handle_initialize(&msg)
+        }
+        "ping" => handle_ping(&msg),
+        _ if !*initialized => {
+            tracing::warn!("pre-initialize request rejected: {:?}", method);
+            method_not_found(&msg)
+        }
+        "tools/list" => tools_list(&msg),
+        "tools/call" => dispatch_tool(msg, brain).await,
+        _ => method_not_found(&msg),
+    };
+    Some(resp)
+}
+
 pub fn tools_list(req: &Value) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -2891,5 +2951,68 @@ mod tests {
         let results: Vec<Value> = serde_json::from_str(text).unwrap();
         assert!(!results.is_empty(),
             "uppercase priority filter must match the lowercase-saved note");
+    }
+
+    #[tokio::test]
+    async fn agy_discover_fallback_and_ping_handshake() {
+        let (brain, _dir) = make_brain().await;
+        let mut initialized = false;
+
+        // 1. Pre-initialize `server/discover` probe (AGY CLI) -> -32601, stays uninitialized.
+        let disc = handle_frame(&mut initialized, json!({
+            "jsonrpc": "2.0", "id": 0, "method": "server/discover", "params": {}
+        }), Arc::clone(&brain)).await.expect("must reply to discover probe");
+        assert!(!initialized);
+        assert_eq!(disc["error"]["code"], -32601);
+
+        // 2. Pre-initialize `tools/list` is rejected until `initialize` completes.
+        let premature = handle_frame(&mut initialized, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list"
+        }), Arc::clone(&brain)).await.unwrap();
+        assert_eq!(premature["error"]["code"], -32601);
+
+        // 3. `ping` succeeds pre- and post-initialize.
+        let ping = handle_frame(&mut initialized, json!({
+            "jsonrpc": "2.0", "id": 2, "method": "ping"
+        }), Arc::clone(&brain)).await.unwrap();
+        assert_eq!(ping["result"], json!({}));
+
+        // 4. Fallback `initialize` succeeds and unlocks `tools/list`.
+        let init = handle_frame(&mut initialized, json!({
+            "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {}
+        }), Arc::clone(&brain)).await.unwrap();
+        assert!(initialized);
+        assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
+
+        let tools = handle_frame(&mut initialized, json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/list"
+        }), Arc::clone(&brain)).await.unwrap();
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 67);
+    }
+
+    #[tokio::test]
+    async fn frame_router_distinguishes_notifications_null_id_and_non_objects() {
+        let (brain, _dir) = make_brain().await;
+        let mut initialized = true;
+
+        // Omitted "id" = JSON-RPC notification -> None.
+        assert!(handle_frame(&mut initialized, json!({
+            "jsonrpc": "2.0", "method": "notifications/initialized"
+        }), Arc::clone(&brain)).await.is_none());
+        assert!(handle_frame(&mut initialized, json!({
+            "jsonrpc": "2.0", "method": "custom/event"
+        }), Arc::clone(&brain)).await.is_none());
+
+        // Explicit `"id": null` on a request must NOT be silently dropped (H-02).
+        let null_id_ping = handle_frame(&mut initialized, json!({
+            "jsonrpc": "2.0", "id": null, "method": "ping"
+        }), Arc::clone(&brain)).await.expect("explicit null id must receive response");
+        assert!(null_id_ping["id"].is_null());
+        assert_eq!(null_id_ping["result"], json!({}));
+
+        // Non-object JSON frames return -32600 Invalid Request instead of vanishing.
+        let batch_err = handle_frame(&mut initialized, json!([1, 2]), Arc::clone(&brain))
+            .await.expect("non-object frame must return -32600");
+        assert_eq!(batch_err["error"]["code"], -32600);
     }
 }

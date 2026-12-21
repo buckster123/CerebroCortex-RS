@@ -208,7 +208,7 @@ mod tests {
         let (x, y, rim) = field_pos(None, "no-embedding");
         assert!(rim);
         let r = (x * x + (y / 0.72) * (y / 0.72)).sqrt();
-        assert!(r >= WORLD * 1.35 - 1.0 && r <= WORLD * 1.35 + 121.0, "r = {r}");
+        assert!((WORLD * 1.35 - 1.0..=WORLD * 1.35 + 121.0).contains(&r), "r = {r}");
     }
 
     #[test]

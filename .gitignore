@@ -3,6 +3,12 @@
 *.db
 *.db-shm
 *.db-wal
-Cargo.lock
-.claude/scheduled_tasks.lock
+.claude/
 .fastembed_cache/
+notes/
+.env
+.env.*
+scripts/topo/.venv/
+scripts/topo/out/
+__pycache__/
+*.pyc
