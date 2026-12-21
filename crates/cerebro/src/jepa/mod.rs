@@ -192,9 +192,7 @@ mod tests {
     fn jepa_l2_jacobian_emits_zero_at_origin() {
         // J-M3: when sx == 0 and alpha == 0, ||y_tilde||_2 == 0 <= 1e-6 -> exact zero gradient.
         let mut model = MicroJepaPredictor::new(8, 4, 12, 2, 7);
-        for p in &mut model.params {
-            *p = 0.0;
-        }
+        model.params.fill(0.0);
         let sx = vec![0.0f32; 8];
         let (_preds, cache) = model.forward_with_cache(&sx, TransitionCondition::CausalLink);
         let upstream = vec![vec![1.0f32; 8], vec![-1.0f32; 8]];

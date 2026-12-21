@@ -2,8 +2,10 @@
 name        = "cerebro"
 description = "CerebroCortex cognitive engine — pure Rust library"
 version.workspace = true
+authors.workspace = true
 edition     = "2021"
 license.workspace = true
+repository.workspace = true
 
 [features]
 default    = ["embeddings"]
