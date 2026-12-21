@@ -133,6 +133,34 @@ impl CerebroCortex {
         *guard = Arc::new(next);
     }
 
+    /// Swap a freshly-trained `CerebellumJepaState` into memory after persisting to SQLite (`J4`).
+    pub async fn publish_cerebellum_jepa(&self, state: crate::jepa::CerebellumJepaState) {
+        let step_count = state.step_count;
+        self.storage
+            .write()
+            .await
+            .note_jepa_step(crate::jepa::MODEL_KEY_CEREBELLUM, step_count);
+        let mut guard = self.jepa.write().expect("jepa registry poisoned");
+        let mut next = (**guard).clone();
+        next.enabled = self.jepa_config.enabled;
+        next.cerebellum = Some(Arc::new(state));
+        *guard = Arc::new(next);
+    }
+
+    /// Swap a freshly-trained `VisionBridgeJepaState` into memory after persisting to SQLite (`J4`, `PF-09`).
+    pub async fn publish_vision_bridge_jepa(&self, state: crate::jepa::VisionBridgeJepaState) {
+        let step_count = state.step_count;
+        self.storage
+            .write()
+            .await
+            .note_jepa_step(crate::jepa::MODEL_KEY_VISION_BRIDGE, step_count);
+        let mut guard = self.jepa.write().expect("jepa registry poisoned");
+        let mut next = (**guard).clone();
+        next.enabled = self.jepa_config.enabled;
+        next.vision_bridge = Some(Arc::new(state));
+        *guard = Arc::new(next);
+    }
+
     // -----------------------------------------------------------------------
     // Core operations (build-order step 7)
     // -----------------------------------------------------------------------
@@ -548,7 +576,7 @@ impl CerebroCortex {
     /// the embedder handle under a brief read guard, run inference lock-free.
     /// `None` = no embedder (Nano tier) or a failed embed — logged, non-fatal;
     /// callers degrade to FTS5/vector-less behaviour.
-    async fn embed_lockfree(&self, text: &str) -> Option<Vec<f32>> {
+    pub(crate) async fn embed_lockfree(&self, text: &str) -> Option<Vec<f32>> {
         let embedder = self.storage.read().await.vector.embedder_handle()?;
         match embedder.embed_one(text.to_string()).await {
             Ok(v) => Some(v),
@@ -575,8 +603,7 @@ impl CerebroCortex {
                 storage.refresh_graph().await?;
                 storage.take_pending_jepa_reload()
             };
-            if self.jepa_config.enabled && pending_jepa.contains(crate::jepa::MODEL_KEY_ASSOCIATIVE)
-            {
+            if self.jepa_config.enabled && !pending_jepa.is_empty() {
                 let fresh = {
                     let storage = self.storage.read().await;
                     load_jepa_registry_from_sqlite(&storage.sqlite, &self.jepa_config).await
@@ -1193,6 +1220,19 @@ impl CerebroCortex {
             }
         }
 
+        // PF-09 (`J4`): when CLIP text ONNX is disabled or unavailable, project the
+        // 384-dim BGE text query embedding into 512-dim CLIP space via `vision_bridge_v1`.
+        if let VisionQuery::Text(ref t) = query {
+            if let Some(text_emb) = self.embed_lockfree(t).await {
+                let bridged = self
+                    .search_vision_with_text_embedding(&text_emb, k, &scope)
+                    .await?;
+                if !bridged.is_empty() {
+                    return Ok(bridged);
+                }
+            }
+        }
+
         // Fallback: semantic recall over vision-tagged captions (text query only).
         // M-11: use `recall_readonly` for the over-fetch and reinforce ONLY the
         // `vision`-tagged hits actually returned.
@@ -1217,6 +1257,55 @@ impl CerebroCortex {
             let mut refs: Vec<&mut MemoryNode> = hits.iter_mut().map(|h| &mut h.memory).collect();
             self.reinforce_nodes_mut(&mut refs).await?;
         }
+        Ok(hits)
+    }
+
+    /// Project a 384-dim BGE text vector into 512-dim CLIP space via `vision_bridge_v1`
+    /// and rank stored `vision_embeddings` within `scope` (`PF-09`, `J4`).
+    pub async fn search_vision_with_text_embedding(
+        &self,
+        raw_text_emb: &[f32],
+        k: usize,
+        scope: &VisibilityScope,
+    ) -> Result<Vec<VisionHit>> {
+        if k == 0 || !self.jepa_config.enabled {
+            return Ok(vec![]);
+        }
+        let Some(bridge_st) = self.jepa_snapshot().ready_vision_bridge(4) else {
+            return Ok(vec![]);
+        };
+        if raw_text_emb.len() != bridge_st.predictor.in_dim {
+            return Ok(vec![]);
+        }
+        let Some(unit_text) = crate::jepa::l2_normalize_checked(raw_text_emb) else {
+            return Ok(vec![]);
+        };
+        let clip_query = bridge_st.predictor.project(&unit_text);
+
+        let storage = self.storage.read().await;
+        let (scope_sql, scope_params) = scope.sql_filter();
+        let cands = storage
+            .vector
+            .vision_search(&clip_query, k.saturating_mul(3), scope_sql, &scope_params)
+            .await?;
+        if cands.is_empty() {
+            return Ok(vec![]);
+        }
+        let ids: Vec<MemoryId> = cands.iter().map(|(id, _, _)| id.clone()).collect();
+        let nodes = storage.sqlite.get_memories_by_ids(&ids, scope).await?;
+        let node_map: HashMap<MemoryId, MemoryNode> =
+            nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
+        let mut hits: Vec<VisionHit> = cands
+            .into_iter()
+            .filter_map(|(id, sim, path)| {
+                node_map.get(&id).map(|n| VisionHit {
+                    memory: n.clone(),
+                    score: sim,
+                    image_path: path,
+                })
+            })
+            .collect();
+        hits.truncate(k);
         Ok(hits)
     }
 
@@ -1342,6 +1431,8 @@ async fn load_jepa_registry_from_sqlite(
     let mut reg = crate::jepa::JepaRegistry {
         enabled: true,
         associative: None,
+        cerebellum: None,
+        vision_bridge: None,
     };
     match sqlite
         .load_jepa_model(crate::jepa::MODEL_KEY_ASSOCIATIVE)
@@ -1355,15 +1446,41 @@ async fn load_jepa_registry_from_sqlite(
                     rec.embed_model_id,
                     jepa_config.embed_model_id
                 );
-                return reg;
-            }
-            match crate::jepa::AssociativeJepaState::from_record(&rec) {
-                Ok(state) => reg.associative = Some(Arc::new(state)),
-                Err(e) => tracing::warn!("failed to decode jepa_models '{}': {e}", rec.model_key),
+            } else {
+                match crate::jepa::AssociativeJepaState::from_record(&rec) {
+                    Ok(state) => reg.associative = Some(Arc::new(state)),
+                    Err(e) => {
+                        tracing::warn!("failed to decode jepa_models '{}': {e}", rec.model_key)
+                    }
+                }
             }
         }
         Ok(None) => {}
         Err(e) => tracing::warn!("failed to query jepa_models: {e}"),
+    }
+
+    if let Ok(Some(rec)) = sqlite
+        .load_jepa_model(crate::jepa::MODEL_KEY_CEREBELLUM)
+        .await
+    {
+        if rec.embed_model_id == jepa_config.embed_model_id {
+            match crate::jepa::CerebellumJepaState::from_record(&rec) {
+                Ok(state) => reg.cerebellum = Some(Arc::new(state)),
+                Err(e) => tracing::warn!("failed to decode jepa_models '{}': {e}", rec.model_key),
+            }
+        }
+    }
+
+    if let Ok(Some(rec)) = sqlite
+        .load_jepa_model(crate::jepa::MODEL_KEY_VISION_BRIDGE)
+        .await
+    {
+        if rec.embed_model_id == jepa_config.embed_model_id {
+            match crate::jepa::VisionBridgeJepaState::from_record(&rec) {
+                Ok(state) => reg.vision_bridge = Some(Arc::new(state)),
+                Err(e) => tracing::warn!("failed to decode jepa_models '{}': {e}", rec.model_key),
+            }
+        }
     }
     reg
 }

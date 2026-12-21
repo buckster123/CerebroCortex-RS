@@ -4208,3 +4208,275 @@ mod jepa_j3_surprise_and_intentions {
         assert!(!block.contains("alice private"));
     }
 }
+
+// ============================================================================
+// Gate J4: Action-Conditioned `CerebellumPredictor`, Cross-Modal `vision_bridge_v1`, & Lucida Telemetry
+// ============================================================================
+mod jepa_j4_cerebellum_vision_and_telemetry {
+    use cerebro::{
+        config::{Config, JepaConfig, EMBEDDING_DIM},
+        jepa::CLIP_EMBEDDING_DIM,
+        types::{AgentId, MemoryType, VisibilityScope},
+        CerebroCortex,
+    };
+    use tempfile::TempDir;
+
+    fn axis(dim: usize, idx: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; dim];
+        v[idx] = 1.0;
+        v
+    }
+
+    #[tokio::test]
+    async fn jepa_cerebellum_context_specialized_procedure_ranking() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("jepa_cereb.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 4,
+            ..JepaConfig::default()
+        };
+        let cortex =
+            std::sync::Arc::new(CerebroCortex::new_with_jepa(cfg, jepa_cfg).await.unwrap());
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // Two rival procedures in the same `deploy-niche`:
+        // - `proc_a` is the overall niche champion (more total wins), excelling in `ctx_linux`
+        //   but reliably failing in `ctx_embedded`.
+        // - `proc_b` is the sub-environment specialist for `ctx_embedded`.
+        let proc_a = cortex
+            .cerebellum
+            .store_procedure(
+                &cortex,
+                "deploy release via systemd socket activation reload",
+                vec!["deploy-niche".into()],
+                0.80,
+                vec![],
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let proc_b = cortex
+            .cerebellum
+            .store_procedure(
+                &cortex,
+                "deploy release via atomic A/B flash partition swap",
+                vec!["deploy-niche".into()],
+                0.78,
+                vec![],
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+
+        let vec_proc_a = axis(EMBEDDING_DIM, 10);
+        let vec_proc_b = axis(EMBEDDING_DIM, 11);
+        let ctx_linux = axis(EMBEDDING_DIM, 0);
+        let ctx_embedded = axis(EMBEDDING_DIM, 1);
+
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&proc_a.id, &vec_proc_a)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&proc_b.id, &vec_proc_b)
+                .await
+                .unwrap();
+        }
+
+        // Record graded outcomes across both sub-environments (`proc_a` 6W/3L, `proc_b` 5W/3L -> near-tie Wilson, `proc_a` slightly higher overall).
+        for _ in 0..6 {
+            cortex
+                .cerebellum
+                .record_outcome_with_context(&cortex, &proc_a.id.0, true, &scope, Some(&ctx_linux))
+                .await
+                .unwrap();
+        }
+        for _ in 0..3 {
+            cortex
+                .cerebellum
+                .record_outcome_with_context(
+                    &cortex,
+                    &proc_a.id.0,
+                    false,
+                    &scope,
+                    Some(&ctx_embedded),
+                )
+                .await
+                .unwrap();
+            cortex
+                .cerebellum
+                .record_outcome_with_context(&cortex, &proc_b.id.0, false, &scope, Some(&ctx_linux))
+                .await
+                .unwrap();
+        }
+        for _ in 0..5 {
+            cortex
+                .cerebellum
+                .record_outcome_with_context(
+                    &cortex,
+                    &proc_b.id.0,
+                    true,
+                    &scope,
+                    Some(&ctx_embedded),
+                )
+                .await
+                .unwrap();
+        }
+
+        // Run 4 offline Dream cycles so `skill_competition` trains `cerebellum_v1` to high confidence.
+        for _ in 0..4 {
+            let rep = cortex
+                .dream
+                .run_cycle(scope.clone(), std::sync::Arc::clone(&cortex), 0)
+                .await
+                .unwrap();
+            assert!(rep.success);
+        }
+        let cereb_st = cortex
+            .jepa_snapshot()
+            .ready_cerebellum(4)
+            .expect("skill_competition must train and publish cerebellum_v1");
+        assert!(cereb_st.step_count >= 4);
+
+        let tags = vec!["deploy-niche".to_string()];
+        let in_linux = cortex
+            .cerebellum
+            .find_relevant_procedures_with_context(
+                &cortex,
+                &tags,
+                &[],
+                "",
+                5,
+                scope.clone(),
+                Some(&ctx_linux),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            in_linux.procedures[0].id, proc_a.id,
+            "proc_a must rank #1 in ctx_linux"
+        );
+
+        let in_embedded = cortex
+            .cerebellum
+            .find_relevant_procedures_with_context(
+                &cortex,
+                &tags,
+                &[],
+                "",
+                5,
+                scope,
+                Some(&ctx_embedded),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            in_embedded.procedures[0].id, proc_b.id,
+            "cerebellum_v1 must promote specialist proc_b to #1 in ctx_embedded"
+        );
+    }
+
+    #[tokio::test]
+    async fn jepa_vision_bridge_and_stats_telemetry_forward_compat() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("jepa_vision.db"),
+            anthropic_key: None,
+            embed_model: "".into(), // vision_embed = false (no 350 MB CLIP ONNX loaded!)
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 4,
+            ..JepaConfig::default()
+        };
+        let cortex =
+            std::sync::Arc::new(CerebroCortex::new_with_jepa(cfg, jepa_cfg).await.unwrap());
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        let mut target_id = None;
+        for idx in 0..8 {
+            let text_vec = axis(EMBEDDING_DIM, idx);
+            let clip_vec = axis(CLIP_EMBEDDING_DIM, 20 + idx);
+            let node = cortex
+                .remember(
+                    format!("captured schematic diagram plate number {idx} from oscilloscope"),
+                    Some(MemoryType::Episodic),
+                    Some(vec!["vision".into()]),
+                    Some(0.75),
+                    scope.clone(),
+                )
+                .await
+                .unwrap();
+            if idx == 3 {
+                target_id = Some(node.id.clone());
+            }
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&node.id, &text_vec)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_vision_embedding(&node.id, &clip_vec, Some(&format!("/tmp/plate_{idx}.png")))
+                .await
+                .unwrap();
+        }
+
+        // Run 4 offline Dream cycles so Phase 1 trains `vision_bridge_v1` (`384 -> 512`).
+        for _ in 0..4 {
+            let rep = cortex
+                .dream
+                .run_cycle(scope.clone(), std::sync::Arc::clone(&cortex), 0)
+                .await
+                .unwrap();
+            assert!(rep.success);
+        }
+        assert!(cortex.jepa_snapshot().ready_vision_bridge(4).is_some());
+
+        let query_text_384 = axis(EMBEDDING_DIM, 3);
+        let hits = cortex
+            .search_vision_with_text_embedding(&query_text_384, 3, &scope)
+            .await
+            .unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].memory.id, target_id.unwrap());
+        assert_eq!(hits[0].image_path.as_deref(), Some("/tmp/plate_3.png"));
+
+        // J-S5: verify `memory_stats()` places `"jepa"` strictly at top level and keeps
+        // every value inside `"by_type"` a strict integer count for `ui-slint` compatibility.
+        let stats = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .memory_stats()
+            .await
+            .unwrap();
+        let by_type = stats["by_type"].as_object().expect("by_type object");
+        for (k, v) in by_type {
+            assert!(
+                v.as_i64().is_some(),
+                "J-S5: by_type['{k}'] must remain an integer count for ui-slint, got {v}"
+            );
+        }
+        let jepa_models = stats["jepa"]["models"]
+            .as_array()
+            .expect("top-level jepa.models array");
+        assert!(
+            jepa_models
+                .iter()
+                .any(|m| m["model_key"] == "vision_bridge_v1"),
+            "jepa.models must report vision_bridge_v1 metadata without weights_blob"
+        );
+    }
+}

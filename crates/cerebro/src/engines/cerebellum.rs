@@ -6,12 +6,14 @@
 //! CLI, and Micro-JEPA share one canonical implementation.
 
 use anyhow::Result;
+use chrono::Utc;
 use serde_json::{json, Value};
 
 use crate::{
-    config::PRUNE_CANDIDATE_SALIENCE,
+    config::{EMBEDDING_DIM, PRUNE_CANDIDATE_SALIENCE},
     cortex::CerebroCortex,
-    engines::dream::retrieval_rank,
+    engines::dream::{is_skill_champion, retrieval_rank},
+    jepa::l2_normalize_checked,
     models::{AssociativeLink, MemoryNode},
     storage::ListFilter,
     types::{LinkType, MemoryId, MemoryType, VisibilityScope},
@@ -163,7 +165,8 @@ impl ProceduralEngine {
 
     /// Two-stage procedure matcher: normalized tag/concept match + read-only
     /// semantic recall widening (`M-11`: reinforces ONLY surviving returned procedures),
-    /// ordered by champion-aware `retrieval_rank`.
+    /// ordered by champion-aware `retrieval_rank` blended with context-conditioned
+    /// Micro-JEPA `cerebellum_v1` outcome predictions (`RFC-JEPA-03` §3, `J4`).
     pub async fn find_relevant_procedures(
         &self,
         cortex: &CerebroCortex,
@@ -172,6 +175,31 @@ impl ProceduralEngine {
         query: &str,
         max_results: usize,
         scope: VisibilityScope,
+    ) -> Result<ProcedureMatchReport> {
+        self.find_relevant_procedures_with_context(
+            cortex,
+            tags,
+            concepts,
+            query,
+            max_results,
+            scope,
+            None,
+        )
+        .await
+    }
+
+    /// `find_relevant_procedures` with an optional pre-computed context vector `context_vec`
+    /// (falls back to `embed_lockfree(query)` and then the agent's working trajectory $\bar{s}_{\text{ctx}}$).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_relevant_procedures_with_context(
+        &self,
+        cortex: &CerebroCortex,
+        tags: &[String],
+        concepts: &[String],
+        query: &str,
+        max_results: usize,
+        scope: VisibilityScope,
+        context_vec: Option<&[f32]>,
     ) -> Result<ProcedureMatchReport> {
         let query = query.trim();
         if tags.is_empty() && concepts.is_empty() && query.is_empty() {
@@ -241,10 +269,98 @@ impl ProceduralEngine {
             }
         }
 
+        // J4 (`RFC-JEPA-03` §3.1): when `cerebellum_v1` is trained and a query/trajectory
+        // context vector exists, blend global Wilson fitness with context-conditioned p_win.
+        let cereb_state = if cortex.jepa_config.enabled {
+            cortex.jepa_snapshot().ready_cerebellum(4)
+        } else {
+            None
+        };
+
+        let mut custom_scores: Option<std::collections::HashMap<MemoryId, f32>> = None;
+        if let Some(ref st) = cereb_state {
+            let dim = st.predictor.embed_dim;
+            let resolved_ctx = if let Some(cv) = context_vec {
+                if cv.len() == dim {
+                    l2_normalize_checked(cv)
+                } else {
+                    None
+                }
+            } else {
+                let q_for_emb = if !query.is_empty() {
+                    Some(query.to_string())
+                } else if !tags.is_empty() || !concepts.is_empty() {
+                    Some(
+                        tags.iter()
+                            .chain(concepts.iter())
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    )
+                } else {
+                    None
+                };
+                let from_q = match q_for_emb {
+                    Some(ref qt) => cortex
+                        .embed_lockfree(qt)
+                        .await
+                        .and_then(|v| l2_normalize_checked(&v)),
+                    None => None,
+                };
+                from_q.or_else(|| {
+                    cortex
+                        .trajectory
+                        .lock()
+                        .expect("trajectory mutex poisoned")
+                        .context_vector(&scope.agent_id, Utc::now(), dim)
+                })
+            };
+
+            if let Some(s_ctx) = resolved_ctx {
+                let cand_ids: Vec<MemoryId> = matched.iter().map(|n| n.id.clone()).collect();
+                let proc_embs = cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .get_embeddings_by_ids(&cand_ids, dim)
+                    .await?;
+                let beta = st.sim_beta();
+                let mut map = std::collections::HashMap::with_capacity(matched.len());
+                for node in &matched {
+                    let rank = if let Some(raw_p) = proc_embs.get(&node.id) {
+                        if let Some(s_proc) = l2_normalize_checked(raw_p) {
+                            let p_win = st.predictor.predict_win_prob(&s_ctx, &s_proc);
+                            let champ = is_skill_champion(node);
+                            let base = if champ {
+                                (retrieval_rank(node) - 1.0).clamp(0.0, 1.0)
+                            } else {
+                                retrieval_rank(node).clamp(0.0, 1.0)
+                            };
+                            let champ_tiebreak = if champ { 0.08 } else { 0.0 };
+                            (1.0 - beta) * base + beta * p_win + champ_tiebreak
+                        } else {
+                            retrieval_rank(node)
+                        }
+                    } else {
+                        retrieval_rank(node)
+                    };
+                    map.insert(node.id.clone(), rank);
+                }
+                custom_scores = Some(map);
+            }
+        }
+
         matched.sort_by(|a, b| {
-            retrieval_rank(b)
-                .partial_cmp(&retrieval_rank(a))
-                .unwrap_or(std::cmp::Ordering::Equal)
+            let ra = custom_scores
+                .as_ref()
+                .and_then(|m| m.get(&a.id).copied())
+                .unwrap_or_else(|| retrieval_rank(a));
+            let rb = custom_scores
+                .as_ref()
+                .and_then(|m| m.get(&b.id).copied())
+                .unwrap_or_else(|| retrieval_rank(b));
+            rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
         });
         matched.truncate(max_results);
 
@@ -277,13 +393,27 @@ impl ProceduralEngine {
         })
     }
 
-    /// Record a graded execution outcome (`success: bool`) on a procedural memory (`M-01`, `M-14`).
+    /// Record a graded execution outcome (`success: bool`) on a procedural memory (`M-01`, `M-14`, `J-S4`).
     pub async fn record_outcome(
         &self,
         cortex: &CerebroCortex,
         procedure_id: &str,
         success: bool,
         scope: &VisibilityScope,
+    ) -> Result<ProcedureOutcomeReport> {
+        self.record_outcome_with_context(cortex, procedure_id, success, scope, None)
+            .await
+    }
+
+    /// Record a graded execution outcome with an optional pre-computed task context embedding
+    /// (falls back to the caller's active working trajectory $\bar{s}_{\text{ctx}}$ in `cortex.trajectory`).
+    pub async fn record_outcome_with_context(
+        &self,
+        cortex: &CerebroCortex,
+        procedure_id: &str,
+        success: bool,
+        scope: &VisibilityScope,
+        context_vec: Option<&[f32]>,
     ) -> Result<ProcedureOutcomeReport> {
         let mid = MemoryId(procedure_id.to_string());
         let storage = cortex.storage.read().await;
@@ -313,6 +443,29 @@ impl ProceduralEngine {
         Self::record_outcome_ledger(&mut node, success);
         storage.sqlite.update_memory(&node).await?;
         let outcomes = node.metadata.get("outcomes").cloned().unwrap_or(json!({}));
+
+        // J4 (`J-S4`): persist supervision sample `(procedure_id, agent_id, context_vec, success)`
+        // into `procedure_outcomes` for Dream `skill_competition` `cerebellum_v1` training.
+        let ctx_to_store = match context_vec {
+            Some(cv) if cv.len() == EMBEDDING_DIM => l2_normalize_checked(cv),
+            _ => cortex
+                .trajectory
+                .lock()
+                .expect("trajectory mutex poisoned")
+                .context_vector(&scope.agent_id, Utc::now(), EMBEDDING_DIM),
+        };
+        if let Err(e) = storage
+            .sqlite
+            .record_procedure_outcome_sample(
+                procedure_id,
+                scope.agent_id.as_ref().map(|a| a.0.as_str()),
+                ctx_to_store.as_deref(),
+                success,
+            )
+            .await
+        {
+            tracing::warn!("procedure_outcomes sample log failed (non-fatal): {e}");
+        }
 
         Ok(ProcedureOutcomeReport {
             procedure_id: procedure_id.to_string(),

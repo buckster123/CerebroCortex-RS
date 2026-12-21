@@ -1,6 +1,8 @@
 use cerebro::{
     config::EMBEDDING_DIM,
-    jepa::{train_epochs, MicroJepaPredictor, TrainSample, TransitionCondition},
+    jepa::{
+        train_epochs, CerebellumPredictor, MicroJepaPredictor, TrainSample, TransitionCondition,
+    },
 };
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -46,5 +48,22 @@ fn bench_jepa_train_64_pairs(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_jepa_predict_384, bench_jepa_train_64_pairs);
+fn bench_cerebellum_predict_384(c: &mut Criterion) {
+    let model = CerebellumPredictor::new_default(42);
+    let mut s_ctx = vec![0.0f32; EMBEDDING_DIM];
+    let mut s_proc = vec![0.0f32; EMBEDDING_DIM];
+    s_ctx[0] = 1.0;
+    s_proc[1] = 1.0;
+
+    c.bench_function("cerebellum_predict_768x128x1", |b| {
+        b.iter(|| model.predict_win_prob(black_box(&s_ctx), black_box(&s_proc)))
+    });
+}
+
+criterion_group!(
+    benches,
+    bench_jepa_predict_384,
+    bench_jepa_train_64_pairs,
+    bench_cerebellum_predict_384
+);
 criterion_main!(benches);

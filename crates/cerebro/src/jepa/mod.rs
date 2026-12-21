@@ -1,3 +1,4 @@
+pub mod cerebellum_mlp;
 pub mod codec;
 pub mod loss;
 pub mod mlp;
@@ -5,6 +6,11 @@ pub mod trajectory;
 
 use std::sync::Arc;
 
+pub use cerebellum_mlp::{
+    stable_bce_with_logits, train_cerebellum_epochs, train_vision_bridge_epochs,
+    CerebellumPredictor, CerebellumSample, VisionBridgePredictor, ARCH_VERSION_CEREBELLUM,
+    ARCH_VERSION_VISION_BRIDGE, CLIP_EMBEDDING_DIM, DEFAULT_CEREBELLUM_HIDDEN,
+};
 pub use codec::{decode_cjep, encode_cjep, CjepPayload, CJEP_HEADER_BYTES, CJEP_MAGIC};
 pub use loss::{
     compute_batch_loss_and_grads, train_epochs, LossConfig, TrainBurstSummary, TrainSample,
@@ -111,6 +117,80 @@ impl AssociativeJepaState {
     }
 }
 
+/// Live in-memory `cerebellum_v1` action-conditioned outcome predictor snapshot (`J4`).
+#[derive(Debug, Clone)]
+pub struct CerebellumJepaState {
+    pub predictor: CerebellumPredictor,
+    pub embed_model_id: String,
+    pub step_count: u64,
+    pub ema_loss: f32,
+    pub updated_at: Option<String>,
+}
+
+impl CerebellumJepaState {
+    pub fn is_ready(&self, min_steps: u64) -> bool {
+        self.step_count >= min_steps.max(1)
+    }
+
+    /// Context-conditioned blending factor $\beta_{\text{sim}} \in [0.0, 0.35]$ (`RFC-JEPA-03` §3.1).
+    pub fn sim_beta(&self) -> f32 {
+        if self.step_count == 0 {
+            return 0.0;
+        }
+        (0.35 * (1.0 - (-(self.step_count as f32) / 40.0).exp())).clamp(0.0, 0.35)
+    }
+
+    pub fn from_record(rec: &JepaModelRecord) -> anyhow::Result<Self> {
+        let predictor = CerebellumPredictor::from_cjep_bytes(&rec.weights_blob)?;
+        anyhow::ensure!(
+            predictor.embed_dim == rec.embed_dim,
+            "jepa_models.embed_dim ({}) != cerebellum CJEP embed_dim ({})",
+            rec.embed_dim,
+            predictor.embed_dim
+        );
+        Ok(Self {
+            predictor,
+            embed_model_id: rec.embed_model_id.clone(),
+            step_count: rec.step_count,
+            ema_loss: rec.ema_loss,
+            updated_at: Some(rec.updated_at.clone()),
+        })
+    }
+}
+
+/// Live in-memory `vision_bridge_v1` cross-modal text-to-CLIP bridge snapshot (`J4`, `PF-09`).
+#[derive(Debug, Clone)]
+pub struct VisionBridgeJepaState {
+    pub predictor: VisionBridgePredictor,
+    pub embed_model_id: String,
+    pub step_count: u64,
+    pub ema_loss: f32,
+    pub updated_at: Option<String>,
+}
+
+impl VisionBridgeJepaState {
+    pub fn is_ready(&self, min_steps: u64) -> bool {
+        self.step_count >= min_steps.max(1)
+    }
+
+    pub fn from_record(rec: &JepaModelRecord) -> anyhow::Result<Self> {
+        let predictor = VisionBridgePredictor::from_cjep_bytes(&rec.weights_blob)?;
+        anyhow::ensure!(
+            predictor.in_dim == rec.embed_dim,
+            "jepa_models.embed_dim ({}) != vision_bridge CJEP in_dim ({})",
+            rec.embed_dim,
+            predictor.in_dim
+        );
+        Ok(Self {
+            predictor,
+            embed_model_id: rec.embed_model_id.clone(),
+            step_count: rec.step_count,
+            ema_loss: rec.ema_loss,
+            updated_at: Some(rec.updated_at.clone()),
+        })
+    }
+}
+
 /// Lock-free snapshot of loaded Micro-JEPA models (`PF-07`).
 ///
 /// Wrapped in `std::sync::RwLock<Arc<JepaRegistry>>` inside `CerebroCortex` so
@@ -119,6 +199,8 @@ impl AssociativeJepaState {
 pub struct JepaRegistry {
     pub enabled: bool,
     pub associative: Option<Arc<AssociativeJepaState>>,
+    pub cerebellum: Option<Arc<CerebellumJepaState>>,
+    pub vision_bridge: Option<Arc<VisionBridgeJepaState>>,
 }
 
 impl JepaRegistry {
@@ -126,6 +208,8 @@ impl JepaRegistry {
         Self {
             enabled: false,
             associative: None,
+            cerebellum: None,
+            vision_bridge: None,
         }
     }
 
@@ -134,6 +218,26 @@ impl JepaRegistry {
             return None;
         }
         self.associative
+            .as_ref()
+            .filter(|st| st.is_ready(min_steps))
+            .cloned()
+    }
+
+    pub fn ready_cerebellum(&self, min_steps: u64) -> Option<Arc<CerebellumJepaState>> {
+        if !self.enabled {
+            return None;
+        }
+        self.cerebellum
+            .as_ref()
+            .filter(|st| st.is_ready(min_steps))
+            .cloned()
+    }
+
+    pub fn ready_vision_bridge(&self, min_steps: u64) -> Option<Arc<VisionBridgeJepaState>> {
+        if !self.enabled {
+            return None;
+        }
+        self.vision_bridge
             .as_ref()
             .filter(|st| st.is_ready(min_steps))
             .cloned()
