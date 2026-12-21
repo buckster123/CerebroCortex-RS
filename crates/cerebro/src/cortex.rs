@@ -88,7 +88,7 @@ impl CerebroCortex {
             cerebellum: ProceduralEngine::new(),
             prefrontal: ExecutiveEngine::new(),
             neocortex: SchemaEngine::new(),
-            dream: DreamEngine::new(config.anthropic_key),
+            dream: DreamEngine::from_env_with_anthropic(config.anthropic_key),
         })
     }
 
@@ -606,8 +606,8 @@ impl CerebroCortex {
         // carry the updated access history so the caller sees a consistent view.
         let now = Utc::now();
         for (node, _) in results.iter_mut() {
-            node.record_access(now); // ACT-R: a retrieval IS an access
-            node.record_recall_review(now); // FSRS: successful review (stability/difficulty + last_review)
+            node.record_access(now);
+            node.record_recall_review(now);
         }
         let reinforcements: Vec<(MemoryId, u32, String, f32, f32, Option<String>)> = results
             .iter()
@@ -627,6 +627,145 @@ impl CerebroCortex {
         storage.sqlite.record_accesses(&reinforcements).await?;
 
         Ok((results, trace))
+    }
+
+    /// Read-only recall candidate ranking (`H-13`, `M-11`).
+    ///
+    /// Runs the exact same vector/FTS5 + spreading activation + prefrontal ranking
+    /// pipeline as `recall()`, returning `(node, combined_score, raw_seed_similarity)`
+    /// **without** mutating ACT-R `access_count`, FSRS `stability`/`last_review`,
+    /// or `links.last_traversed`. Used by `cognitive_bootstrap` (so session boots
+    /// don't create a reinforcement loop) and by filtered over-fetch callers
+    /// (`session_recall`, `find_relevant_procedures`, `search_vision` fallback)
+    /// which reinforce only their surviving post-filter top-`k`.
+    pub async fn recall_readonly(
+        &self,
+        query: &str,
+        k: usize,
+        scope: VisibilityScope,
+    ) -> Result<Vec<(MemoryNode, f32, f32)>> {
+        if k == 0 {
+            return Ok(vec![]);
+        }
+        let k = k.min(200);
+        self.refresh_graph_if_stale().await?;
+        let query_vec = self.embed_lockfree(query).await;
+
+        let storage = self.storage.read().await;
+        let (scope_sql, scope_params) = scope.sql_filter();
+        let candidates = storage
+            .vector
+            .search_seeded(
+                query,
+                k.saturating_mul(5),
+                scope_sql,
+                &scope_params,
+                query_vec.as_deref(),
+            )
+            .await?;
+        if candidates.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let seeds: Vec<(NodeIndex, f32)> = candidates
+            .iter()
+            .filter_map(|(id, sim)| storage.graph.index.get(id).map(|&idx| (idx, *sim)))
+            .collect();
+
+        let frontier = crate::activation::reachable_frontier(&storage.graph.graph, &seeds);
+        let visible_nodes: HashMap<NodeIndex, bool> =
+            if scope.agent_id.is_none() && !scope.shared_only {
+                frontier.iter().map(|&idx| (idx, true)).collect()
+            } else {
+                let frontier_ids: Vec<MemoryId> = frontier
+                    .iter()
+                    .filter_map(|&idx| storage.graph.graph.node_weight(idx).cloned())
+                    .collect();
+                let vis_meta = storage.sqlite.get_visibility_meta(&frontier_ids).await?;
+                frontier
+                    .iter()
+                    .map(|&idx| {
+                        let visible = match storage
+                            .graph
+                            .graph
+                            .node_weight(idx)
+                            .and_then(|id| vis_meta.get(id))
+                        {
+                            Some((vis, owner)) => scope.can_access(*vis, owner.as_ref()),
+                            None => false,
+                        };
+                        (idx, visible)
+                    })
+                    .collect()
+            };
+        let (activated, _events) = spread_events(&storage.graph.graph, &seeds, &visible_nodes);
+        let is_vis = |idx: NodeIndex| visible_nodes.get(&idx).copied().unwrap_or(false);
+
+        let sims_map: HashMap<MemoryId, f32> = candidates.into_iter().collect();
+        let assoc_map: HashMap<MemoryId, f32> = activated
+            .into_iter()
+            .filter(|&(idx, _)| is_vis(idx))
+            .filter_map(|(idx, score)| {
+                storage
+                    .graph
+                    .graph
+                    .node_weight(idx)
+                    .map(|id| (id.clone(), score))
+            })
+            .collect();
+
+        let mut all_ids: Vec<MemoryId> = sims_map.keys().cloned().collect();
+        for id in assoc_map.keys() {
+            if !sims_map.contains_key(id) {
+                all_ids.push(id.clone());
+            }
+        }
+
+        let nodes = storage.sqlite.get_memories_by_ids(&all_ids, &scope).await?;
+        let ranked = self
+            .prefrontal
+            .rank_results(&nodes, Some(&sims_map), Some(&assoc_map));
+        let node_map: HashMap<MemoryId, MemoryNode> =
+            nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
+
+        Ok(ranked
+            .into_iter()
+            .take(k)
+            .filter_map(|(id, score)| {
+                let raw_sim = sims_map.get(&id).copied().unwrap_or(0.0);
+                node_map.get(&id).map(|n| (n.clone(), score, raw_sim))
+            })
+            .collect())
+    }
+
+    /// Apply ACT-R + FSRS recall reinforcement to a chosen slice of mutable `MemoryNode`s
+    /// and persist in one batched SQLite transaction (`M-11`).
+    pub async fn reinforce_nodes_mut(&self, nodes: &mut [&mut MemoryNode]) -> Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now();
+        let mut updates = Vec::with_capacity(nodes.len());
+        for node in nodes.iter_mut() {
+            node.record_access(now);
+            node.record_recall_review(now);
+            let times =
+                serde_json::to_string(&node.access_times).unwrap_or_else(|_| "[]".to_string());
+            updates.push((
+                node.id.clone(),
+                node.access_count,
+                times,
+                node.strength.stability,
+                node.strength.difficulty,
+                node.strength.last_review.map(|dt| dt.to_rfc3339()),
+            ));
+        }
+        self.storage
+            .read()
+            .await
+            .sqlite
+            .record_accesses(&updates)
+            .await
     }
 
     // -----------------------------------------------------------------------
@@ -720,50 +859,84 @@ impl CerebroCortex {
         }
 
         // Fallback: semantic recall over vision-tagged captions (text query only).
+        // M-11: use `recall_readonly` for the over-fetch and reinforce ONLY the
+        // `vision`-tagged hits actually returned.
         let qtext = match query {
             VisionQuery::Text(t) => t,
             VisionQuery::Image(_) => return Ok(vec![]),
         };
-        let recalled = self.recall(&qtext, k * 2, scope).await?;
-        let hits = recalled
+        let recalled = self
+            .recall_readonly(&qtext, k.saturating_mul(3), scope)
+            .await?;
+        let mut hits: Vec<VisionHit> = recalled
             .into_iter()
-            .filter(|(n, _)| n.tags.iter().any(|t| t == "vision"))
+            .filter(|(n, _, _)| n.tags.iter().any(|t| t == "vision"))
             .take(k)
-            .map(|(n, score)| VisionHit {
+            .map(|(n, score, _)| VisionHit {
                 memory: n,
                 score,
                 image_path: None,
             })
             .collect();
+        if !hits.is_empty() {
+            let mut refs: Vec<&mut MemoryNode> = hits.iter_mut().map(|h| &mut h.memory).collect();
+            self.reinforce_nodes_mut(&mut refs).await?;
+        }
         Ok(hits)
     }
 
-    /// Backfill vector embeddings for memories that have none (rows migrated
-    /// from the Python store predate the Rust embedder and are FTS5-only at
-    /// recall until embedded). Runs the same embed-and-persist path
-    /// `remember()` uses, oldest first, up to `limit` rows. Returns
-    /// `(embedded, missing_found)`.
+    /// Backfill vector embeddings for memories that have none (`M-02` lock-free).
+    ///
+    /// Releases `storage.read()` before running ONNX batch inference on `spawn_blocking`
+    /// so concurrent writers are never starved across a multi-thousand-row backfill.
     pub async fn backfill_embeddings(&self, limit: usize) -> Result<(usize, usize)> {
-        let storage = self.storage.read().await;
-        if !storage.vector.is_embedder_loaded() {
-            anyhow::bail!(
-                "no embedder loaded — backfill requires embeddings enabled \
-                 (CEREBRO_EMBED_MODEL must not be empty)"
-            );
-        }
-        let missing = storage.sqlite.list_missing_embeddings(limit).await?;
+        let (embedder, missing) = {
+            let storage = self.storage.read().await;
+            let Some(emb) = storage.vector.embedder_handle() else {
+                anyhow::bail!(
+                    "no embedder loaded — backfill requires embeddings enabled \
+                     (CEREBRO_EMBED_MODEL must not be empty)"
+                );
+            };
+            let list = storage.sqlite.list_missing_embeddings(limit).await?;
+            (emb, list)
+        };
+
         let found = missing.len();
         let mut embedded = 0usize;
-        for (id, content) in missing {
-            match storage.vector.embed_and_store(&id, &content).await {
-                Ok(v) if !v.is_empty() => {
-                    embedded += 1;
-                    if embedded.is_multiple_of(50) {
-                        tracing::info!("backfill: {embedded}/{found} embedded");
-                    }
+        const BATCH: usize = 16;
+
+        for chunk in missing.chunks(BATCH) {
+            let texts: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
+            let emb_clone = Arc::clone(&embedder);
+            let batch_res = tokio::task::spawn_blocking(move || emb_clone.embed(texts, None)).await;
+            let vectors = match batch_res {
+                Ok(Ok(v)) => v,
+                Ok(Err(e)) => {
+                    tracing::warn!("backfill batch embed failed: {e}");
+                    continue;
                 }
-                Ok(_) => tracing::warn!("backfill: no vector produced for {}", id.0),
-                Err(e) => tracing::warn!("backfill: embed failed for {}: {e}", id.0),
+                Err(e) => {
+                    tracing::warn!("backfill task join failed: {e}");
+                    continue;
+                }
+            };
+
+            let storage = self.storage.read().await;
+            for ((id, _), vec) in chunk.iter().zip(vectors) {
+                if vec.is_empty() {
+                    tracing::warn!("backfill: empty vector produced for {}", id.0);
+                    continue;
+                }
+                match storage.vector.store_raw_embedding(id, &vec).await {
+                    Ok(()) => {
+                        embedded += 1;
+                        if embedded.is_multiple_of(50) {
+                            tracing::info!("backfill: {embedded}/{found} embedded");
+                        }
+                    }
+                    Err(e) => tracing::warn!("backfill: persist failed for {}: {e}", id.0),
+                }
             }
         }
         Ok((embedded, found))

@@ -386,7 +386,7 @@ async fn ingest_markdown(
         }
     }
 
-    let sections = extract_sections(&body);
+    let (intro, sections) = extract_intro_and_sections(&body);
     if sections.is_empty() {
         // No headings → paragraph chunking, same tags.
         store_chunks(
@@ -399,6 +399,11 @@ async fn ingest_markdown(
         )
         .await;
         return;
+    }
+
+    // M-13: preserve pre-`##` introductory content instead of silently dropping it.
+    if let Some(pre) = intro {
+        store_chunks(cortex, chunk_text(&pre), default_type, &tags, scope, report).await;
     }
 
     for (title, content) in sections {
@@ -428,7 +433,16 @@ async fn ingest_markdown(
                 sec_tags.push(slug);
             }
         }
-        store_chunks(cortex, vec![full], default_type, &sec_tags, scope, report).await;
+        // M-13: run section body through `chunk_text` so >500-word sections split cleanly.
+        store_chunks(
+            cortex,
+            chunk_text(&full),
+            default_type,
+            &sec_tags,
+            scope,
+            report,
+        )
+        .await;
     }
 }
 
@@ -457,21 +471,40 @@ fn parse_frontmatter(text: &str) -> (Vec<(String, String)>, String) {
     (pairs, lines[end + 1..].join("\n"))
 }
 
-/// `## Heading` sections (Python's `^##\s+(.+)$` multiline). Empty vec when
-/// the document has no `##` headings.
-fn extract_sections(text: &str) -> Vec<(String, String)> {
-    // (heading line start, heading line end, title)
+/// Extract `(optional_intro_before_first_h2, h2_sections)` while ignoring `## `
+/// lines inside ```` ``` ```` or `~~~` fenced code blocks (`M-13`).
+fn extract_intro_and_sections(text: &str) -> (Option<String>, Vec<(String, String)>) {
     let mut headings: Vec<(usize, usize, String)> = Vec::new();
     let mut offset = 0usize;
+    let mut in_fence: Option<&str> = None;
+
     for line in text.split_inclusive('\n') {
-        if let Some(title) = line.trim_end().strip_prefix("## ") {
+        let trimmed = line.trim_start();
+        if let Some(fence_marker) = in_fence {
+            if trimmed.starts_with(fence_marker) {
+                in_fence = None;
+            }
+        } else if trimmed.starts_with("```") {
+            in_fence = Some("```");
+        } else if trimmed.starts_with("~~~") {
+            in_fence = Some("~~~");
+        } else if let Some(title) = line.trim_end().strip_prefix("## ") {
             headings.push((offset, offset + line.len(), title.trim().to_string()));
         }
         offset += line.len();
     }
     if headings.is_empty() {
-        return Vec::new();
+        return (None, Vec::new());
     }
+    let first_start = headings[0].0;
+    let intro = {
+        let pre = text[..first_start].trim();
+        if pre.len() >= MIN_CHUNK_LENGTH {
+            Some(pre.to_string())
+        } else {
+            None
+        }
+    };
     let mut sections = Vec::new();
     for (i, (_, body_start, title)) in headings.iter().enumerate() {
         let end = headings
@@ -480,7 +513,12 @@ fn extract_sections(text: &str) -> Vec<(String, String)> {
         let body = text[*body_start..end.max(*body_start)].trim().to_string();
         sections.push((title.clone(), body));
     }
-    sections
+    (intro, sections)
+}
+
+#[cfg(test)]
+fn extract_sections(text: &str) -> Vec<(String, String)> {
+    extract_intro_and_sections(text).1
 }
 
 // ── json (Python JSONAdapter) ───────────────────────────────────────────────
@@ -575,22 +613,15 @@ async fn ingest_csv(
     report: &mut IngestReport,
 ) {
     let delim = sniff_delimiter(text);
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let Some(header_line) = lines.next() else {
-        report.errors.push("CSV file is empty".to_string());
-        return;
-    };
-    let headers: Vec<&str> = header_line.split(delim).map(str::trim).collect();
-    let rows: Vec<Vec<&str>> = lines
-        .map(|l| l.split(delim).map(str::trim).collect())
-        .collect();
-    if rows.is_empty() {
+    let mut parsed_rows = parse_csv_rows(text, delim);
+    if parsed_rows.len() < 2 {
         report.errors.push("CSV file is empty".to_string());
         return;
     }
+    let headers = parsed_rows.remove(0);
+    let rows = parsed_rows;
 
     if rows.len() > CSV_ROW_THRESHOLD {
-        // Schema-only mode: one summary memory instead of thousands of rows.
         let sample = rows[0]
             .iter()
             .zip(&headers)
@@ -638,14 +669,66 @@ async fn ingest_csv(
     }
 }
 
-/// Pick the delimiter that splits the first line into the most fields —
-/// a lightweight stand-in for Python's `csv.Sniffer`.
+/// Pick the delimiter that splits the first line into the most unquoted fields (`M-13`),
+/// defaulting to `','` on 1-column CSVs instead of tie-breaking to `'|'`.
 fn sniff_delimiter(text: &str) -> char {
-    let first = text.lines().next().unwrap_or("");
-    [',', ';', '\t', '|']
-        .into_iter()
-        .max_by_key(|d| first.matches(*d).count())
-        .unwrap_or(',')
+    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let mut best = ',';
+    let mut best_count = 0usize;
+    for cand in [',', ';', '\t', '|'] {
+        let mut count = 0usize;
+        let mut in_quotes = false;
+        for ch in first.chars() {
+            if ch == '"' {
+                in_quotes = !in_quotes;
+            } else if !in_quotes && ch == cand {
+                count += 1;
+            }
+        }
+        if count > best_count {
+            best_count = count;
+            best = cand;
+        }
+    }
+    best
+}
+
+/// Quote-aware RFC-4180 CSV row/field parser (`M-13`).
+fn parse_csv_rows(text: &str, delim: char) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut fields = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_quotes {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        cur.push('"');
+                        chars.next();
+                    } else {
+                        in_quotes = false;
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            } else if ch == '"' {
+                in_quotes = true;
+            } else if ch == delim {
+                fields.push(cur.trim().to_string());
+                cur.clear();
+            } else {
+                cur.push(ch);
+            }
+        }
+        fields.push(cur.trim().to_string());
+        rows.push(fields);
+    }
+    rows
 }
 
 // ── html ────────────────────────────────────────────────────────────────────
@@ -928,6 +1011,28 @@ mod tests {
         assert_eq!(sniff_delimiter("a,b,c\n1,2,3"), ',');
         assert_eq!(sniff_delimiter("a;b;c\n1;2;3"), ';');
         assert_eq!(sniff_delimiter("a\tb\tc"), '\t');
+        assert_eq!(
+            sniff_delimiter("single_column\nval1\nval2"),
+            ',',
+            "1-column CSV must default to ',' instead of '|'"
+        );
+        let rows = parse_csv_rows("city,note\n\"Oslo, Norway\",\"said \"\"hei\"\"\"", ',');
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1], vec!["Oslo, Norway", "said \"hei\""]);
+    }
+
+    #[test]
+    fn markdown_preserves_intro_and_ignores_h2_inside_code_fences() {
+        let md = "Introductory overview paragraph before any h2 section.\n\n\
+                  ## Real Section\nSome prose.\n```bash\n## comment inside bash fence\necho ok\n```\nMore prose.\n";
+        let (intro, sections) = extract_intro_and_sections(md);
+        assert_eq!(
+            intro.as_deref(),
+            Some("Introductory overview paragraph before any h2 section.")
+        );
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].0, "Real Section");
+        assert!(sections[0].1.contains("## comment inside bash fence"));
     }
 
     // Build a one-page PDF with lopdf, then extract it back — proves the

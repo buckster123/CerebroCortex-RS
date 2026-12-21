@@ -82,11 +82,13 @@ CerebroCortex-RS/
 │   │   │   ├── types.rs              # Enums + MemoryId/AgentId + VisibilityScope
 │   │   │   ├── config.rs             # Tunable cognitive constants + env config
 │   │   │   ├── cortex.rs             # CerebroCortex coordinator + RecallTrace + vision search
+│   │   │   ├── bootstrap.rs          # Read-only ownership-prioritized cognitive_bootstrap
+│   │   │   ├── llm.rs                # Unified LLM client (Gemini v1beta SSE, OpenAI-compat/ApexRouter, Anthropic, Ollama)
 │   │   │   ├── ingest.rs             # ingest_file pipeline (text/html/md/json/csv/pdf/image)
 │   │   │   ├── vision.rs             # Tiered VLM captioning + CLIP image/text embeddings
 │   │   │   ├── models/               # MemoryNode, StrengthState, AssociativeLink, Episode, Agent
 │   │   │   ├── activation/           # actr.rs, fsrs.rs, spreading.rs, mod.rs (recall_score)
-│   │   │   ├── storage/              # StorageCoordinator, SqliteStore, GraphStore, VectorStore
+│   │   │   ├── storage/              # StorageCoordinator, sqlite/* submodules, GraphStore, VectorStore
 │   │   │   └── engines/              # thalamus, amygdala, temporal, hippocampus, association,
 │   │   │                             # cerebellum, prefrontal, neocortex, dream
 │   │   ├── benches/
@@ -96,7 +98,7 @@ CerebroCortex-RS/
 │   │       └── fixtures/
 │   │           └── activation.json   # Python ground-truth numeric fixtures
 │   ├── cerebro-mcp/                  # 67-tool JSON-RPC 2.0 MCP-over-stdio binary
-│   │   └── src/                      # main.rs, transport.rs, dispatch.rs, tools.rs
+│   │   └── src/                      # main.rs, transport.rs, tools.rs, dispatch/{mod,memory_ops,cognitive_ops,tests}.rs
 │   ├── cerebro-api/                  # axum 0.8 REST API (:8765) + embedded Lucida web UI
 │   └── cerebro-cli/                  # clap CLI (`cerebro`)
 ├── ui-web/                           # Lucida 5-lens web observatory (index.html, app.js, style.css)
@@ -104,6 +106,7 @@ CerebroCortex-RS/
 ├── deploy/                           # Systemd service unit(s)
 └── scripts/
     ├── backup-cerebro.sh             # WAL-safe multi-brain backup capsule script
+    ├── install-local.sh              # Unified release binary installer (target/release + ~/.local/bin + optional --system)
     ├── gen_activation_fixtures.py    # Python parity fixture generator
     └── topo/                         # Persistent-homology / H0 graph topology scripts
 ```

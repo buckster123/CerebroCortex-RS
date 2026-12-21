@@ -29,19 +29,26 @@ use serde_json::json;
 const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 /// Default Ollama vision model — moondream is tiny (~1.6B) and Pi-friendly.
 const DEFAULT_OLLAMA_MODEL: &str = "moondream";
+/// Default Gemini vision model (`D6`).
+const DEFAULT_GEMINI_VISION_MODEL: &str = "gemini-2.5-flash";
+const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// Cheapest Anthropic vision-capable model for captioning.
 const ANTHROPIC_VISION_MODEL: &str = "claude-haiku-4-5";
 /// Captioning instruction used when the caller passes none.
 const DEFAULT_PROMPT: &str = "Describe this image in detail for a searchable memory. \
     Note any visible text, objects, people, and the overall scene.";
 
-/// Which transport `describe` uses.
+/// Which transport `describe` uses (`D6`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisionBackend {
-    /// Prefer a reachable Ollama, fall back to Anthropic.
+    /// Prefer reachable Ollama -> Gemini -> OpenAI/ApexRouter -> Anthropic.
     Auto,
     /// Local or LAN Ollama only.
     Ollama,
+    /// Google Gemini `v1beta` VLM.
+    Gemini,
+    /// OpenAI-compatible / `ApexRouter` VLM.
+    OpenAi,
     /// External Anthropic VLM only.
     Anthropic,
     /// Vision disabled — `describe` returns an error.
@@ -52,7 +59,9 @@ impl VisionBackend {
     fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "ollama" | "lan" | "local" => Self::Ollama,
-            "anthropic" | "api" | "external" => Self::Anthropic,
+            "gemini" | "google" => Self::Gemini,
+            "openai" | "openai_compat" | "apexrouter" => Self::OpenAi,
+            "anthropic" | "api" | "external" | "claude" => Self::Anthropic,
             "off" | "none" | "0" | "false" | "disabled" => Self::Off,
             _ => Self::Auto,
         }
@@ -63,30 +72,62 @@ impl VisionBackend {
 #[derive(Debug, Clone)]
 pub struct VisionConfig {
     pub backend: VisionBackend,
-    /// Ollama base URL (no trailing slash). Point at a LAN node for tier (b).
     pub ollama_url: String,
     pub ollama_model: String,
+    pub gemini_key: Option<String>,
+    pub gemini_model: String,
+    pub gemini_base_url: String,
+    pub openai_base_url: Option<String>,
+    pub openai_key: Option<String>,
+    pub openai_model: String,
     pub anthropic_key: Option<String>,
     pub anthropic_model: String,
 }
 
+fn env_trimmed(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 impl VisionConfig {
-    /// Read backend selection + endpoints from the environment.
+    /// Read backend selection + endpoints from the environment (`D6`).
     pub fn from_env() -> Self {
-        let backend = std::env::var("CEREBRO_VISION_BACKEND")
+        let backend = env_trimmed("CEREBRO_VISION_BACKEND")
             .map(|s| VisionBackend::parse(&s))
             .unwrap_or(VisionBackend::Auto);
         let ollama_url =
-            std::env::var("CEREBRO_VISION_URL").unwrap_or_else(|_| DEFAULT_OLLAMA_URL.to_string());
-        let ollama_model = std::env::var("CEREBRO_VISION_MODEL")
-            .unwrap_or_else(|_| DEFAULT_OLLAMA_MODEL.to_string());
-        let anthropic_key = std::env::var("ANTHROPIC_API_KEY")
-            .ok()
-            .filter(|k| !k.trim().is_empty());
+            env_trimmed("CEREBRO_VISION_URL").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
+        let ollama_model =
+            env_trimmed("CEREBRO_VISION_MODEL").unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string());
+        let gemini_key = env_trimmed("GEMINI_API_KEY").or_else(|| env_trimmed("GOOGLE_API_KEY"));
+        let gemini_model = env_trimmed("CEREBRO_GEMINI_VISION_MODEL")
+            .or_else(|| env_trimmed("CEREBRO_GEMINI_MODEL"))
+            .unwrap_or_else(|| DEFAULT_GEMINI_VISION_MODEL.to_string());
+        let gemini_base_url = env_trimmed("CEREBRO_GEMINI_BASE_URL")
+            .unwrap_or_else(|| DEFAULT_GEMINI_BASE_URL.to_string())
+            .trim_end_matches('/')
+            .to_string();
+        let openai_base_url = env_trimmed("CEREBRO_VISION_OPENAI_URL")
+            .or_else(|| env_trimmed("CEREBRO_LLM_BASE_URL"))
+            .map(|u| u.trim_end_matches('/').to_string());
+        let openai_key =
+            env_trimmed("CEREBRO_LLM_API_KEY").or_else(|| env_trimmed("OPENAI_API_KEY"));
+        let openai_model = env_trimmed("CEREBRO_VISION_OPENAI_MODEL")
+            .or_else(|| env_trimmed("CEREBRO_LLM_MODEL"))
+            .unwrap_or_else(|| DEFAULT_GEMINI_VISION_MODEL.to_string());
+        let anthropic_key = env_trimmed("ANTHROPIC_API_KEY");
         Self {
             backend,
             ollama_url: ollama_url.trim_end_matches('/').to_string(),
             ollama_model,
+            gemini_key,
+            gemini_model,
+            gemini_base_url,
+            openai_base_url,
+            openai_key,
+            openai_model,
             anthropic_key,
             anthropic_model: ANTHROPIC_VISION_MODEL.to_string(),
         }
@@ -260,24 +301,179 @@ pub async fn describe(
             "vision backend disabled (CEREBRO_VISION_BACKEND=off)"
         )),
         VisionBackend::Ollama => describe_ollama(cfg, image, prompt).await,
+        VisionBackend::Gemini => describe_gemini(cfg, image, prompt).await,
+        VisionBackend::OpenAi => describe_openai(cfg, image, prompt).await,
         VisionBackend::Anthropic => describe_anthropic(cfg, image, prompt).await,
         VisionBackend::Auto => match describe_ollama(cfg, image, prompt).await {
             Ok(c) => Ok(c),
             Err(ollama_err) => {
-                if cfg.anthropic_key.is_some() {
-                    describe_anthropic(cfg, image, prompt).await.map_err(|api_err| {
-                        anyhow!("vision auto: ollama failed ({ollama_err}); anthropic failed ({api_err})")
-                    })
-                } else {
-                    Err(anyhow!(
-                        "vision auto: ollama unreachable ({ollama_err}) and no ANTHROPIC_API_KEY \
-                         for fallback. Point CEREBRO_VISION_URL at a reachable Ollama (local or \
-                         LAN), or set ANTHROPIC_API_KEY."
-                    ))
+                if cfg.gemini_key.is_some() {
+                    return describe_gemini(cfg, image, prompt)
+                        .await
+                        .map_err(|gem_err| {
+                            anyhow!(
+                            "vision auto: ollama failed ({ollama_err}); gemini failed ({gem_err})"
+                        )
+                        });
                 }
+                if cfg.openai_base_url.is_some() || cfg.openai_key.is_some() {
+                    return describe_openai(cfg, image, prompt).await.map_err(|oai_err| {
+                        anyhow!(
+                            "vision auto: ollama failed ({ollama_err}); openai-compat failed ({oai_err})"
+                        )
+                    });
+                }
+                if cfg.anthropic_key.is_some() {
+                    return describe_anthropic(cfg, image, prompt).await.map_err(|api_err| {
+                        anyhow!(
+                            "vision auto: ollama failed ({ollama_err}); anthropic failed ({api_err})"
+                        )
+                    });
+                }
+                Err(anyhow!(
+                    "vision auto: ollama unreachable ({ollama_err}) and no GEMINI_API_KEY, \
+                     CEREBRO_VISION_OPENAI_URL, or ANTHROPIC_API_KEY configured"
+                ))
             }
         },
     }
+}
+
+/// Google Gemini `v1beta` `:streamGenerateContent?alt=sse` VLM captioning (`D6`).
+async fn describe_gemini(
+    cfg: &VisionConfig,
+    image: &PreparedImage,
+    prompt: &str,
+) -> Result<Caption> {
+    let key = cfg
+        .gemini_key
+        .as_deref()
+        .ok_or_else(|| anyhow!("gemini vision: GEMINI_API_KEY not set"))?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .build()?;
+    let url = format!(
+        "{}/models/{}:streamGenerateContent?alt=sse",
+        cfg.gemini_base_url, cfg.gemini_model
+    );
+    let body = json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {
+                    "inline_data": {
+                        "mime_type": image.media_type,
+                        "data": image.b64
+                    }
+                },
+                { "text": prompt }
+            ]
+        }],
+        "generationConfig": {
+            "temperature": 0.2,
+            "maxOutputTokens": 1024
+        }
+    });
+
+    let stream_fut = async {
+        let mut resp = client
+            .post(&url)
+            .header("x-goog-api-key", key)
+            .header("content-type", "application/json")
+            .json(&body)
+            .send()
+            .await
+            .context("POST gemini vision SSE")?;
+        let status = resp.status();
+        if !status.is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("gemini vision {status}: {txt}"));
+        }
+        let mut line_buf = String::new();
+        let mut assembled = String::new();
+        loop {
+            let next_chunk = tokio::time::timeout(Duration::from_secs(180), resp.chunk())
+                .await
+                .map_err(|_| anyhow!("gemini vision SSE idle >180s"))?
+                .context("gemini vision SSE read error")?;
+            match next_chunk {
+                Some(bytes) => {
+                    line_buf.push_str(&String::from_utf8_lossy(&bytes));
+                    crate::llm::drain_sse_lines(&mut line_buf, false, &mut assembled)?;
+                }
+                None => {
+                    crate::llm::drain_sse_lines(&mut line_buf, true, &mut assembled)?;
+                    break;
+                }
+            }
+        }
+        let text = assembled.trim().to_string();
+        if text.is_empty() {
+            return Err(anyhow!("gemini vision returned an empty caption"));
+        }
+        Ok(Caption {
+            text,
+            backend: "gemini",
+            model: cfg.gemini_model.clone(),
+        })
+    };
+
+    tokio::time::timeout(Duration::from_secs(900), stream_fut)
+        .await
+        .map_err(|_| anyhow!("gemini vision exceeded 900s ceiling"))?
+}
+
+/// OpenAI-compatible / `ApexRouter` VLM (`/chat/completions` with `image_url` data URI).
+async fn describe_openai(
+    cfg: &VisionConfig,
+    image: &PreparedImage,
+    prompt: &str,
+) -> Result<Caption> {
+    let base_url = cfg
+        .openai_base_url
+        .as_deref()
+        .unwrap_or("http://127.0.0.1:8888/v1");
+    let url = format!("{base_url}/chat/completions");
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(180))
+        .build()?;
+    let data_uri = format!("data:{};base64,{}", image.media_type, image.b64);
+    let body = json!({
+        "model": cfg.openai_model,
+        "max_tokens": 1024,
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "image_url", "image_url": { "url": data_uri } },
+                { "type": "text", "text": prompt }
+            ]
+        }]
+    });
+    let mut req = client.post(&url).json(&body);
+    if let Some(ref k) = cfg.openai_key {
+        req = req.bearer_auth(k);
+    }
+    let resp = req.send().await.with_context(|| format!("POST {url}"))?;
+    let status = resp.status();
+    let data: serde_json::Value = resp.json().await.context("openai vision not JSON")?;
+    if !status.is_success() {
+        let msg = data["error"]["message"].as_str().unwrap_or("API error");
+        return Err(anyhow!("openai vision {status}: {msg}"));
+    }
+    let text = data["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| anyhow!("openai vision: missing message content"))?
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        return Err(anyhow!("openai vision returned an empty caption"));
+    }
+    Ok(Caption {
+        text,
+        backend: "openai_compat",
+        model: cfg.openai_model.clone(),
+    })
 }
 
 /// Tier (a)/(b): an Ollama vision model over `/api/generate`.
@@ -465,6 +661,10 @@ mod tests {
     fn parses_backend_aliases() {
         assert_eq!(VisionBackend::parse("ollama"), VisionBackend::Ollama);
         assert_eq!(VisionBackend::parse("LAN"), VisionBackend::Ollama);
+        assert_eq!(VisionBackend::parse("gemini"), VisionBackend::Gemini);
+        assert_eq!(VisionBackend::parse("GOOGLE"), VisionBackend::Gemini);
+        assert_eq!(VisionBackend::parse("apexrouter"), VisionBackend::OpenAi);
+        assert_eq!(VisionBackend::parse("openai"), VisionBackend::OpenAi);
         assert_eq!(VisionBackend::parse("anthropic"), VisionBackend::Anthropic);
         assert_eq!(VisionBackend::parse("api"), VisionBackend::Anthropic);
         assert_eq!(VisionBackend::parse("off"), VisionBackend::Off);
@@ -524,15 +724,25 @@ mod tests {
         assert!(prepare_from_b64("not valid base64!!!", None).is_err());
     }
 
-    #[tokio::test]
-    async fn describe_off_backend_errors() {
-        let cfg = VisionConfig {
-            backend: VisionBackend::Off,
+    fn test_cfg(backend: VisionBackend) -> VisionConfig {
+        VisionConfig {
+            backend,
             ollama_url: DEFAULT_OLLAMA_URL.into(),
             ollama_model: DEFAULT_OLLAMA_MODEL.into(),
+            gemini_key: None,
+            gemini_model: DEFAULT_GEMINI_VISION_MODEL.into(),
+            gemini_base_url: DEFAULT_GEMINI_BASE_URL.into(),
+            openai_base_url: None,
+            openai_key: None,
+            openai_model: DEFAULT_GEMINI_VISION_MODEL.into(),
             anthropic_key: None,
             anthropic_model: ANTHROPIC_VISION_MODEL.into(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn describe_off_backend_errors() {
+        let cfg = test_cfg(VisionBackend::Off);
         let img = PreparedImage {
             b64: "AAAA".into(),
             media_type: "image/png".into(),
@@ -542,19 +752,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn describe_anthropic_without_key_errors() {
-        let cfg = VisionConfig {
-            backend: VisionBackend::Anthropic,
-            ollama_url: DEFAULT_OLLAMA_URL.into(),
-            ollama_model: DEFAULT_OLLAMA_MODEL.into(),
-            anthropic_key: None,
-            anthropic_model: ANTHROPIC_VISION_MODEL.into(),
-        };
+    async fn describe_anthropic_and_gemini_without_keys_error_honestly() {
         let img = PreparedImage {
             b64: "AAAA".into(),
             media_type: "image/png".into(),
         };
-        let err = describe(&cfg, &img, None).await.unwrap_err().to_string();
+        let err = describe(&test_cfg(VisionBackend::Anthropic), &img, None)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("ANTHROPIC_API_KEY"), "got: {err}");
+
+        let gerr = describe(&test_cfg(VisionBackend::Gemini), &img, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(gerr.contains("GEMINI_API_KEY"), "got: {gerr}");
     }
 }
