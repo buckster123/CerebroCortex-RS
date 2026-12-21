@@ -47,7 +47,12 @@ impl Api {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()?;
-        Ok(Self { http, base, token, agent })
+        Ok(Self {
+            http,
+            base,
+            token,
+            agent,
+        })
     }
 
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -76,8 +81,16 @@ impl Api {
     }
 
     async fn post(&self, path: &str, body: Value) -> Result<Value> {
-        let resp = self.req(reqwest::Method::POST, path).json(&body).send().await?;
-        anyhow::ensure!(resp.status().is_success(), "POST {path} → {}", resp.status());
+        let resp = self
+            .req(reqwest::Method::POST, path)
+            .json(&body)
+            .send()
+            .await?;
+        anyhow::ensure!(
+            resp.status().is_success(),
+            "POST {path} → {}",
+            resp.status()
+        );
         Ok(resp.json().await?)
     }
 }
@@ -163,13 +176,18 @@ fn main() -> Result<()> {
         format!(
             "{}{}",
             api.base,
-            api.agent.as_deref().map(|a| format!(" · scope {a}")).unwrap_or_default()
+            api.agent
+                .as_deref()
+                .map(|a| format!(" · scope {a}"))
+                .unwrap_or_default()
         )
         .into(),
     );
 
     // boot fetch (+ optional snapshot-mode boot query, web ?q= parity)
-    let boot_query = std::env::var("LUCIDA_SNAPSHOT_QUERY").ok().filter(|q| !q.is_empty());
+    let boot_query = std::env::var("LUCIDA_SNAPSHOT_QUERY")
+        .ok()
+        .filter(|q| !q.is_empty());
     if boot_query.is_some() {
         ui.set_lens(1);
     }
@@ -266,7 +284,9 @@ fn main() -> Result<()> {
         move |id| {
             let idx = {
                 let s = shared.lock().expect("shared");
-                s.field.as_ref().and_then(|f| f.index.get(id.as_str()).copied())
+                s.field
+                    .as_ref()
+                    .and_then(|f| f.index.get(id.as_str()).copied())
             };
             match idx {
                 Some(i) => {
@@ -375,7 +395,11 @@ async fn refresh(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef) {
     );
     let mut by_type: Vec<(String, i64)> = stats["by_type"]
         .as_object()
-        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_i64().unwrap_or(0))).collect())
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.as_i64().unwrap_or(0)))
+                .collect()
+        })
         .unwrap_or_default();
     by_type.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
     let type_stats: Vec<TypeStat> = by_type
@@ -413,7 +437,10 @@ async fn refresh(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef) {
         ui.set_db_line(db_line.into());
         ui.set_totals_line(totals_line.into());
         ui.set_type_stats(ModelRc::from(std::rc::Rc::new(VecModel::from(type_stats))));
-        ui.set_results(ModelRc::from(std::rc::Rc::new(VecModel::from(Vec::<ResultItem>::new()))));
+        ui.set_results(ModelRc::from(std::rc::Rc::new(VecModel::from(Vec::<
+            ResultItem,
+        >::new(
+        )))));
         ui.set_trace_meta("".into());
         ui.set_sel_visible(false);
         ui.set_hover_visible(false);
@@ -458,7 +485,11 @@ fn build_field(export: &Value, layout: &Value, agent: Option<&str>) -> Field {
             salience: f32_of(&n["salience"]),
             tags: n["tags"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|t| t.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default(),
             head: n["content_head"].as_str().unwrap_or_default().to_string(),
             created: n["created_at"].as_str().unwrap_or_default().to_string(),
@@ -505,15 +536,29 @@ fn build_field(export: &Value, layout: &Value, agent: Option<&str>) -> Field {
         edges.len(),
         wire_edges.len(),
         agent.map(|a| format!(" · scope {a}")).unwrap_or_default(),
-        if export["truncated"].as_bool().unwrap_or(false) { " · export truncated" } else { "" },
+        if export["truncated"].as_bool().unwrap_or(false) {
+            " · export truncated"
+        } else {
+            ""
+        },
     );
 
-    Field { nodes, index, edges, edge_cmds, meta_line }
+    Field {
+        nodes,
+        index,
+        edges,
+        edge_cmds,
+        meta_line,
+    }
 }
 
 async fn run_trace(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef, query: String) {
     set_busy(weak, true);
-    set_status(weak, "recalling (reinforces — watching a thought is thinking it)…", None);
+    set_status(
+        weak,
+        "recalling (reinforces — watching a thought is thinking it)…",
+        None,
+    );
     let mut body = json!({ "query": query, "top_k": 12 });
     if let Some(a) = &api.agent {
         body["agent_id"] = json!(a);
@@ -576,7 +621,10 @@ async fn run_trace(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef, query
             .unwrap_or_default();
 
         s.selected = None;
-        s.trace = Some(TraceState { prep: prep.clone(), hop: 0 });
+        s.trace = Some(TraceState {
+            prep: prep.clone(),
+            hop: 0,
+        });
         (my_gen, prep, results)
     };
 
@@ -631,7 +679,10 @@ fn push_trace_frame(
                 t.prep.walks_total, t.prep.walks_shown, t.prep.activated_total
             )
         } else {
-            format!("hop {} / {} · {} walks", t.hop, t.prep.max_hop, t.prep.walks_total)
+            format!(
+                "hop {} / {} · {} walks",
+                t.hop, t.prep.max_hop, t.prep.walks_total
+            )
         };
         (done_cmds, active_cmds, meta)
     };
@@ -670,9 +721,12 @@ fn select(
         s.selected = Some(i);
         let f = s.field.as_ref().expect("field");
         let n = &f.nodes[i];
-        let focus = logic::path_commands(f.edges.iter().filter(|&&(a, b)| a == i || b == i).map(
-            |&(a, b)| (f.nodes[a].fx, f.nodes[a].fy, f.nodes[b].fx, f.nodes[b].fy),
-        ));
+        let focus = logic::path_commands(
+            f.edges
+                .iter()
+                .filter(|&&(a, b)| a == i || b == i)
+                .map(|&(a, b)| (f.nodes[a].fx, f.nodes[a].fy, f.nodes[b].fx, f.nodes[b].fy)),
+        );
         (focus, n.id.clone(), card_props(n))
     };
     let stars = star_items(shared);
@@ -686,7 +740,9 @@ fn select(
     // doctrine); upgrade the card when the whole memory lands.
     let (weak, api, shared) = (weak.clone(), api.clone(), shared.clone());
     handle.spawn(async move {
-        let Ok(v) = api.get(&format!("/memory/{id}")).await else { return };
+        let Ok(v) = api.get(&format!("/memory/{id}")).await else {
+            return;
+        };
         let still = {
             let s = shared.lock().expect("shared");
             s.selected
@@ -726,7 +782,9 @@ fn dismiss(weak: &Weak<MainWindow>, shared: &SharedRef) {
 /// (non-participants recede) takes precedence over focus dimming.
 fn star_items(shared: &SharedRef) -> Vec<StarItem> {
     let s = shared.lock().expect("shared");
-    let Some(f) = s.field.as_ref() else { return vec![] };
+    let Some(f) = s.field.as_ref() else {
+        return vec![];
+    };
     let neighbors: Option<std::collections::HashSet<usize>> = s.selected.map(|sel| {
         f.edges
             .iter()
@@ -743,7 +801,11 @@ fn star_items(shared: &SharedRef) -> Vec<StarItem> {
                 Some(t) => {
                     let lit = t.prep.ignite.get(&i).map(|&h| h <= t.hop).unwrap_or(false);
                     (
-                        if lit { t.prep.boost.get(&i).copied().unwrap_or(0.55) } else { 0.0 },
+                        if lit {
+                            t.prep.boost.get(&i).copied().unwrap_or(0.55)
+                        } else {
+                            0.0
+                        },
                         lit && t.prep.ignite.get(&i) == Some(&0),
                         !lit,
                     )
@@ -753,7 +815,10 @@ fn star_items(shared: &SharedRef) -> Vec<StarItem> {
             let dimmed = if s.trace.is_some() {
                 trace_dim
             } else {
-                neighbors.as_ref().map(|nb| !nb.contains(&i)).unwrap_or(false)
+                neighbors
+                    .as_ref()
+                    .map(|nb| !nb.contains(&i))
+                    .unwrap_or(false)
             };
             let halo_alpha = ((0.22 + 0.62 * n.glow + 0.4 * boost).min(1.0) * 255.0) as u8;
             StarItem {
@@ -864,7 +929,10 @@ fn pairs_of(v: &Value) -> Vec<(String, f32)> {
             a.iter()
                 .filter_map(|p| {
                     let arr = p.as_array()?;
-                    Some((arr.first()?.as_str()?.to_string(), arr.get(1)?.as_f64()? as f32))
+                    Some((
+                        arr.first()?.as_str()?.to_string(),
+                        arr.get(1)?.as_f64()? as f32,
+                    ))
                 })
                 .collect()
         })

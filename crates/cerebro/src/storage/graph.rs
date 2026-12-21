@@ -58,18 +58,26 @@ impl GraphStore {
     }
 
     pub fn remove_node(&mut self, id: &MemoryId) {
-        let Some(idx) = self.index.remove(id) else { return };
+        let Some(idx) = self.index.remove(id) else {
+            return;
+        };
         self.graph.remove_node(idx); // swaps the last node into `idx`
-        // If a node was swapped into `idx`, its map entry is now stale → repair it.
+                                     // If a node was swapped into `idx`, its map entry is now stale → repair it.
         if let Some(swapped_id) = self.graph.node_weight(idx) {
             self.index.insert(swapped_id.clone(), idx);
         }
     }
 
     pub fn add_edge(&mut self, link: AssociativeLink) -> anyhow::Result<()> {
-        let src = self.index.get(&link.source_id).copied()
+        let src = self
+            .index
+            .get(&link.source_id)
+            .copied()
             .ok_or_else(|| anyhow::anyhow!("source {} not in graph", link.source_id.0))?;
-        let tgt = self.index.get(&link.target_id).copied()
+        let tgt = self
+            .index
+            .get(&link.target_id)
+            .copied()
             .ok_or_else(|| anyhow::anyhow!("target {} not in graph", link.target_id.0))?;
         // Re-assertion updates the existing edge in place — mirroring
         // `insert_link`'s upsert (weight ratchets, activation stamp/count
@@ -82,7 +90,10 @@ impl GraphStore {
             .find(|e| e.weight().link_type == link.link_type)
             .map(|e| e.id());
         if let Some(eidx) = existing {
-            let e = self.graph.edge_weight_mut(eidx).expect("edge index from edges_connecting");
+            let e = self
+                .graph
+                .edge_weight_mut(eidx)
+                .expect("edge index from edges_connecting");
             e.weight = e.weight.max(link.weight);
             e.last_traversed = Some(link.created_at);
             e.traversal_count += 1;
@@ -95,11 +106,7 @@ impl GraphStore {
     pub fn neighbors(&self, id: &MemoryId) -> Vec<&MemoryId> {
         match self.index.get(id) {
             None => vec![],
-            Some(&idx) => self
-                .graph
-                .neighbors(idx)
-                .map(|n| &self.graph[n])
-                .collect(),
+            Some(&idx) => self.graph.neighbors(idx).map(|n| &self.graph[n]).collect(),
         }
     }
 }

@@ -18,11 +18,11 @@ use transport::{Frame, StdioTransport};
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)  // MCP uses stdout for JSON-RPC; logs go to stderr
+        .with_writer(std::io::stderr) // MCP uses stdout for JSON-RPC; logs go to stderr
         .init();
 
     let config = cerebro::config::Config::from_env()?;
-    let brain  = Arc::new(CerebroCortex::new(config).await?);
+    let brain = Arc::new(CerebroCortex::new(config).await?);
 
     info!("cerebro-mcp starting");
 
@@ -65,7 +65,8 @@ async fn main() -> Result<()> {
             Ok(Frame::Value(v)) => v,
         };
 
-        if let Some(resp) = dispatch::handle_frame(&mut initialized, msg, Arc::clone(&brain)).await {
+        if let Some(resp) = dispatch::handle_frame(&mut initialized, msg, Arc::clone(&brain)).await
+        {
             transport.write(&resp).await?;
         }
     }

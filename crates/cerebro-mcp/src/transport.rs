@@ -1,6 +1,8 @@
 use anyhow::Result;
 use serde_json::Value;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, stdin, stdout};
+use tokio::io::{
+    stdin, stdout, AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader,
+};
 
 /// Hard cap on one newline-delimited frame (CB-029). Generous — frames carry
 /// base64 images for describe_image/search_vision — but finite: before this,
@@ -67,17 +69,25 @@ pub async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R, max_bytes: u64)
     }
     let trimmed = trim_ascii_whitespace(&raw);
     match serde_json::from_slice(trimmed) {
-        Ok(v)  => Ok(Frame::Value(v)),
+        Ok(v) => Ok(Frame::Value(v)),
         Err(e) => Ok(Frame::ParseError(e)),
     }
 }
 
 fn trim_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
     while let Some((&first, rest)) = bytes.split_first() {
-        if first.is_ascii_whitespace() { bytes = rest; } else { break; }
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
     }
     while let Some((&last, rest)) = bytes.split_last() {
-        if last.is_ascii_whitespace() { bytes = rest; } else { break; }
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
     }
     bytes
 }
@@ -134,7 +144,10 @@ mod tests {
             Frame::Value(v) => assert_eq!(v["ok"], true),
             _ => panic!("next frame must parse cleanly after the drain"),
         }
-        assert!(matches!(read_frame(&mut reader, 32).await.unwrap(), Frame::Eof));
+        assert!(matches!(
+            read_frame(&mut reader, 32).await.unwrap(),
+            Frame::Eof
+        ));
     }
 
     #[tokio::test]
@@ -145,16 +158,28 @@ mod tests {
             Frame::Oversized { bytes } => assert_eq!(bytes, 50),
             _ => panic!("expected Oversized"),
         }
-        assert!(matches!(read_frame(&mut reader, 16).await.unwrap(), Frame::Eof));
+        assert!(matches!(
+            read_frame(&mut reader, 16).await.unwrap(),
+            Frame::Eof
+        ));
     }
 
     #[tokio::test]
     async fn normal_and_malformed_frames_unchanged() {
         let input = "{\"a\":1}\nnot json\n";
         let mut reader = tokio::io::BufReader::new(Cursor::new(input.as_bytes().to_vec()));
-        assert!(matches!(read_frame(&mut reader, 1024).await.unwrap(), Frame::Value(_)));
-        assert!(matches!(read_frame(&mut reader, 1024).await.unwrap(), Frame::ParseError(_)));
-        assert!(matches!(read_frame(&mut reader, 1024).await.unwrap(), Frame::Eof));
+        assert!(matches!(
+            read_frame(&mut reader, 1024).await.unwrap(),
+            Frame::Value(_)
+        ));
+        assert!(matches!(
+            read_frame(&mut reader, 1024).await.unwrap(),
+            Frame::ParseError(_)
+        ));
+        assert!(matches!(
+            read_frame(&mut reader, 1024).await.unwrap(),
+            Frame::Eof
+        ));
     }
 
     #[tokio::test]
@@ -188,7 +213,10 @@ mod tests {
         let mut bytes = vec![0xff, 0xfe, b'\n'];
         bytes.extend_from_slice(b"{\"ok\":true}\n");
         let mut reader = tokio::io::BufReader::new(Cursor::new(bytes));
-        assert!(matches!(read_frame(&mut reader, 1024).await.unwrap(), Frame::ParseError(_)));
+        assert!(matches!(
+            read_frame(&mut reader, 1024).await.unwrap(),
+            Frame::ParseError(_)
+        ));
         match read_frame(&mut reader, 1024).await.unwrap() {
             Frame::Value(v) => assert_eq!(v["ok"], true),
             _ => panic!("daemon must survive non-UTF-8 line"),
