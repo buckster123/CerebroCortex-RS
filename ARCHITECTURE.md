@@ -13,8 +13,8 @@ CerebroCortex is a brain-analogous AI memory system. It models six memory types 
 - **ACT-R base-level activation** — `B(t) = ln(Σ t_k^{-d})` (deterministic recency + frequency decay) mapped through a logistic retrieval probability `P(A) = sigmoid((A - τ) / s)`
 - **FSRS retrievability** — `R(t, S) = (1 + t / 9S)^{-1}` — spaced-repetition power-law forgetting curve
 - **Spreading activation** — Collins & Loftus undirected 2-hop BFS (`0.6` decay/hop, 50-new-node growth cap, `0.05` threshold)
-- **9 brain-region engines** + **`ingest`** & **`vision`** multimodal pipelines
-- **8-phase dream engine** — memory consolidation & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
+- **9 brain-region engines** + **`jepa` pure-Rust Micro-JEPA predictive layer** (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1`) + **`ingest`** & **`vision`** multimodal pipelines
+- **8-phase dream engine** — memory consolidation, Micro-JEPA training, zero-LLM offline REM latent rollouts, & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
 - **Lucida dual-observatory** — 5-lens Canvas2D web UI (`ui-web/`, embedded in `cerebro-api`) + native Slint mirror (`ui-slint/`, binary `cerebro-ui`)
 
 ### `remember` / `recall` pipeline
@@ -49,7 +49,7 @@ flowchart LR
     P4 --> P5["⑤ Emotional Reprocessing\nalgorithmic"]
     P5 --> P6["⑥ Skill Competition\nalgorithmic (Wilson LB)"]
     P6 --> P7["⑦ Pruning\nalgorithmic"]
-    P7 --> P8["⑧ REM Recombination\nLLM / future JEPA offline"]
+    P7 --> P8["⑧ REM Recombination\nLLM + Micro-JEPA offline"]
 ```
 
 *(Note: `skill_competition` runs immediately before `pruning` so dominated rival procedures demoted to the `0.25` salience floor can be retired in the same dream cycle.)*
@@ -86,13 +86,15 @@ CerebroCortex-RS/
 │   │   │   ├── llm.rs                # Unified LLM client (Gemini v1beta SSE, OpenAI-compat/ApexRouter, Anthropic, Ollama)
 │   │   │   ├── ingest.rs             # ingest_file pipeline (text/html/md/json/csv/pdf/image)
 │   │   │   ├── vision.rs             # Tiered VLM captioning + CLIP image/text embeddings
+│   │   │   ├── jepa/                 # Pure-Rust Micro-JEPA predictors (mlp, loss, codec, trajectory, cerebellum_mlp)
 │   │   │   ├── models/               # MemoryNode, StrengthState, AssociativeLink, Episode, Agent
 │   │   │   ├── activation/           # actr.rs, fsrs.rs, spreading.rs, mod.rs (recall_score)
 │   │   │   ├── storage/              # StorageCoordinator, sqlite/* submodules, GraphStore, VectorStore
 │   │   │   └── engines/              # thalamus, amygdala, temporal, hippocampus, association,
 │   │   │                             # cerebellum, prefrontal, neocortex, dream
 │   │   ├── benches/
-│   │   │   └── activation_bench.rs   # Criterion benchmarks
+│   │   │   ├── activation_bench.rs   # Criterion cognitive math benchmarks
+│   │   │   └── jepa_bench.rs         # Criterion Micro-JEPA forward & epoch benchmarks
 │   │   └── tests/
 │   │       ├── integration_test.rs   # 12 build-order & DB-migration gate tests
 │   │       └── fixtures/
@@ -172,6 +174,8 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
   - `episodes` & `episode_steps` — sequential episodic trajectories
   - `agents` — registered colony agent profiles
   - `graph_layout` — cached 2D PCA coordinates (`[-1, 1]^2`) for Lucida
+  - `jepa_models` — `CJEP` little-endian weight blobs & rolling loss/surprise baselines (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1`)
+  - `procedure_outcomes` — context-tagged procedural execution ledger (`(context_embedding, success)`) for `cerebellum_v1`
   - `dream_reports` — JSON-serialized per-cycle consolidation reports
   - `audit_log` — append-only mutation ledger (powers `query_audit` and Lucida's Live `/events` SSE stream)
   - `schema_version` — tracks one-time Python `cerebro.db` in-place migration (`version = 100`)
@@ -182,14 +186,14 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
 
 | Exec # | Phase (`PhaseResult.phase`) | Type | Description |
 | :---: | :--- | :--- | :--- |
-| 1 | `sws_replay` | Algorithmic | Replay episodes; strengthen temporal links |
+| 1 | `sws_replay` | Algorithmic | Replay unconsolidated episodes (`episodes.consolidated` watermark), strengthen temporal links, train Micro-JEPA `associative_v1` (+ optional `vision_bridge_v1`), and calibrate surprise $(\mu_e, \sigma_e^2)$ |
 | 2 | `pattern_extraction` | LLM | Cluster topical memories $\rightarrow$ reusable `Procedural` memories (with semantic rediscovery reinforcement) |
 | 3 | `schema_formation` | LLM | Abstract episodes $\rightarrow$ `Schematic` principles + distil proven procedure clusters $\rightarrow$ `skill`-tagged schemas |
 | 4 | `variation` | LLM | Refine struggling procedures (`dream_mutated`) & merge strong same-niche pairs (`dream_merged`) |
 | 5 | `emotional_reprocessing` | Algorithmic | Re-evaluate emotional valence/arousal across episodic memories |
-| 6 | `skill_competition` | Algorithmic | Rank same-niche procedures by 95% Wilson lower bound; crown `skill_champion`, demote dominated rivals toward `0.25` prune floor (novelty-exempt `< 2` graded uses) |
+| 6 | `skill_competition` | Algorithmic | Rank same-niche procedures by 95% Wilson lower bound (`skill_champion` / demotion) and train action-conditioned `cerebellum_v1` over `procedure_outcomes` |
 | 7 | `pruning` | Algorithmic | Soft-delete stale isolated low-salience `Sensory` rows and `prune_candidate`-flagged procedures |
-| 8 | `rem_recombination` | LLM | Discover non-obvious cross-graph bridges |
+| 8 | `rem_recombination` | Algorithmic / LLM | 2-hop Micro-JEPA latent rollout (`CausalLink -> AnalogicalBridge`, minting decay-safe tentative `0.28` bridges offline) + LLM cross-graph discovery when configured |
 
 Pre-phase maintenance auto-closes stale episodes (`24h`) and enforces configurable retention caps (`CEREBRO_RETAIN_VERSIONS=10`, `_DREAM_REPORTS=90`, `_AUDIT_ROWS=20000`).
 

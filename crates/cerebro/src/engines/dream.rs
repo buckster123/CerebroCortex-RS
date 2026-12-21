@@ -489,6 +489,16 @@ impl DreamEngine {
                 Ok(None) => {}
                 Err(e) => tracing::warn!("dream phase 1 JEPA training skipped: {e}"),
             }
+            match train_vision_bridge_jepa(scope, cortex).await {
+                Ok(Some((vb_pairs, vb_steps, vb_loss))) => {
+                    result.jepa_steps = result.jepa_steps.saturating_add(vb_steps);
+                    jepa_note.push_str(&format!(
+                        "; vision_bridge_v1 trained {vb_steps} steps on {vb_pairs} pairs (loss {vb_loss:.3})"
+                    ));
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("dream phase 1 vision_bridge_v1 skipped: {e}"),
+            }
         }
 
         result.notes = format!(
@@ -1605,9 +1615,24 @@ impl DreamEngine {
         result.niches_contested = niches_contested;
         result.champions_marked = champions_marked;
         result.procedures_demoted = procedures_demoted;
+        let mut cereb_note = String::new();
+        if cortex.jepa_config.enabled {
+            match train_cerebellum_jepa(scope, cortex).await {
+                Ok(Some((n_samples, steps_run, loss))) => {
+                    result.jepa_pairs_trained = n_samples;
+                    result.jepa_steps = steps_run;
+                    result.jepa_loss = Some(loss);
+                    cereb_note = format!(
+                        "; JEPA cerebellum_v1 trained {steps_run} steps on {n_samples} outcomes (loss {loss:.3})"
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("skill_competition cerebellum_v1 skipped: {e}"),
+            }
+        }
         result.notes = format!(
-            "Contested {} niches: marked {} champions, demoted {} dominated procedures",
-            niches_contested, champions_marked, procedures_demoted,
+            "Contested {} niches: marked {} champions, demoted {} dominated procedures{}",
+            niches_contested, champions_marked, procedures_demoted, cereb_note,
         );
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)
@@ -2765,6 +2790,185 @@ async fn discover_jepa_rem_candidates(
         .take(REM_PAIR_CHECKS)
         .map(|(a, b, _)| (a, b))
         .collect())
+}
+
+async fn train_cerebellum_jepa(
+    scope: &VisibilityScope,
+    cortex: &Arc<CerebroCortex>,
+) -> Result<Option<(usize, u64, f32)>> {
+    use crate::{
+        config::EMBEDDING_DIM,
+        jepa::{
+            train_cerebellum_epochs, CerebellumJepaState, CerebellumPredictor, JepaModelRecord,
+            ARCH_VERSION_CEREBELLUM, MODEL_KEY_CEREBELLUM,
+        },
+    };
+
+    const MIN_OUTCOME_SAMPLES: usize = 8;
+    const MAX_OUTCOME_SAMPLES: usize = 2048;
+
+    let samples = cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .harvest_procedure_outcome_samples(scope, EMBEDDING_DIM, MAX_OUTCOME_SAMPLES)
+        .await?;
+    if samples.len() < MIN_OUTCOME_SAMPLES {
+        return Ok(None);
+    }
+
+    let prev = cortex.jepa_snapshot().cerebellum.clone();
+    let (mut predictor, prev_steps, prev_loss) = match prev {
+        Some(ref st) if st.predictor.embed_dim == EMBEDDING_DIM => {
+            (st.predictor.clone(), st.step_count, st.ema_loss)
+        }
+        _ => (CerebellumPredictor::new_default(2026), 0, 0.0),
+    };
+
+    let n_samples = samples.len();
+    let seed = 4096u64
+        .wrapping_add(prev_steps)
+        .wrapping_add(n_samples as u64);
+
+    let (trained, opt_res) = tokio::task::spawn_blocking(move || {
+        let res = train_cerebellum_epochs(&mut predictor, &samples, 30, 16, 1.0e-2, 1e-4, seed);
+        (predictor, res)
+    })
+    .await?;
+
+    let Some((steps_run, final_loss)) = opt_res else {
+        return Ok(None);
+    };
+
+    let new_steps = prev_steps.saturating_add(steps_run);
+    let new_ema = if prev_steps == 0 {
+        final_loss
+    } else {
+        0.7 * prev_loss + 0.3 * final_loss
+    };
+    let updated_at = Utc::now().to_rfc3339();
+    let rec = JepaModelRecord {
+        model_key: MODEL_KEY_CEREBELLUM.to_string(),
+        embed_model_id: cortex.jepa_config.embed_model_id.clone(),
+        embed_dim: EMBEDDING_DIM,
+        arch_version: ARCH_VERSION_CEREBELLUM,
+        step_count: new_steps,
+        ema_loss: new_ema,
+        ema_surprise: 0.0,
+        var_surprise: 0.0,
+        weights_blob: trained.to_cjep_bytes(),
+        updated_at: updated_at.clone(),
+    };
+
+    cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .save_jepa_model(&rec)
+        .await?;
+    cortex
+        .publish_cerebellum_jepa(CerebellumJepaState {
+            predictor: trained,
+            embed_model_id: rec.embed_model_id,
+            step_count: new_steps,
+            ema_loss: new_ema,
+            updated_at: Some(updated_at),
+        })
+        .await;
+
+    Ok(Some((n_samples, steps_run, final_loss)))
+}
+
+async fn train_vision_bridge_jepa(
+    scope: &VisibilityScope,
+    cortex: &Arc<CerebroCortex>,
+) -> Result<Option<(usize, u64, f32)>> {
+    use crate::{
+        config::EMBEDDING_DIM,
+        jepa::{
+            train_vision_bridge_epochs, JepaModelRecord, VisionBridgeJepaState,
+            VisionBridgePredictor, ARCH_VERSION_VISION_BRIDGE, CLIP_EMBEDDING_DIM,
+            MODEL_KEY_VISION_BRIDGE,
+        },
+    };
+
+    const MIN_VISION_PAIRS: usize = 8;
+    const MAX_VISION_PAIRS: usize = 1024;
+
+    let pairs = cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .harvest_vision_bridge_pairs(scope, EMBEDDING_DIM, CLIP_EMBEDDING_DIM, MAX_VISION_PAIRS)
+        .await?;
+    if pairs.len() < MIN_VISION_PAIRS {
+        return Ok(None);
+    }
+
+    let prev = cortex.jepa_snapshot().vision_bridge.clone();
+    let (mut bridge, prev_steps, prev_loss) = match prev {
+        Some(ref st) if st.predictor.in_dim == EMBEDDING_DIM => {
+            (st.predictor.clone(), st.step_count, st.ema_loss)
+        }
+        _ => (VisionBridgePredictor::new_default(2026), 0, 0.0),
+    };
+
+    let n_pairs = pairs.len();
+    let seed = 8192u64
+        .wrapping_add(prev_steps)
+        .wrapping_add(n_pairs as u64);
+
+    let (trained, opt_res) = tokio::task::spawn_blocking(move || {
+        let res = train_vision_bridge_epochs(&mut bridge, &pairs, 15, 32, 8e-3, 1e-4, seed);
+        (bridge, res)
+    })
+    .await?;
+
+    let Some((steps_run, final_loss)) = opt_res else {
+        return Ok(None);
+    };
+
+    let new_steps = prev_steps.saturating_add(steps_run);
+    let new_ema = if prev_steps == 0 {
+        final_loss
+    } else {
+        0.7 * prev_loss + 0.3 * final_loss
+    };
+    let updated_at = Utc::now().to_rfc3339();
+    let rec = JepaModelRecord {
+        model_key: MODEL_KEY_VISION_BRIDGE.to_string(),
+        embed_model_id: cortex.jepa_config.embed_model_id.clone(),
+        embed_dim: EMBEDDING_DIM,
+        arch_version: ARCH_VERSION_VISION_BRIDGE,
+        step_count: new_steps,
+        ema_loss: new_ema,
+        ema_surprise: 0.0,
+        var_surprise: 0.0,
+        weights_blob: trained.to_cjep_bytes(),
+        updated_at: updated_at.clone(),
+    };
+
+    cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .save_jepa_model(&rec)
+        .await?;
+    cortex
+        .publish_vision_bridge_jepa(VisionBridgeJepaState {
+            predictor: trained,
+            embed_model_id: rec.embed_model_id,
+            step_count: new_steps,
+            ema_loss: new_ema,
+            updated_at: Some(updated_at),
+        })
+        .await;
+
+    Ok(Some((n_pairs, steps_run, final_loss)))
 }
 
 #[cfg(test)]

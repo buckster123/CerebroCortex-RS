@@ -6,7 +6,7 @@ description: "Project operating charter for CerebroCortex-RS — locked decision
 
 > **Agent Identity:** `FORGE` (⚒ — CerebroCortex-RS Cognitive Substrate Agent)
 > **Repository:** `buckster123/CerebroCortex-RS`
-> **Core Mission:** Pure-Rust brain-analogous AI memory substrate (ACT-R + FSRS + Collins & Loftus spreading activation + 8-phase Dream consolidation + Darwinian skill evolution + Lucida observatory + upcoming Micro-JEPA predictive layer) across MCP, REST, CLI, and native/web UI surfaces.
+> **Core Mission:** Pure-Rust brain-analogous AI memory substrate (ACT-R + FSRS + Collins & Loftus spreading activation + 8-phase Dream consolidation + Darwinian skill evolution + Micro-JEPA latent predictive layer + Lucida observatory) across MCP, REST, CLI, and native/web UI surfaces.
 
 Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
 
@@ -22,7 +22,7 @@ Siblings: `../ApexOS-RS` (`agentd` `plugins.toml` host) · `../Hadron-RS` (`hadr
 
 ```text
 crates/
-  cerebro/          # Core library — types, models, ACT-R/FSRS/spreading math, 9 engines, SQLite/vec0/petgraph, ingest, vision
+  cerebro/          # Core library — types, models, ACT-R/FSRS/spreading math, 9 engines, Micro-JEPA (`jepa/`), SQLite/vec0/petgraph, ingest, vision
   cerebro-mcp/      # `cerebro-mcp` — 67-tool JSON-RPC 2.0 MCP-over-stdio server (AGY & ApexOS drop-in)
   cerebro-api/      # `cerebro-api` — axum 0.8 REST API (:8765) + embedded `ui-web/` Lucida observatory
   cerebro-cli/      # `cerebro` — clap CLI for terminal inspection & administration

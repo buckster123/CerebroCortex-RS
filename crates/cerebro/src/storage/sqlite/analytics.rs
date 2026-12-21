@@ -33,11 +33,46 @@ impl SqliteStore {
             by_type.insert(t, serde_json::Value::Number(count.into()));
         }
 
+        // J-S5: emit additive Micro-JEPA telemetry strictly at the top level of
+        // `memory_stats` — NEVER inside `"by_type"` (`ui-slint` parses `by_type` values as `i64`).
+        let proc_outcomes: i64 = conn
+            .query_row("SELECT COUNT(*) FROM procedure_outcomes", [], |r| r.get(0))
+            .unwrap_or(0);
+        let mut jepa_models = Vec::new();
+        if let Ok(mut jstmt) = conn.prepare(
+            "SELECT model_key, embed_model_id, embed_dim, arch_version, step_count, \
+                    ema_loss, ema_surprise, var_surprise, length(weights_blob), updated_at \
+             FROM jepa_models ORDER BY model_key ASC",
+        ) {
+            if let Ok(jrows) = jstmt.query_map([], |r| {
+                Ok(serde_json::json!({
+                    "model_key": r.get::<_, String>(0)?,
+                    "embed_model_id": r.get::<_, String>(1)?,
+                    "embed_dim": r.get::<_, i64>(2)?,
+                    "arch_version": r.get::<_, i64>(3)?,
+                    "step_count": r.get::<_, i64>(4)?,
+                    "ema_loss": r.get::<_, f64>(5)?,
+                    "ema_surprise": r.get::<_, f64>(6)?,
+                    "var_surprise": r.get::<_, f64>(7)?,
+                    "blob_bytes": r.get::<_, i64>(8)?,
+                    "updated_at": r.get::<_, String>(9)?,
+                }))
+            }) {
+                for jr in jrows.flatten() {
+                    jepa_models.push(jr);
+                }
+            }
+        }
+
         Ok(serde_json::json!({
             "total_memories": live,
             "deleted_memories": deleted,
             "total_links": links,
             "by_type": by_type,
+            "jepa": {
+                "models": jepa_models,
+                "procedure_outcomes": proc_outcomes,
+            },
         }))
     }
 

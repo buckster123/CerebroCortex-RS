@@ -120,6 +120,150 @@ impl SqliteStore {
         }
         Ok(out)
     }
+
+    /// Record a context-tagged execution outcome in `procedure_outcomes` (`J4`, `J-S4`),
+    /// bounding total retained rows to `10_000`.
+    pub async fn record_procedure_outcome_sample(
+        &self,
+        procedure_id: &str,
+        agent_id: Option<&str>,
+        context_vec: Option<&[f32]>,
+        success: bool,
+    ) -> Result<()> {
+        let ctx_blob = context_vec.map(crate::storage::vector::vec_to_blob);
+        let now = Utc::now().to_rfc3339();
+        let succ_i64 = if success { 1i64 } else { 0i64 };
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "INSERT INTO procedure_outcomes \
+             (procedure_id, agent_id, context_embedding, success, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![procedure_id, agent_id, ctx_blob, succ_i64, now],
+        )?;
+        conn.execute(
+            "DELETE FROM procedure_outcomes WHERE id NOT IN ( \
+                 SELECT id FROM procedure_outcomes ORDER BY id DESC LIMIT 10000 \
+             )",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Harvest up to `max_samples` unit-norm `(s_ctx, s_proc, success)` supervision rows
+    /// for Dream `skill_competition` `cerebellum_v1` training (`J4`, `J-S4`).
+    pub async fn harvest_procedure_outcome_samples(
+        &self,
+        scope: &crate::types::VisibilityScope,
+        expected_dim: usize,
+        max_samples: usize,
+    ) -> Result<Vec<crate::jepa::CerebellumSample>> {
+        use crate::{jepa::CerebellumSample, storage::vector::blob_to_vec};
+
+        if expected_dim == 0 || max_samples == 0 {
+            return Ok(Vec::new());
+        }
+        let expected_bytes = (expected_dim * std::mem::size_of::<f32>()) as i64;
+        let (s_sql, s_params) = scope.sql_filter();
+        let s_sql_m = qualify_memories_scope(s_sql, "m");
+        let limit_i64 = max_samples as i64;
+
+        let sql = format!(
+            "SELECT po.context_embedding, m.embedding, po.success \
+             FROM procedure_outcomes po \
+             JOIN memories m ON m.id = po.procedure_id \
+             WHERE m.deleted_at IS NULL \
+               AND m.embedding IS NOT NULL AND length(m.embedding) = ? \
+               AND {s_sql_m} \
+             ORDER BY po.id DESC LIMIT ?"
+        );
+
+        let conn = self.conn.lock().await;
+        let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&expected_bytes];
+        for p in &s_params {
+            dp.push(p);
+        }
+        dp.push(&limit_i64);
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((
+                r.get::<_, Option<Vec<u8>>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)? != 0,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            let (ctx_blob_opt, proc_blob, succ) = r?;
+            let proc_vec = blob_to_vec(&proc_blob);
+            let ctx_vec = match ctx_blob_opt {
+                Some(ref cb) if cb.len() as i64 == expected_bytes => blob_to_vec(cb),
+                _ => proc_vec.clone(),
+            };
+            if let Some(sample) =
+                CerebellumSample::sanitized(&ctx_vec, &proc_vec, succ, expected_dim)
+            {
+                out.push(sample);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Harvest paired `(text_384, clip_512)` unit-norm embeddings joining `memories` and
+    /// `vision_embeddings` within `scope` (`PF-09`) for `vision_bridge_v1` training.
+    pub async fn harvest_vision_bridge_pairs(
+        &self,
+        scope: &crate::types::VisibilityScope,
+        text_dim: usize,
+        clip_dim: usize,
+        max_pairs: usize,
+    ) -> Result<Vec<(Vec<f32>, Vec<f32>)>> {
+        use crate::{jepa::l2_normalize_checked, storage::vector::blob_to_vec};
+
+        if text_dim == 0 || clip_dim == 0 || max_pairs == 0 {
+            return Ok(Vec::new());
+        }
+        let text_bytes = (text_dim * std::mem::size_of::<f32>()) as i64;
+        let clip_bytes = (clip_dim * std::mem::size_of::<f32>()) as i64;
+        let (s_sql, s_params) = scope.sql_filter();
+        let s_sql_m = qualify_memories_scope(s_sql, "m");
+        let limit_i64 = max_pairs as i64;
+
+        let sql = format!(
+            "SELECT m.embedding, ve.embedding \
+             FROM vision_embeddings ve \
+             JOIN memories m ON m.id = ve.memory_id \
+             WHERE m.deleted_at IS NULL \
+               AND m.embedding IS NOT NULL AND length(m.embedding) = ? \
+               AND length(ve.embedding) = ? \
+               AND {s_sql_m} \
+             ORDER BY ve.created_at DESC LIMIT ?"
+        );
+
+        let conn = self.conn.lock().await;
+        let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&text_bytes, &clip_bytes];
+        for p in &s_params {
+            dp.push(p);
+        }
+        dp.push(&limit_i64);
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            let (tb, cb) = r?;
+            let tv = blob_to_vec(&tb);
+            let cv = blob_to_vec(&cb);
+            if let (Some(ut), Some(uc)) = (l2_normalize_checked(&tv), l2_normalize_checked(&cv)) {
+                out.push((ut, uc));
+            }
+        }
+        Ok(out)
+    }
 }
 
 impl SqliteStore {
