@@ -297,6 +297,19 @@ impl CerebroCortex {
             .amygdala
             .modulate_arousal_with_surprise(node.emotional_intensity, z);
 
+        // L3 (`D16`): one-shot BTSP plateau consolidation when super-threshold surprise
+        // and high physiological arousal co-occur on auto-salience memories.
+        if self.l5_config.enabled
+            && explicit_salience.is_none()
+            && z >= self.l5_config.btsp_surprise_z
+            && node.emotional_intensity >= self.l5_config.btsp_arousal
+        {
+            self.thalamus.apply_btsp_plateau(node);
+        }
+
+        if !node.metadata.is_object() {
+            node.metadata = serde_json::json!({});
+        }
         if let serde_json::Value::Object(ref mut map) = node.metadata {
             let z_round = (z * 1000.0).round() / 1000.0;
             let e_round = (err * 1000.0).round() / 1000.0;

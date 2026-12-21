@@ -5089,3 +5089,347 @@ mod l5_l2_spines_and_adaptive_rem {
             .unwrap());
     }
 }
+
+// ============================================================================
+// Gate L3: One-Shot BTSP Plateau Consolidation & Procedural Reward Prediction Error (RPE)
+// ============================================================================
+mod l5_l3_btsp_and_procedural_rpe {
+    use cerebro::{
+        config::{Config, JepaConfig, L5Config, EMBEDDING_DIM},
+        types::{AgentId, MemoryLayer, MemoryType, VisibilityScope},
+        CerebroCortex,
+    };
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    fn axis(idx: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; EMBEDDING_DIM];
+        v[idx] = 1.0;
+        v
+    }
+
+    #[tokio::test]
+    async fn l5_btsp_plateau_promotes_high_surprise_and_arousal_only_on_auto_salience() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("l5_btsp.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 10,
+            ..JepaConfig::default()
+        };
+        // Set `btsp_arousal = 0.80` so a calm neutral outlier (`0.30 + 0.45 = 0.75 < 0.80`)
+        // does NOT fire BTSP, while an alarmed high-arousal anomaly (`>= 0.80`) DOES fire BTSP.
+        let l5_cfg = L5Config {
+            enabled: true,
+            btsp_surprise_z: 2.5,
+            btsp_arousal: 0.80,
+            ..L5Config::default()
+        };
+        let cortex = CerebroCortex::new_with_jepa_and_l5(cfg, jepa_cfg, l5_cfg)
+            .await
+            .unwrap();
+
+        let ctx_vec = axis(0);
+        let expected_next = axis(1);
+        let anomaly_vec = axis(2);
+
+        let mut pred = cerebro::jepa::MicroJepaPredictor::new_default(2026);
+        let mut samples = vec![cerebro::jepa::TrainSample::sanitized(
+            &ctx_vec,
+            cerebro::jepa::TransitionCondition::TemporalNext,
+            &expected_next,
+            1.5,
+            EMBEDDING_DIM,
+        )
+        .unwrap()];
+        for i in 0..10 {
+            samples.push(
+                cerebro::jepa::TrainSample::sanitized(
+                    &axis(20 + i),
+                    cerebro::jepa::TransitionCondition::TemporalNext,
+                    &axis(40 + i),
+                    0.8,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+        }
+        cerebro::jepa::train_epochs(&mut pred, &samples, 160, 11, 8e-3, 1e-4, 42).unwrap();
+
+        let rec = cerebro::jepa::JepaModelRecord {
+            model_key: cerebro::jepa::MODEL_KEY_ASSOCIATIVE.to_string(),
+            embed_model_id: cerebro::config::EMBED_MODEL.to_string(),
+            embed_dim: EMBEDDING_DIM,
+            arch_version: cerebro::jepa::ARCH_VERSION_ASSOCIATIVE,
+            step_count: 150,
+            ema_loss: 0.4,
+            ema_surprise: 0.12,
+            var_surprise: 0.0025,
+            weights_blob: pred.to_cjep_bytes(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .save_jepa_model(&rec)
+            .await
+            .unwrap();
+        cortex
+            .publish_associative_jepa(
+                cerebro::jepa::AssociativeJepaState::from_record(&rec).unwrap(),
+            )
+            .await;
+
+        let agent_btsp = VisibilityScope::for_agent(AgentId("BTSP_AGENT".into()));
+        let agent_calm = VisibilityScope::for_agent(AgentId("CALM_AGENT".into()));
+        let agent_explicit = VisibilityScope::for_agent(AgentId("EXPLICIT_AGENT".into()));
+
+        for (idx, sc) in [&agent_btsp, &agent_calm, &agent_explicit]
+            .iter()
+            .enumerate()
+        {
+            for step in 0..3 {
+                cortex
+                    .remember_with_embedding(
+                        format!("steady baseline workflow checkpoint {idx}-{step}"),
+                        Some(MemoryType::Episodic),
+                        None,
+                        None,
+                        (*sc).clone(),
+                        ctx_vec.clone(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        // 1. High surprise (`z = 3.0 >= 2.5`) + high arousal (`>= 0.80`) + auto salience -> BTSP plateau!
+        let flashbulb = cortex
+            .remember_with_embedding(
+                "critical panic! unexpected disaster crash in storage kernel!",
+                Some(MemoryType::Episodic),
+                None,
+                None,
+                agent_btsp,
+                anomaly_vec.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(flashbulb.layer, MemoryLayer::LongTerm);
+        assert!(
+            flashbulb.strength.stability >= 7.0,
+            "BTSP must boost trial-1 FSRS stability >= 7.0d, got {}",
+            flashbulb.strength.stability
+        );
+        assert_eq!(flashbulb.metadata["l5_plasticity"], "btsp_plateau");
+
+        // 2. High surprise (`z = 3.0`) + calm neutral text (`arousal = 0.75 < 0.80`) -> NO BTSP plateau.
+        let calm_outlier = cortex
+            .remember_with_embedding(
+                "neutral routine telemetry counter reading shifted",
+                Some(MemoryType::Episodic),
+                None,
+                None,
+                agent_calm,
+                anomaly_vec.clone(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(calm_outlier.layer, MemoryLayer::LongTerm);
+        assert!(calm_outlier.metadata.get("l5_plasticity").is_none());
+
+        // 3. Explicit caller salience (`Some(0.35)`) -> respected verbatim, NO BTSP override!
+        let pinned = cortex
+            .remember_with_embedding(
+                "critical panic! unexpected disaster crash with explicit low salience!",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.35),
+                agent_explicit,
+                anomaly_vec,
+            )
+            .await
+            .unwrap();
+        assert!((pinned.salience - 0.35).abs() < 1e-5);
+        assert!(pinned.metadata.get("l5_plasticity").is_none());
+    }
+
+    #[tokio::test]
+    async fn l5_procedural_rpe_flags_champion_lapse_and_promotes_underdog_breakthrough() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("l5_rpe.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 4,
+            ..JepaConfig::default()
+        };
+        let cortex = CerebroCortex::new_with_jepa_and_l5(cfg, jepa_cfg, L5Config::default())
+            .await
+            .unwrap();
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        let ctx_prod = axis(0);
+        let vec_champ = axis(5);
+        let vec_underdog = axis(6);
+
+        let mut cereb = cerebro::jepa::CerebellumPredictor::new_default(2026);
+        let mut csamples = Vec::new();
+        for _ in 0..6 {
+            csamples.push(
+                cerebro::jepa::CerebellumSample::sanitized(
+                    &ctx_prod,
+                    &vec_champ,
+                    true,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+            csamples.push(
+                cerebro::jepa::CerebellumSample::sanitized(
+                    &ctx_prod,
+                    &vec_underdog,
+                    false,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+        }
+        cerebro::jepa::train_cerebellum_epochs(&mut cereb, &csamples, 60, 6, 1.5e-2, 1e-4, 17)
+            .unwrap();
+        assert!(cereb.predict_win_prob(&ctx_prod, &vec_champ) > 0.88);
+        assert!(cereb.predict_win_prob(&ctx_prod, &vec_underdog) < 0.12);
+
+        let rec = cerebro::jepa::JepaModelRecord {
+            model_key: cerebro::jepa::MODEL_KEY_CEREBELLUM.to_string(),
+            embed_model_id: cerebro::config::EMBED_MODEL.to_string(),
+            embed_dim: EMBEDDING_DIM,
+            arch_version: cerebro::jepa::ARCH_VERSION_CEREBELLUM,
+            step_count: 80,
+            ema_loss: 0.15,
+            ema_surprise: 0.0,
+            var_surprise: 0.0,
+            weights_blob: cereb.to_cjep_bytes(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .save_jepa_model(&rec)
+            .await
+            .unwrap();
+        cortex
+            .publish_cerebellum_jepa(cerebro::jepa::CerebellumJepaState::from_record(&rec).unwrap())
+            .await;
+
+        let proc_champ = cortex
+            .cerebellum
+            .store_procedure(
+                &cortex,
+                "incumbent champion zero-downtime reload procedure",
+                vec!["ops".into(), "skill_champion".into()],
+                0.85,
+                vec![],
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let proc_underdog = cortex
+            .cerebellum
+            .store_procedure(
+                &cortex,
+                "experimental underdog fallback recovery procedure",
+                vec!["ops".into()],
+                0.55,
+                vec![],
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&proc_champ.id, &vec_champ)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&proc_underdog.id, &vec_underdog)
+                .await
+                .unwrap();
+        }
+
+        // Push `ctx_prod` into FORGE's working trajectory so `record_outcome` (with NO explicit `context_vec`!)
+        // automatically peeks `ctx_prod` via `peek_context_vector`!
+        cortex
+            .remember_with_embedding(
+                "entering production gateway cutover context",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.6),
+                scope.clone(),
+                ctx_prod,
+            )
+            .await
+            .unwrap();
+
+        // 1. Shocking failure on incumbent champion (`actual 0.0 - p_win 0.90 <= -0.65`) -> FSRS lapse + `l5_rpe_alert = true`!
+        let champ_stab_before = proc_champ.strength.stability;
+        cortex
+            .cerebellum
+            .record_outcome(&cortex, &proc_champ.id.0, false, &scope)
+            .await
+            .unwrap();
+        let updated_champ = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_memory(&proc_champ.id, &scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated_champ.metadata["l5_rpe_alert"], true);
+        assert!(updated_champ.metadata["last_rpe"].as_f64().unwrap() <= -0.65);
+        assert!(
+            updated_champ.strength.stability < champ_stab_before,
+            "negative RPE must apply FSRS lapse to stability"
+        );
+
+        // 2. Shocking breakthrough on underdog (`actual 1.0 - p_win 0.10 >= +0.65`) -> `LongTerm` + stability jump!
+        let underdog_stab_before = proc_underdog.strength.stability;
+        cortex
+            .cerebellum
+            .record_outcome(&cortex, &proc_underdog.id.0, true, &scope)
+            .await
+            .unwrap();
+        let updated_underdog = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_memory(&proc_underdog.id, &scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated_underdog.layer, MemoryLayer::LongTerm);
+        assert!(updated_underdog.metadata["last_rpe"].as_f64().unwrap() >= 0.65);
+        assert!(
+            updated_underdog.strength.stability > underdog_stab_before * 1.4,
+            "positive RPE must boost FSRS stability"
+        );
+    }
+}

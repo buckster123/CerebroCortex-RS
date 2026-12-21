@@ -10,13 +10,14 @@ use chrono::Utc;
 use serde_json::{json, Value};
 
 use crate::{
-    config::{EMBEDDING_DIM, PRUNE_CANDIDATE_SALIENCE},
+    activation::{retrievability, update_stability_on_lapse, update_stability_on_recall},
+    config::{EMBEDDING_DIM, FSRS_MAX_STABILITY, FSRS_MIN_STABILITY, PRUNE_CANDIDATE_SALIENCE},
     cortex::CerebroCortex,
     engines::dream::{is_skill_champion, retrieval_rank},
     jepa::l2_normalize_checked,
     models::{AssociativeLink, MemoryNode},
     storage::ListFilter,
-    types::{LinkType, MemoryId, MemoryType, VisibilityScope},
+    types::{LinkType, MemoryId, MemoryLayer, MemoryType, VisibilityScope},
 };
 
 pub struct ProceduralEngine;
@@ -441,19 +442,89 @@ impl ProceduralEngine {
         }
 
         Self::record_outcome_ledger(&mut node, success);
+
+        // Resolve working-trajectory task context (`L0`/`L3` multi-agent guarded peek).
+        let now = Utc::now();
+        let ctx_to_store = match context_vec {
+            Some(cv) if cv.len() == EMBEDDING_DIM => l2_normalize_checked(cv),
+            _ if scope.agent_id.is_some() => cortex
+                .trajectory
+                .lock()
+                .expect("trajectory mutex poisoned")
+                .peek_context_vector(&scope.agent_id, now, EMBEDDING_DIM),
+            _ => None,
+        };
+
+        // L3 (`D16`): Procedural Reward Prediction Error (RPE) against `cerebellum_v1`.
+        // - Surprising breakthrough (`rpe >= 0.65`): promote to `LongTerm` + boost FSRS stability.
+        // - Surprising failure (`rpe <= -0.65`): FSRS lapse + stamp `metadata.l5_rpe_alert = true`
+        //   so incumbent `skill_champion` failures surface immediately.
+        if cortex.l5_config.enabled && cortex.jepa_config.enabled {
+            if let (Some(cereb_st), Some(ref s_ctx)) =
+                (cortex.jepa_snapshot().ready_cerebellum(4), &ctx_to_store)
+            {
+                if s_ctx.len() == cereb_st.predictor.embed_dim {
+                    let proc_embs = storage
+                        .sqlite
+                        .get_embeddings_by_ids(
+                            std::slice::from_ref(&mid),
+                            cereb_st.predictor.embed_dim,
+                        )
+                        .await?;
+                    if let Some(s_proc) = proc_embs
+                        .get(&mid)
+                        .and_then(|raw| l2_normalize_checked(raw))
+                    {
+                        let p_win = cereb_st.predictor.predict_win_prob(s_ctx, &s_proc);
+                        let actual = if success { 1.0f32 } else { 0.0f32 };
+                        let rpe = actual - p_win;
+                        let rpe_round = (rpe * 1000.0).round() / 1000.0;
+
+                        if !node.metadata.is_object() {
+                            node.metadata = json!({});
+                        }
+                        if let Value::Object(ref mut map) = node.metadata {
+                            map.insert("last_rpe".to_string(), json!(rpe_round));
+                            if rpe >= 0.65 {
+                                map.remove("l5_rpe_alert");
+                            } else if rpe <= -0.65 {
+                                map.insert("l5_rpe_alert".to_string(), json!(true));
+                            }
+                        }
+
+                        if rpe >= 0.65 {
+                            if matches!(node.layer, MemoryLayer::Sensory | MemoryLayer::Working) {
+                                node.layer = MemoryLayer::LongTerm;
+                            }
+                            let anchor = node.strength.last_review.unwrap_or(node.created_at);
+                            let elapsed_days =
+                                ((now - anchor).num_seconds().max(0) as f32) / 86_400.0;
+                            let r = retrievability(elapsed_days, node.strength.stability);
+                            let recalled_s = update_stability_on_recall(
+                                node.strength.stability,
+                                node.strength.difficulty,
+                                r,
+                            );
+                            node.strength.stability =
+                                (recalled_s * 1.5).clamp(FSRS_MIN_STABILITY, FSRS_MAX_STABILITY);
+                            node.strength.last_review = Some(now);
+                        } else if rpe <= -0.65 {
+                            node.strength.stability = update_stability_on_lapse(
+                                node.strength.stability,
+                                node.strength.difficulty,
+                            );
+                            node.strength.last_review = Some(now);
+                        }
+                    }
+                }
+            }
+        }
+
         storage.sqlite.update_memory(&node).await?;
         let outcomes = node.metadata.get("outcomes").cloned().unwrap_or(json!({}));
 
         // J4 (`J-S4`): persist supervision sample `(procedure_id, agent_id, context_vec, success)`
         // into `procedure_outcomes` for Dream `skill_competition` `cerebellum_v1` training.
-        let ctx_to_store = match context_vec {
-            Some(cv) if cv.len() == EMBEDDING_DIM => l2_normalize_checked(cv),
-            _ => cortex
-                .trajectory
-                .lock()
-                .expect("trajectory mutex poisoned")
-                .peek_context_vector(&scope.agent_id, Utc::now(), EMBEDDING_DIM),
-        };
         if let Err(e) = storage
             .sqlite
             .record_procedure_outcome_sample(
