@@ -15,6 +15,7 @@ use crate::{
 mod analytics;
 mod collections;
 mod episodes;
+mod jepa;
 mod layout;
 mod lifecycle;
 mod links;

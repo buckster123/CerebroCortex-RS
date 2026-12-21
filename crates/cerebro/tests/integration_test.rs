@@ -3268,3 +3268,126 @@ mod find_by_tags {
         );
     }
 }
+
+// ===========================================================================
+// Micro-JEPA J1 Gate — Persistence & Cross-Process Hot-Reload (`J-S1` / `PF-07`)
+// ===========================================================================
+mod jepa_j1_storage {
+    use cerebro::{
+        config::{Config, JepaConfig, EMBEDDING_DIM},
+        jepa::{
+            JepaModelRecord, MicroJepaPredictor, TransitionCondition, ARCH_VERSION_ASSOCIATIVE,
+            MODEL_KEY_ASSOCIATIVE,
+        },
+        models::AssociativeLink,
+        types::{LinkType, MemoryType, VisibilityScope},
+        CerebroCortex,
+    };
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn jepa_sqlite_roundtrip_and_cross_process_hot_reload() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("jepa_j1.db");
+        let base_cfg = Config {
+            db_path: db_path.clone(),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 10,
+            ..JepaConfig::default()
+        };
+
+        // Process A (e.g. cerebro-mcp running dream_run) and Process B (e.g. cerebro-api serving recall)
+        let proc_a = CerebroCortex::new_with_jepa(base_cfg.clone(), jepa_cfg.clone())
+            .await
+            .unwrap();
+        let proc_b = CerebroCortex::new_with_jepa(base_cfg, jepa_cfg)
+            .await
+            .unwrap();
+
+        assert!(proc_b.jepa_snapshot().ready_associative(10).is_none());
+
+        // Seed two memories in Process A so we can ALSO test the J-S1 `associate()` race!
+        let m1 = proc_a
+            .remember(
+                "first memory for cross-process jepa sync check",
+                Some(MemoryType::Semantic),
+                None,
+                None,
+                VisibilityScope::global(),
+            )
+            .await
+            .unwrap();
+        let m2 = proc_a
+            .remember(
+                "second memory for cross-process jepa sync check",
+                Some(MemoryType::Semantic),
+                None,
+                None,
+                VisibilityScope::global(),
+            )
+            .await
+            .unwrap();
+
+        // Process A saves a trained MicroJepaPredictor (`step_count = 48`) to SQLite.
+        let predictor = MicroJepaPredictor::new_default(2026);
+        let rec = JepaModelRecord {
+            model_key: MODEL_KEY_ASSOCIATIVE.to_string(),
+            embed_model_id: cerebro::config::EMBED_MODEL.to_string(),
+            embed_dim: EMBEDDING_DIM,
+            arch_version: ARCH_VERSION_ASSOCIATIVE,
+            step_count: 48,
+            ema_loss: 1.25,
+            ema_surprise: 0.31,
+            var_surprise: 0.03,
+            weights_blob: predictor.to_cjep_bytes(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        proc_a
+            .storage
+            .read()
+            .await
+            .sqlite
+            .save_jepa_model(&rec)
+            .await
+            .unwrap();
+
+        // J-S1 torture test: Process B runs `associate()` FIRST (which calls `storage.refresh_graph()`
+        // directly and advances `graph_data_version`), then runs `refresh_graph_if_stale()`.
+        // Process B MUST still detect `pending_jepa_reload` and hot-load step_count=48!
+        proc_b
+            .associate(
+                m1.id.clone(),
+                m2.id.clone(),
+                AssociativeLink {
+                    source_id: m1.id,
+                    target_id: m2.id,
+                    link_type: LinkType::Causal,
+                    weight: 0.7,
+                    created_at: Utc::now(),
+                    last_traversed: None,
+                    traversal_count: 0,
+                },
+            )
+            .await
+            .unwrap();
+
+        proc_b.refresh_graph_if_stale().await.unwrap();
+        let snap = proc_b
+            .jepa_snapshot()
+            .ready_associative(10)
+            .expect("Process B must hot-reload associative_v1 after foreign commit");
+        assert_eq!(snap.step_count, 48);
+
+        let mut sx = vec![0.0f32; EMBEDDING_DIM];
+        sx[0] = 1.0;
+        assert_eq!(
+            snap.predictor.predict(&sx, TransitionCondition::CausalLink),
+            predictor.predict(&sx, TransitionCondition::CausalLink)
+        );
+    }
+}

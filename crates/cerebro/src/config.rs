@@ -100,3 +100,93 @@ impl Config {
         })
     }
 }
+
+// ---------------------------------------------------------------------------
+// Micro-JEPA predictive layer config (`RFC-JEPA-04` §3, `docs/jepa/GROUNDING_MAP.md`)
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone)]
+pub struct JepaConfig {
+    /// Master toggle (`CEREBRO_JEPA_ENABLED`, default `true` when embeddings active).
+    pub enabled: bool,
+    /// Minimum training steps before JEPA predictions modulate recall/REM (`CEREBRO_JEPA_MIN_STEPS`, default `32`).
+    pub min_steps: u64,
+    /// Phantom-hop `VectorStore` seeds per head (`CEREBRO_JEPA_RECALL_SEEDS`, default `2`).
+    pub recall_seeds_per_head: usize,
+    /// Predictive-coding salience modulation gain $\kappa_{\text{sal}}$ (`CEREBRO_JEPA_SURPRISE_GAIN`, default `0.18`).
+    pub surprise_gain: f32,
+    /// Zero-LLM Dream Phase 8 REM latent rollouts (`CEREBRO_JEPA_OFFLINE_REM`, default `true`).
+    pub offline_rem: bool,
+    /// Active text embedding model ID (`embed_model`, empty -> FTS5-only).
+    pub embed_model_id: String,
+}
+
+impl Default for JepaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_steps: 32,
+            recall_seeds_per_head: 2,
+            surprise_gain: 0.18,
+            offline_rem: true,
+            embed_model_id: EMBED_MODEL.to_string(),
+        }
+    }
+}
+
+impl JepaConfig {
+    pub fn from_env(embed_model: &str) -> Self {
+        let parse_bool = |key: &str, default: bool| -> bool {
+            match env::var(key).ok().as_deref().map(str::trim) {
+                Some(v)
+                    if v.eq_ignore_ascii_case("0")
+                        || v.eq_ignore_ascii_case("false")
+                        || v.eq_ignore_ascii_case("off")
+                        || v.eq_ignore_ascii_case("no") =>
+                {
+                    false
+                }
+                Some(v)
+                    if v.eq_ignore_ascii_case("1")
+                        || v.eq_ignore_ascii_case("true")
+                        || v.eq_ignore_ascii_case("on")
+                        || v.eq_ignore_ascii_case("yes") =>
+                {
+                    true
+                }
+                _ => default,
+            }
+        };
+
+        let enabled = !embed_model.trim().is_empty() && parse_bool("CEREBRO_JEPA_ENABLED", true);
+        let min_steps = env::var("CEREBRO_JEPA_MIN_STEPS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(32)
+            .max(1);
+        let recall_seeds_per_head = env::var("CEREBRO_JEPA_RECALL_SEEDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(2)
+            .clamp(1, 16);
+        let surprise_gain = env::var("CEREBRO_JEPA_SURPRISE_GAIN")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.18)
+            .clamp(0.0, 0.5);
+        let offline_rem = parse_bool("CEREBRO_JEPA_OFFLINE_REM", true);
+
+        Self {
+            enabled,
+            min_steps,
+            recall_seeds_per_head,
+            surprise_gain,
+            offline_rem,
+            embed_model_id: if embed_model.trim().is_empty() {
+                EMBED_MODEL.to_string()
+            } else {
+                embed_model.trim().to_string()
+            },
+        }
+    }
+}
