@@ -240,6 +240,30 @@ impl GatingEngine {
         }
         (base + surprise_gain * (0.5 * surprise_z).tanh()).clamp(0.05, 1.0)
     }
+
+    /// Behavioral Time-Scale Synaptic Plasticity (BTSP) one-shot plateau consolidation (`L3`, `D16`):
+    /// promotes `Sensory`/`Working` memories directly to `LongTerm`, scales FSRS stability by
+    /// `3.5x` (clamped `[7.0, 365.0]` days), and stamps `metadata.l5_plasticity = "btsp_plateau"`.
+    pub fn apply_btsp_plateau(&self, node: &mut MemoryNode) {
+        if matches!(node.layer, MemoryLayer::Sensory | MemoryLayer::Working) {
+            node.layer = MemoryLayer::LongTerm;
+        }
+        let s = if node.strength.stability.is_finite() {
+            node.strength.stability.max(0.5)
+        } else {
+            1.0
+        };
+        node.strength.stability = (s * 3.5).clamp(7.0, 365.0);
+        if !node.metadata.is_object() {
+            node.metadata = serde_json::json!({});
+        }
+        if let serde_json::Value::Object(ref mut map) = node.metadata {
+            map.insert(
+                "l5_plasticity".to_string(),
+                serde_json::json!("btsp_plateau"),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
