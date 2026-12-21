@@ -356,6 +356,9 @@ async fn stats(State(brain): State<Brain>) -> AppResult {
         jepa_obj.insert("maturity_gamma".into(), json!(gamma));
         jepa_obj.insert("last_surprise_z".into(), json!(last_surprise));
     }
+    if let Some(l5_obj) = v.get_mut("l5").and_then(Value::as_object_mut) {
+        l5_obj.insert("enabled".into(), json!(brain.l5_config.enabled));
+    }
     Ok(Json(v))
 }
 

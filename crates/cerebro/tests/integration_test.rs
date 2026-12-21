@@ -5433,3 +5433,523 @@ mod l5_l3_btsp_and_procedural_rpe {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Gate L4: Layer-5 IT/PT Bootstrap Routing, Transparent Trajectory Peek & Telemetry
+// ---------------------------------------------------------------------------
+mod l5_l4_it_pt_routing_and_telemetry {
+    use cerebro::bootstrap::assemble_bootstrap;
+    use cerebro::config::{Config, JepaConfig, L5Config, EMBEDDING_DIM};
+    use cerebro::cortex::CerebroCortex;
+    use cerebro::models::AssociativeLink;
+    use cerebro::types::{AgentId, LinkType, MemoryType, VisibilityScope};
+    use chrono::Utc;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    fn axis(dim_idx: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; EMBEDDING_DIM];
+        v[dim_idx] = 1.0;
+        v
+    }
+
+    #[tokio::test]
+    async fn l5_bootstrap_reserves_pt_directives_under_tight_budget_and_prioritizes_owner() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("l5_boot.db");
+
+        let cortex = CerebroCortex::new_with_jepa_and_l5(
+            Config {
+                db_path: db_path.clone(),
+                anthropic_key: None,
+                embed_model: "".into(),
+            },
+            JepaConfig::default(),
+            L5Config::default(),
+        )
+        .await
+        .unwrap();
+
+        let forge = VisibilityScope::for_agent(AgentId("FORGE".into()));
+        let hadron = VisibilityScope::for_agent(AgentId("HADRON".into()));
+
+        // 1. Open PT intention owned by FORGE.
+        let intent = cortex
+            .prefrontal
+            .store_intention(
+                &cortex,
+                "FORGE goal: ship zero-downtime release binary cutover",
+                vec!["deploy".into()],
+                0.85,
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        // 2. PT BTSP flashbulb hazard (`metadata.l5_plasticity = "btsp_plateau"`).
+        let mut btsp_node = cortex
+            .remember(
+                "release binary cutover hazard: stop running daemon before cp to avoid ETXTBSY",
+                Some(MemoryType::Episodic),
+                Some(vec!["deploy".into()]),
+                Some(0.90),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        btsp_node.metadata = json!({ "l5_plasticity": "btsp_plateau" });
+        let btsp_id = btsp_node.id.clone();
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .update_memory(&btsp_node)
+            .await
+            .unwrap();
+
+        // 3. Foreign Shared champion procedure vs. FORGE-owned procedure (ownership priority!).
+        let foreign_proc = cortex
+            .cerebellum
+            .store_procedure(
+                &cortex,
+                "release binary cutover via hadron collider remoterunner",
+                vec!["deploy".into(), "skill_champion".into()],
+                0.85,
+                vec![],
+                hadron.clone(),
+            )
+            .await
+            .unwrap();
+        let own_proc = cortex
+            .cerebellum
+            .store_procedure(
+                &cortex,
+                "release binary cutover via scripts/install-local.sh check",
+                vec!["deploy".into()],
+                0.80,
+                vec![],
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        // 4. Three huge ~380-char IT `session_note` memories matching the query — in legacy
+        // sequential packing these consume the tight budget before `procedures` ever runs!
+        for idx in 0..3 {
+            let filler = "detailed historical context diary padding ".repeat(8);
+            cortex
+                .remember(
+                    format!("release binary cutover session log {idx}: {filler}"),
+                    Some(MemoryType::Episodic),
+                    Some(vec!["session_note".into(), "deploy".into()]),
+                    Some(0.75),
+                    forge.clone(),
+                )
+                .await
+                .unwrap();
+        }
+
+        // Tight budget (`160` tokens): verify L5 IT/PT routing preserves PT intention +
+        // `[BTSP]` alert + FORGE's procedure instead of starving behind 400-char session notes!
+        let report = assemble_bootstrap(
+            &cortex,
+            "release binary cutover",
+            "minimal",
+            160,
+            forge.clone(),
+        )
+        .await
+        .unwrap();
+
+        let block = report["assembled_block"].as_str().unwrap();
+        assert!(
+            report["total_tokens"].as_u64().unwrap() <= 160,
+            "must strictly respect budget: {report}"
+        );
+        assert!(
+            block.contains("## Open intentions"),
+            "PT intentions must survive tight budget:\n{block}"
+        );
+        assert!(
+            block.contains("## Critical alerts (BTSP / RPE)") && block.contains("[BTSP]"),
+            "PT BTSP flashbulb alert must survive tight budget:\n{block}"
+        );
+        assert!(
+            block.contains("## Relevant procedures")
+                && block.contains("scripts/install-local.sh"),
+            "FORGE's own PT procedure must survive tight budget and rank ahead of foreign Shared procedure:\n{block}"
+        );
+        // Ensure BTSP memory is not duplicated in `## Relevant memories`.
+        assert_eq!(
+            block.matches("ETXTBSY").count(),
+            1,
+            "BTSP flashbulb alert must not be duplicated in Relevant memories:\n{block}"
+        );
+
+        let routing = &report["l5_routing"];
+        assert_eq!(routing["enabled"], true);
+        assert_eq!(routing["apical_active"], true);
+        let pt_ids: Vec<&str> = routing["pt_directives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(pt_ids.contains(&intent.id.0.as_str()));
+        assert!(pt_ids.contains(&btsp_id.0.as_str()));
+        assert!(pt_ids.contains(&own_proc.id.0.as_str()));
+
+        // Under generous budget (`2000` tokens), both procedures fit and FORGE-owned sorts ahead of foreign Shared!
+        let full_report = assemble_bootstrap(
+            &cortex,
+            "release binary cutover",
+            "standard",
+            2000,
+            forge.clone(),
+        )
+        .await
+        .unwrap();
+        let full_block = full_report["assembled_block"].as_str().unwrap();
+        let own_pos = full_block.find("scripts/install-local.sh").unwrap();
+        let foreign_pos = full_block.find(&foreign_proc.content[..35]).unwrap();
+        assert!(
+            own_pos < foreign_pos,
+            "caller-owned procedure must sort ahead of foreign Shared procedure:\n{full_block}"
+        );
+
+        // Verify `D16` kill-switch (`L5Config.enabled = false`) restores legacy sequential packing
+        // (where the 380-char `session_note` consumes the 160-token budget before `procedures`).
+        let legacy_cortex = CerebroCortex::new_with_jepa_and_l5(
+            Config {
+                db_path,
+                anthropic_key: None,
+                embed_model: "".into(),
+            },
+            JepaConfig::default(),
+            L5Config {
+                enabled: false,
+                ..L5Config::default()
+            },
+        )
+        .await
+        .unwrap();
+        let legacy_report = assemble_bootstrap(
+            &legacy_cortex,
+            "release binary cutover",
+            "minimal",
+            160,
+            forge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(legacy_report["l5_routing"]["enabled"], false);
+        assert!(!legacy_report["assembled_block"]
+            .as_str()
+            .unwrap()
+            .contains("## Critical alerts (BTSP / RPE)"));
+    }
+
+    #[tokio::test]
+    async fn l5_transparent_find_relevant_procedures_and_stats_l5_telemetry() {
+        let dir = TempDir::new().unwrap();
+        let cortex = CerebroCortex::new_with_jepa_and_l5(
+            Config {
+                db_path: dir.path().join("l5_stats_and_proc.db"),
+                anthropic_key: None,
+                embed_model: "".into(),
+            },
+            JepaConfig {
+                enabled: true,
+                min_steps: 4,
+                ..JepaConfig::default()
+            },
+            L5Config::default(),
+        )
+        .await
+        .unwrap();
+
+        let forge = VisibilityScope::for_agent(AgentId("FORGE".into()));
+        let hadron = VisibilityScope::for_agent(AgentId("HADRON".into()));
+
+        let ctx_alpha = axis(0);
+        let ctx_beta = axis(1);
+        let vec_proc_alpha = axis(10);
+        let vec_proc_beta = axis(11);
+
+        // Train `cerebellum_v1` so `proc_alpha` wins in `ctx_alpha` and `proc_beta` wins in `ctx_beta`.
+        let mut cereb = cerebro::jepa::CerebellumPredictor::new_default(99);
+        let mut samples = Vec::new();
+        for _ in 0..8 {
+            samples.push(
+                cerebro::jepa::CerebellumSample::sanitized(
+                    &ctx_alpha,
+                    &vec_proc_alpha,
+                    true,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+            samples.push(
+                cerebro::jepa::CerebellumSample::sanitized(
+                    &ctx_alpha,
+                    &vec_proc_beta,
+                    false,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+            samples.push(
+                cerebro::jepa::CerebellumSample::sanitized(
+                    &ctx_beta,
+                    &vec_proc_beta,
+                    true,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+            samples.push(
+                cerebro::jepa::CerebellumSample::sanitized(
+                    &ctx_beta,
+                    &vec_proc_alpha,
+                    false,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+        }
+        cerebro::jepa::train_cerebellum_epochs(&mut cereb, &samples, 80, 8, 1.5e-2, 1e-4, 7)
+            .unwrap();
+        assert!(cereb.predict_win_prob(&ctx_alpha, &vec_proc_alpha) > 0.85);
+        assert!(cereb.predict_win_prob(&ctx_beta, &vec_proc_beta) > 0.85);
+
+        let rec = cerebro::jepa::JepaModelRecord {
+            model_key: cerebro::jepa::MODEL_KEY_CEREBELLUM.to_string(),
+            embed_model_id: cerebro::config::EMBED_MODEL.to_string(),
+            embed_dim: EMBEDDING_DIM,
+            arch_version: cerebro::jepa::ARCH_VERSION_CEREBELLUM,
+            step_count: 100,
+            ema_loss: 0.12,
+            ema_surprise: 0.0,
+            var_surprise: 0.0,
+            weights_blob: cereb.to_cjep_bytes(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .save_jepa_model(&rec)
+            .await
+            .unwrap();
+        cortex
+            .publish_cerebellum_jepa(cerebro::jepa::CerebellumJepaState::from_record(&rec).unwrap())
+            .await;
+
+        let proc_alpha = cortex
+            .cerebellum
+            .store_procedure(
+                &cortex,
+                "alpha-environment deployment playbook",
+                vec!["ops".into()],
+                0.70,
+                vec![],
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let proc_beta = cortex
+            .cerebellum
+            .store_procedure(
+                &cortex,
+                "beta-environment deployment playbook",
+                vec!["ops".into()],
+                0.70,
+                vec![],
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&proc_alpha.id, &vec_proc_alpha)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&proc_beta.id, &vec_proc_beta)
+                .await
+                .unwrap();
+        }
+
+        // Seed FORGE trajectory with `ctx_alpha` and HADRON trajectory with `ctx_beta`.
+        let m_forge = cortex
+            .remember_with_embedding(
+                "FORGE active working episode in alpha environment",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.6),
+                forge.clone(),
+                ctx_alpha.clone(),
+            )
+            .await
+            .unwrap();
+        let _m_hadron = cortex
+            .remember_with_embedding(
+                "HADRON active working episode in beta environment",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.35),
+                hadron.clone(),
+                ctx_beta.clone(),
+            )
+            .await
+            .unwrap();
+
+        // Call standard 6-arg `find_relevant_procedures` (NO explicit `context_vec`, empty `query`)!
+        let forge_match = cortex
+            .cerebellum
+            .find_relevant_procedures(&cortex, &["ops".into()], &[], "", 5, forge.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            forge_match.procedures[0].id, proc_alpha.id,
+            "FORGE's trajectory peek must rank proc_alpha #1"
+        );
+
+        let hadron_match = cortex
+            .cerebellum
+            .find_relevant_procedures(&cortex, &["ops".into()], &[], "", 5, hadron.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            hadron_match.procedures[0].id, proc_beta.id,
+            "HADRON's isolated trajectory peek must rank proc_beta #1"
+        );
+
+        // Trigger a shocking RPE failure on `proc_alpha` while FORGE is in `ctx_alpha`
+        // (`actual 0.0 - p_win > 0.85 <= -0.65`) -> stamps `l5_rpe_alert = true` and demotes it!
+        cortex
+            .cerebellum
+            .record_outcome(&cortex, &proc_alpha.id.0, false, &forge)
+            .await
+            .unwrap();
+
+        // Seed telemetry fixtures on two isolated linkless targets (distinct vocabulary so `auto_link`
+        // does not create a stronger parallel edge alongside the nascent REM spines!):
+        // - 1 remaining nascent REM spine (`m_forge --0.28--> iso_splash`, `traversal_count == 0`, `last_traversed != None`)
+        // - 1 graduated REM spine (`m_forge --0.30--> iso_winner`, recalled into top-2 -> `l5_spine_ltp` in `audit_log`)
+        // - 1 `btsp_plateau` memory
+        let iso_splash = cortex
+            .remember(
+                "quasar77x silent splash candidate",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.25),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let iso_winner = cortex
+            .remember(
+                "pulsar88y bright target destination",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.92),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let now = Utc::now();
+        let mut nascent_rem = AssociativeLink::new(
+            m_forge.id.clone(),
+            iso_splash.id.clone(),
+            LinkType::Semantic,
+            0.28,
+        );
+        nascent_rem.last_traversed = Some(now);
+        nascent_rem.traversal_count = 0;
+
+        let mut graduating_spine = AssociativeLink::new(
+            m_forge.id.clone(),
+            iso_winner.id.clone(),
+            LinkType::Causal,
+            0.30,
+        );
+        graduating_spine.last_traversed = Some(now);
+        graduating_spine.traversal_count = 0;
+
+        cortex
+            .associate(m_forge.id.clone(), iso_splash.id.clone(), nascent_rem)
+            .await
+            .unwrap();
+        cortex
+            .associate(m_forge.id.clone(), iso_winner.id.clone(), graduating_spine)
+            .await
+            .unwrap();
+
+        // Recall top-2 with `ctx_alpha` + non-FTS query `"zircon99z"` so ONLY `m_forge` (`cos = 1.0`)
+        // is a Hop-0 seed, spreading into `iso_winner` (`salience = 0.92` > `iso_splash` `0.25`),
+        // graduating `graduating_spine` via waking LTP (`l5_spine_ltp` in `audit_log`)
+        // while BFS-splash protection leaves `nascent_rem` (`m_forge -> iso_splash`) nascent!
+        let (recalled, _) = cortex
+            .recall_with_embedding("zircon99z", Some(&ctx_alpha), 2, forge.clone())
+            .await
+            .unwrap();
+        assert!(
+            recalled.iter().any(|(n, _)| n.id == iso_winner.id),
+            "iso_winner must enter top-2 to graduate graduating_spine: {recalled:?}"
+        );
+
+        let mut btsp = cortex
+            .remember(
+                "BTSP flashbulb checkpoint for stats telemetry verification",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        btsp.metadata = json!({ "l5_plasticity": "btsp_plateau" });
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .update_memory(&btsp)
+            .await
+            .unwrap();
+
+        let stats = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .memory_stats()
+            .await
+            .unwrap();
+        assert_eq!(stats["l5"]["nascent_spines"], 1);
+        assert!(
+            stats["l5"]["mature_rem_spines"].as_i64().unwrap() >= 1,
+            "graduated spine must increment mature_rem_spines via audit_log: {stats}"
+        );
+        assert_eq!(stats["l5"]["btsp_memories"], 1);
+        assert_eq!(stats["l5"]["rpe_alerts"], 1);
+
+        // J-S5 Slint Observatory lock: every entry inside `by_type` MUST remain a strict `i64`!
+        let by_type = stats["by_type"].as_object().unwrap();
+        assert!(!by_type.is_empty());
+        for (k, v) in by_type {
+            assert!(
+                v.is_i64(),
+                "by_type[{k}] must remain strict i64 for ui-slint, got {v}"
+            );
+        }
+    }
+}
