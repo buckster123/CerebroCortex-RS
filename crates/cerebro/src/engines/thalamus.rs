@@ -221,6 +221,25 @@ impl GatingEngine {
         };
         0.5 + clamped * 2.5
     }
+
+    /// Bounded predictive-coding salience modulation (`RFC-JEPA-03` §1.2, `PF-06`):
+    /// `clamp(base_salience + kappa_sal * tanh(0.5 * z_surprise), 0.05, 1.0)`.
+    pub fn modulate_salience_with_surprise(
+        &self,
+        base_salience: f32,
+        surprise_z: f32,
+        surprise_gain: f32,
+    ) -> f32 {
+        let base = if base_salience.is_finite() {
+            base_salience
+        } else {
+            0.5
+        };
+        if !surprise_z.is_finite() || !surprise_gain.is_finite() {
+            return base.clamp(0.05, 1.0);
+        }
+        (base + surprise_gain * (0.5 * surprise_z).tanh()).clamp(0.05, 1.0)
+    }
 }
 
 #[cfg(test)]

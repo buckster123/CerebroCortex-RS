@@ -212,6 +212,33 @@ pub async fn assemble_bootstrap(
             ));
         }
 
+        // J3 (`RFC-JEPA-03` §2): append up to 2 anticipatory intentions matched via
+        // 1-step JEPA trajectory lookahead if not already listed above.
+        if cortex.jepa_config.enabled {
+            if let Ok(anticipated) = cortex
+                .prefrontal
+                .find_anticipatory_intentions(
+                    cortex,
+                    None,
+                    crate::engines::prefrontal::DEFAULT_ANTICIPATORY_THRESHOLD,
+                    2,
+                    &scope,
+                )
+                .await
+            {
+                for (n, sim) in anticipated {
+                    if emitted_ids.insert(n.id.clone()) {
+                        items.push(format!(
+                            "- (anticipated {:.2}, salience {:.2}) {}",
+                            sim,
+                            n.salience,
+                            truncate_block(&n.content, 240)
+                        ));
+                    }
+                }
+            }
+        }
+
         packer.pack("intentions", "## Open intentions", true, &items);
     }
 

@@ -11,11 +11,15 @@ use chrono::Utc;
 
 use crate::{
     activation::{actr_activation, recall_score, retrievability},
+    config::EMBEDDING_DIM,
     cortex::CerebroCortex,
+    jepa::{l2_normalize_checked, TransitionCondition},
     models::MemoryNode,
-    storage::ListFilter,
+    storage::{vector::cosine, ListFilter},
     types::{MemoryId, MemoryType, VisibilityScope},
 };
+
+pub const DEFAULT_ANTICIPATORY_THRESHOLD: f32 = 0.80;
 
 pub struct ExecutiveEngine;
 
@@ -151,6 +155,99 @@ impl ExecutiveEngine {
         node.tags.push("status:resolved".to_string());
         storage.sqlite.update_memory(&node).await?;
         Ok(node)
+    }
+
+    /// 1-step anticipatory prospective lookahead (`RFC-JEPA-03` §2):
+    /// evaluates active unresolved `MemoryType::Prospective` intentions in `scope` against
+    /// both current context (`current_vec` / working trajectory $\bar{s}_{\text{ctx}}$) and
+    /// 1-step `TemporalNext` Micro-JEPA predictions $\{\hat{s}_{t+1}^{(k)}\}$, surfacing
+    /// preconditions whose cosine match meets `threshold` (`>= 0.80` default).
+    pub async fn find_anticipatory_intentions(
+        &self,
+        cortex: &CerebroCortex,
+        current_vec: Option<&[f32]>,
+        threshold: f32,
+        limit: usize,
+        scope: &VisibilityScope,
+    ) -> Result<Vec<(MemoryNode, f32)>> {
+        if limit == 0 || !cortex.jepa_config.enabled {
+            return Ok(Vec::new());
+        }
+
+        let now = Utc::now();
+        let traj_ctx = cortex
+            .trajectory
+            .lock()
+            .expect("trajectory mutex poisoned")
+            .context_vector(&scope.agent_id, now, EMBEDDING_DIM);
+
+        let cur_norm = current_vec.and_then(|v| {
+            if v.len() == EMBEDDING_DIM {
+                l2_normalize_checked(v)
+            } else {
+                None
+            }
+        });
+
+        let jepa_state = cortex
+            .jepa_snapshot()
+            .ready_associative(cortex.jepa_config.min_steps);
+
+        let mut probes: Vec<Vec<f32>> = Vec::new();
+        if let Some(ref c) = cur_norm {
+            probes.push(c.clone());
+            if let Some(ref st) = jepa_state {
+                probes.extend(st.predictor.predict(c, TransitionCondition::TemporalNext));
+            }
+        }
+        if let Some(ref ctx) = traj_ctx {
+            probes.push(ctx.clone());
+            if let Some(ref st) = jepa_state {
+                probes.extend(st.predictor.predict(ctx, TransitionCondition::TemporalNext));
+            }
+        }
+        if probes.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let candidates = self.list_intentions(cortex, 0.0, 100, scope).await?;
+        let active: Vec<MemoryNode> = candidates
+            .into_iter()
+            .filter(|n| !n.tags.iter().any(|t| t == "undo_snapshot"))
+            .collect();
+        if active.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let ids: Vec<MemoryId> = active.iter().map(|n| n.id.clone()).collect();
+        let embs = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_embeddings_by_ids(&ids, EMBEDDING_DIM)
+            .await?;
+
+        let mut matched: Vec<(MemoryNode, f32)> = Vec::new();
+        for node in active {
+            let Some(raw_emb) = embs.get(&node.id) else {
+                continue;
+            };
+            let Some(s_intent) = l2_normalize_checked(raw_emb) else {
+                continue;
+            };
+            let best_sim = probes
+                .iter()
+                .map(|p| cosine(p, &s_intent))
+                .fold(f32::NEG_INFINITY, f32::max);
+            if best_sim.is_finite() && best_sim >= threshold {
+                matched.push((node, best_sim));
+            }
+        }
+
+        matched.sort_by(|a, b| b.1.total_cmp(&a.1));
+        matched.truncate(limit);
+        Ok(matched)
     }
 }
 

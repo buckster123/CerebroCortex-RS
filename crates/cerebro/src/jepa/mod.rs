@@ -1,6 +1,7 @@
 pub mod codec;
 pub mod loss;
 pub mod mlp;
+pub mod trajectory;
 
 use std::sync::Arc;
 
@@ -9,6 +10,10 @@ pub use loss::{
     compute_batch_loss_and_grads, train_epochs, LossConfig, TrainBurstSummary, TrainSample,
 };
 pub use mlp::{AdamW, ForwardCache, MicroJepaPredictor, ARCH_VERSION_ASSOCIATIVE};
+pub use trajectory::{
+    compute_surprise_z, TrajectoryBuffer, SURPRISE_VAR_FLOOR, TRAJECTORY_MAX_AGE_SECS,
+    TRAJECTORY_MIN_CTX_NORM, TRAJECTORY_TAU_SECS, TRAJECTORY_WINDOW,
+};
 
 pub const MODEL_KEY_ASSOCIATIVE: &str = "associative_v1";
 pub const MODEL_KEY_CEREBELLUM: &str = "cerebellum_v1";
