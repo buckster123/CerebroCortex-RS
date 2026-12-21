@@ -358,8 +358,11 @@ pub fn vec_to_blob(v: &[f32]) -> Vec<u8> {
 
 /// Deserialize little-endian bytes back to f32 slice.
 pub fn blob_to_vec(blob: &[u8]) -> Vec<f32> {
-    blob.chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    blob.as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes)
         .collect()
 }
 
