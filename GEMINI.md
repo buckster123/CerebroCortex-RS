@@ -28,7 +28,8 @@ crates/
   cerebro-cli/      # `cerebro` — clap CLI for terminal inspection & administration
 ui-web/             # Lucida 5-lens web observatory (vanilla Canvas2D/JS/CSS, zero build step)
 ui-slint/           # `cerebro-ui` — native Slint mirror of Lucida (Atlas + Thought + Dashboard)
-  docs/CHARTER.md     # Binding decisions D1-D16, scope fence, license & storage locks
+site/               # GitHub Pages Lucida showcase (`index.html` + `telemetry.json`)
+docs/CHARTER.md     # Binding decisions D1-D16, scope fence, license & storage locks
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching any subsystem
 ARCHITECTURE.md     # Cognitive model, storage schema, engine pipeline, 8-phase dream reference
 BACKLOG.md          # Active slice ledger (S0..S2d remediation + J0..J4 Micro-JEPA + L0..L4 Layer-5)
@@ -76,6 +77,7 @@ Backup, install & live smoke commands:
 ```bash
 ./scripts/backup-cerebro.sh --tag pre-work
 ./scripts/install-local.sh --check
+./scripts/telemetry-snapshot.sh --milestone "Week-1 Check" --note "Live JEPA/L5 stats"
 printf '{"jsonrpc":"2.0","id":0,"method":"server/discover","params":{}}\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n' | cargo run -q -p cerebro-mcp
 ```
 *(Remember: `~/.gemini/config/mcp_config.json` runs `target/release/cerebro-mcp`, `PATH` resolves `~/.local/bin/cerebro-mcp`, and `agentd` runs `/usr/local/bin/cerebro-{mcp,api}` — run `./scripts/install-local.sh` after MCP/daemon edits so callers don't hit stale binaries!)*

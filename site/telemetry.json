@@ -1,0 +1,74 @@
+{
+  "updated_at": "2026-12-21T09:20:50Z",
+  "brain_label": "FORGE Colony Workstation Brain",
+  "hardware_bench": "AMD Ryzen AI 5 340 (Pure-Rust CPU, f32, $0 API)",
+  "headline": {
+    "mcp_tools": 67,
+    "passing_tests": 338,
+    "nano_rss_mb": 23,
+    "standard_rss_mb": 275,
+    "jepa_forward_us": 736.6,
+    "cerebellum_forward_us": 57.9,
+    "jepa_epoch64_ms": 76.7,
+    "sws_1024_train_s": 3.57
+  },
+  "latest_brain": {
+    "total_memories": 1356,
+    "total_links": 18819,
+    "by_type": {
+      "episodic": 734,
+      "semantic": 273,
+      "prospective": 191,
+      "procedural": 154,
+      "affective": 3,
+      "schematic": 1
+    },
+    "jepa": {
+      "model_key": "associative_v1",
+      "embed_model_id": "BAAI/bge-small-en-v1.5",
+      "embed_dim": 384,
+      "step_count": 96,
+      "maturity_target": 64,
+      "batch_loss": 1.630,
+      "ema_loss": 1.932,
+      "ema_surprise": 0.667,
+      "std_surprise": 0.068,
+      "blob_mib": 5.08,
+      "procedure_outcomes": 1
+    },
+    "l5": {
+      "nascent_spines": 0,
+      "mature_rem_spines": 0,
+      "btsp_memories": 0,
+      "rpe_alerts": 0
+    }
+  },
+  "history": [
+    {
+      "date": "2026-12-21",
+      "milestone": "Day-0 Cycle 1 (Cold Boot)",
+      "memories": 1356,
+      "links": 18819,
+      "jepa_steps": 48,
+      "batch_loss": 2.062,
+      "ema_loss": 2.062,
+      "surprise": "0.657 ± 0.071",
+      "spines": "0 / 0",
+      "btsp_rpe": "0 / 0",
+      "note": "First 1,024-pair graph harvest + 3 consolidated episodes (3.68 s CPU)"
+    },
+    {
+      "date": "2026-12-21",
+      "milestone": "Day-0 Cycle 2 (≥64 Mature)",
+      "memories": 1356,
+      "links": 18819,
+      "jepa_steps": 96,
+      "batch_loss": 1.630,
+      "ema_loss": 1.932,
+      "surprise": "0.667 ± 0.068",
+      "spines": "0 / 0",
+      "btsp_rpe": "0 / 0",
+      "note": "-20.9% batch InfoNCE loss; crossed 64-step maturity gate; eta_rem=1.29 minted 0 spurious bridges"
+    }
+  ]
+}
