@@ -67,6 +67,8 @@ pub struct CerebroCortex {
     pub vision_embed: bool,
     /// Micro-JEPA runtime configuration (`RFC-JEPA-04` §3).
     pub jepa_config: crate::config::JepaConfig,
+    /// Layer-5 pyramidal cortical integration configuration (`L0..L4`, `D16`).
+    pub l5_config: crate::config::L5Config,
     /// Lock-free Micro-JEPA model snapshot (`PF-07` — nanosecond `Arc::clone`, never held across `.await`).
     pub jepa: std::sync::RwLock<Arc<crate::jepa::JepaRegistry>>,
     /// Per-agent $W=4$ working trajectory ring buffer for predictive-coding surprise & lookahead (`J3`, `J-M5`).
@@ -86,12 +88,25 @@ pub struct CerebroCortex {
 impl CerebroCortex {
     pub async fn new(config: Config) -> Result<Self> {
         let jepa_config = crate::config::JepaConfig::from_env(&config.embed_model);
-        Self::new_with_jepa(config, jepa_config).await
+        let l5_config = crate::config::L5Config::from_env(&config.embed_model);
+        Self::new_with_jepa_and_l5(config, jepa_config, l5_config).await
     }
 
     pub async fn new_with_jepa(
         config: Config,
         jepa_config: crate::config::JepaConfig,
+    ) -> Result<Self> {
+        let l5_config = crate::config::L5Config {
+            enabled: jepa_config.enabled,
+            ..crate::config::L5Config::default()
+        };
+        Self::new_with_jepa_and_l5(config, jepa_config, l5_config).await
+    }
+
+    pub async fn new_with_jepa_and_l5(
+        config: Config,
+        jepa_config: crate::config::JepaConfig,
+        l5_config: crate::config::L5Config,
     ) -> Result<Self> {
         let vision_embed = vision_embed_enabled(&config);
         let storage = StorageCoordinator::new(&config).await?;
@@ -100,6 +115,7 @@ impl CerebroCortex {
             storage: Arc::new(RwLock::new(storage)),
             vision_embed,
             jepa_config,
+            l5_config,
             jepa: std::sync::RwLock::new(Arc::new(initial_jepa)),
             trajectory: std::sync::Mutex::new(crate::jepa::TrajectoryBuffer::new()),
             thalamus: GatingEngine::new(),

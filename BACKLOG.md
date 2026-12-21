@@ -33,7 +33,19 @@
 | **`J1`** | `feat/jepa-core-and-storage` | Pure-Rust `crates/cerebro/src/jepa/` (`MicroJepaPredictor`, centered LayerNorm `J-M4`, leaky WTA + $m_{\text{div}}=0.85$ `J-M2`, max-logit InfoNCE `J-M1`, clamped L2 Jacobian `J-M3`, AdamW, `CJEP` codec), idempotent `jepa_models` table, unified `StorageCoordinator` `data_version` + `step_count` hot-reload (`J-S1`), `criterion` bench, finite-diff grad-check & multi-head branching tests. | ✅ Merged (#39) |
 | **`J2`** | `feat/jepa-inward-recall-and-offline-rem` | `VectorStore::search_by_vector` + batched `get_embeddings_by_ids` (`PF-05`); consolidated-aware Dream Phase 1 `associative_v1` replay training (`PF-02`); dual-channel phantom-hop recall with $\gamma_{\text{mat}}$-discounted spreading seeds (`J-S2`) and $\ln(B_{\text{eff}})$ maturity scaling (`J-S3`); zero-LLM Offline Dream Phase 8 REM (`layer != 'sensory'` + `last_traversed: Some(now)`, `PF-03`). | ✅ Merged (#40) |
 | **`J3`** | `feat/jepa-predictive-salience-and-intentions` | Per-agent $W=4$ working-trajectory ring buffer (`Δt <= 1800s`, $\sigma_e \ge 0.05$ floor, `J-M5`); post-embed `$z_{\text{surprise}}$` salience/arousal modulation respecting explicit caller `salience` and re-deriving `layer`/FSRS stability (`PF-06`); 1-step anticipatory intentions in `ExecutiveEngine`. | ✅ Merged (#41) |
-| **`J4`** | `feat/jepa-cerebellum-and-observatory` | `procedure_outcomes` supervision table (`J-S4`) + BCE-with-logits `cerebellum_v1` (`J-M6`) trained in Dream skill competition and blended in `ProceduralEngine::find_relevant_procedures`; optional `vision_bridge_v1` ($384 \rightarrow 512$ join over `vision_embeddings`, `PF-09`); additive Lucida telemetry (`J-S5`). | ✅ Verified |
+| **`J4`** | `feat/jepa-cerebellum-and-observatory` | `procedure_outcomes` supervision table (`J-S4`) + BCE-with-logits `cerebellum_v1` (`J-M6`) trained in Dream skill competition and blended in `ProceduralEngine::find_relevant_procedures`; optional `vision_bridge_v1` ($384 \rightarrow 512$ join over `vision_embeddings`, `PF-09`); additive Lucida telemetry (`J-S5`). | ✅ Merged (#42) |
+
+---
+
+## Phase D — Layer-5 Pyramidal Cortical Integration (`L0` – `L4`, `D16`)
+
+| Slice | Branch | Core Capability & Verified Safeguards | Status |
+| :--- | :--- | :--- | :---: |
+| **`L0`** | `feat/l5-config-trajectory-peek-and-apical-math` | `L5Config` (`CEREBRO_L5_*` env knobs), side-effect-free `TrajectoryBuffer::peek_context_vector(&self, ...)`, pure two-compartment `apical_burst_multiplier` (`activation/l5.rs`, exact `1.0` below `basal_floor` anti-hallucination gate), and `CHARTER.md` `D16`. | ✅ Verified |
+| **`L1`** | `feat/l5-waking-apical-basal-recall` | Scoped apical tuft context bundle ($A_{\text{traj}}$ cold/mature blend + $A_{\text{goal}}$ open `Prospective` embeddings), unclamped monotonic sort $S_{\text{base}} \cdot g_{\text{L5}}$ $\rightarrow$ `[0.0, 1.0]` wire clamp, and additive `RecallTrace.apical_bursts` (`J-S5`). | ⏳ Queued |
+| **`L2`** | `feat/l5-two-stage-spines-and-adaptive-rem` | Zero-DDL `AssociativeLink::is_nascent_spine()`, post-`top-k` 2-hop-assist waking spine-head LTP + BFS-splash protection + `l5_spine_ltp` audit provenance, `GraphStore` swap-safe edge helpers, 7-day nascent-spine turnover in Dream Exec #7 `pruning`, and adaptive hyper-associative 3-hop REM ($\eta_{\text{rem}}$) + unvisited-tail budget fallback in Exec #8 `rem_recombination`. | ⏳ Queued |
+| **`L3`** | `feat/l5-btsp-plateau-and-procedural-rpe` | Trial-1 BTSP plateau switch (`LongTerm` + `3.5x` FSRS stability when `surprise_z >= 2.5` & `arousal >= 0.65`, respecting explicit caller `salience`) and signed `cerebellum_v1` procedural RPE ($\delta_{\text{rpe}}$ breakthrough boost & incumbent `l5_rpe_alert` lapse). | ⏳ Queued |
+| **`L4`** | `feat/l5-it-pt-bootstrap-routing-and-telemetry` | Transparent trajectory peek in `find_relevant_procedures` (`D3`), ~30% reserved PT Action-Directive budget (`H-13` `0.62` foreign cosine floor) vs. IT World Context + additive `"l5_routing"` in `cognitive_bootstrap`, and top-level `/stats.l5` telemetry (`J-S5`). | ⏳ Queued |
 
 ---
 

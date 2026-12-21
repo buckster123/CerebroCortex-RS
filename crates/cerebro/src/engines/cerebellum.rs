@@ -312,7 +312,7 @@ impl ProceduralEngine {
                         .trajectory
                         .lock()
                         .expect("trajectory mutex poisoned")
-                        .context_vector(&scope.agent_id, Utc::now(), dim)
+                        .peek_context_vector(&scope.agent_id, Utc::now(), dim)
                 })
             };
 
@@ -452,7 +452,7 @@ impl ProceduralEngine {
                 .trajectory
                 .lock()
                 .expect("trajectory mutex poisoned")
-                .context_vector(&scope.agent_id, Utc::now(), EMBEDDING_DIM),
+                .peek_context_vector(&scope.agent_id, Utc::now(), EMBEDDING_DIM),
         };
         if let Err(e) = storage
             .sqlite

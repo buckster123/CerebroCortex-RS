@@ -179,7 +179,7 @@ impl ExecutiveEngine {
             .trajectory
             .lock()
             .expect("trajectory mutex poisoned")
-            .context_vector(&scope.agent_id, now, EMBEDDING_DIM);
+            .peek_context_vector(&scope.agent_id, now, EMBEDDING_DIM);
 
         let cur_norm = current_vec.and_then(|v| {
             if v.len() == EMBEDDING_DIM {

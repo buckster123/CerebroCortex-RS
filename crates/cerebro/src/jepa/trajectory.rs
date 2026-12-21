@@ -53,39 +53,23 @@ impl TrajectoryBuffer {
         }
         let q = self.by_agent.get_mut(agent)?;
         evict_expired(q, now);
-        if q.is_empty() {
-            return None;
-        }
+        compute_weighted_context(q, now, expected_dim)
+    }
 
-        let mut acc = vec![0.0f32; expected_dim];
-        let mut any = false;
-        for (ts, vec) in q.iter() {
-            if vec.len() != expected_dim {
-                continue;
-            }
-            let dt = (now - *ts).num_seconds().max(0) as f32;
-            let w = (-dt / TRAJECTORY_TAU_SECS).exp();
-            if !w.is_finite() || w <= 0.0 {
-                continue;
-            }
-            for (dst, &src) in acc.iter_mut().zip(vec.iter()) {
-                *dst += w * src;
-            }
-            any = true;
-        }
-        if !any {
+    /// Side-effect-free read of `agent`'s live working-trajectory context vector
+    /// $\bar{s}_{\text{ctx}}$ (`L0` — filters `<= 1800s` with $\tau = 300\text{s}$ exponential
+    /// decay without mutating the `VecDeque`).
+    pub fn peek_context_vector(
+        &self,
+        agent: &Option<AgentId>,
+        now: DateTime<Utc>,
+        expected_dim: usize,
+    ) -> Option<Vec<f32>> {
+        if expected_dim == 0 {
             return None;
         }
-
-        let norm = acc.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if !norm.is_finite() || norm < TRAJECTORY_MIN_CTX_NORM {
-            return None;
-        }
-        let inv = 1.0 / norm;
-        for x in &mut acc {
-            *x *= inv;
-        }
-        Some(acc)
+        let q = self.by_agent.get(agent)?;
+        compute_weighted_context(q, now, expected_dim)
     }
 
     /// Push a sanitized unit-norm embedding into `agent`'s $W=4$ ring buffer,
@@ -128,6 +112,49 @@ impl TrajectoryBuffer {
 
 fn evict_expired(q: &mut VecDeque<TrajectoryEntry>, now: DateTime<Utc>) {
     q.retain(|(ts, _)| (now - *ts).num_seconds() <= TRAJECTORY_MAX_AGE_SECS);
+}
+
+fn compute_weighted_context(
+    q: &VecDeque<TrajectoryEntry>,
+    now: DateTime<Utc>,
+    expected_dim: usize,
+) -> Option<Vec<f32>> {
+    if q.is_empty() {
+        return None;
+    }
+    let mut acc = vec![0.0f32; expected_dim];
+    let mut any = false;
+    for (ts, vec) in q.iter() {
+        if vec.len() != expected_dim {
+            continue;
+        }
+        let age = (now - *ts).num_seconds();
+        if age > TRAJECTORY_MAX_AGE_SECS {
+            continue;
+        }
+        let dt = age.max(0) as f32;
+        let w = (-dt / TRAJECTORY_TAU_SECS).exp();
+        if !w.is_finite() || w <= 0.0 {
+            continue;
+        }
+        for (dst, &src) in acc.iter_mut().zip(vec.iter()) {
+            *dst += w * src;
+        }
+        any = true;
+    }
+    if !any {
+        return None;
+    }
+
+    let norm = acc.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if !norm.is_finite() || norm < TRAJECTORY_MIN_CTX_NORM {
+        return None;
+    }
+    let inv = 1.0 / norm;
+    for x in &mut acc {
+        *x *= inv;
+    }
+    Some(acc)
 }
 
 /// Evaluate 1-step `TemporalNext` prediction error $e_t \in [0, 2]$ and standardized
@@ -223,5 +250,33 @@ mod tests {
         buf.push(agent.clone(), now, &neg);
         // Exact equal-timestamp antipodal vectors cancel below TRAJECTORY_MIN_CTX_NORM (`J-M5`).
         assert!(buf.context_vector(&agent, now, 8).is_none());
+    }
+
+    #[test]
+    fn peek_context_vector_matches_context_vector_without_mutating_deque() {
+        let mut buf = TrajectoryBuffer::new();
+        let agent = Some(AgentId("FORGE".into()));
+        let t0 = Utc::now();
+
+        // Insert 2 entries at t0, then query at t0 + 1900s after adding a fresh entry manually:
+        buf.push(agent.clone(), t0, &axis(8, 0));
+        let fresh_ts = t0 + Duration::seconds(1000);
+        buf.push(agent.clone(), fresh_ts, &axis(8, 1));
+
+        // At t0 + 1900s, the first entry is 1900s old (> 1800s) and the second is 900s old (<= 1800s).
+        let query_now = t0 + Duration::seconds(1900);
+        let raw_len_before = buf.by_agent.get(&agent).unwrap().len();
+        assert_eq!(raw_len_before, 2);
+
+        let peeked = buf.peek_context_vector(&agent, query_now, 8).unwrap();
+        // Deque is strictly un-mutated by `peek_context_vector`.
+        assert_eq!(buf.by_agent.get(&agent).unwrap().len(), 2);
+        // Expired axis 0 was ignored; only axis 1 contributes.
+        assert_eq!(peeked[0], 0.0);
+        assert!((peeked[1] - 1.0).abs() < 1e-5);
+
+        let mutated = buf.context_vector(&agent, query_now, 8).unwrap();
+        assert_eq!(peeked, mutated);
+        assert_eq!(buf.by_agent.get(&agent).unwrap().len(), 1);
     }
 }
