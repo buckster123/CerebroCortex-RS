@@ -128,6 +128,20 @@ impl AffectEngine {
         node.salience = (node.salience + salience_adj).clamp(0.1, 1.0);
         node
     }
+
+    /// Bounded predictive-coding arousal boost (`RFC-JEPA-03` §1.2):
+    /// `clamp(base_arousal + 0.15 * max(0.0, z_surprise), 0.0, 1.0)`.
+    pub fn modulate_arousal_with_surprise(&self, base_arousal: f32, surprise_z: f32) -> f32 {
+        let base = if base_arousal.is_finite() {
+            base_arousal
+        } else {
+            0.3
+        };
+        if !surprise_z.is_finite() {
+            return base.clamp(0.0, 1.0);
+        }
+        (base + 0.15 * surprise_z.max(0.0)).clamp(0.0, 1.0)
+    }
 }
 
 #[cfg(test)]

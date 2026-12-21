@@ -3897,3 +3897,314 @@ mod jepa_j2_recall_and_rem {
         assert!((minted.weight - 0.28).abs() < 1e-5);
     }
 }
+
+// ============================================================================
+// Gate J3: Predictive-Coding Surprise (`thalamus`/`amygdala`) & Anticipatory Intentions (`prefrontal`)
+// ============================================================================
+mod jepa_j3_surprise_and_intentions {
+    use cerebro::{
+        config::{Config, JepaConfig, EMBEDDING_DIM},
+        types::{AgentId, MemoryType, Visibility, VisibilityScope},
+        CerebroCortex,
+    };
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    fn unit_axis(axis: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; EMBEDDING_DIM];
+        v[axis] = 1.0;
+        v
+    }
+
+    async fn install_trained_temporal_predictor(
+        cortex: &CerebroCortex,
+        from_vec: &[f32],
+        to_vec: &[f32],
+    ) {
+        let mut pred = cerebro::jepa::MicroJepaPredictor::new_default(2026);
+        let mut samples = Vec::new();
+        samples.push(
+            cerebro::jepa::TrainSample::sanitized(
+                from_vec,
+                cerebro::jepa::TransitionCondition::TemporalNext,
+                to_vec,
+                1.5,
+                EMBEDDING_DIM,
+            )
+            .unwrap(),
+        );
+        for i in 0..10 {
+            let d1 = unit_axis(20 + i);
+            let d2 = unit_axis(40 + i);
+            samples.push(
+                cerebro::jepa::TrainSample::sanitized(
+                    &d1,
+                    cerebro::jepa::TransitionCondition::TemporalNext,
+                    &d2,
+                    0.8,
+                    EMBEDDING_DIM,
+                )
+                .unwrap(),
+            );
+        }
+        cerebro::jepa::train_epochs(&mut pred, &samples, 160, 11, 8e-3, 1e-4, 99).unwrap();
+
+        let best_cos = pred
+            .predict(from_vec, cerebro::jepa::TransitionCondition::TemporalNext)
+            .iter()
+            .map(|h| cerebro::storage::vector::cosine(h, to_vec))
+            .fold(-1.0f32, f32::max);
+        assert!(
+            best_cos >= 0.88,
+            "temporal predictor must converge >= 0.88, got {best_cos:.4}"
+        );
+
+        let rec = cerebro::jepa::JepaModelRecord {
+            model_key: cerebro::jepa::MODEL_KEY_ASSOCIATIVE.to_string(),
+            embed_model_id: cerebro::config::EMBED_MODEL.to_string(),
+            embed_dim: EMBEDDING_DIM,
+            arch_version: cerebro::jepa::ARCH_VERSION_ASSOCIATIVE,
+            step_count: 150,
+            ema_loss: 0.5,
+            ema_surprise: 0.18,
+            var_surprise: 0.01,
+            weights_blob: pred.to_cjep_bytes(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .save_jepa_model(&rec)
+            .await
+            .unwrap();
+        cortex
+            .publish_associative_jepa(
+                cerebro::jepa::AssociativeJepaState::from_record(&rec).unwrap(),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn jepa_surprise_salience() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("jepa_surprise.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 32,
+            surprise_gain: 0.18,
+            ..JepaConfig::default()
+        };
+        let cortex = CerebroCortex::new_with_jepa(cfg, jepa_cfg).await.unwrap();
+        let scope_pred = VisibilityScope::for_agent(AgentId("AGENT_PRED".into()));
+        let scope_anom = VisibilityScope::for_agent(AgentId("AGENT_ANOM".into()));
+
+        let ctx_vec = unit_axis(0);
+        let expected_next = unit_axis(1);
+        let anomalous_vec = unit_axis(2);
+        install_trained_temporal_predictor(&cortex, &ctx_vec, &expected_next).await;
+
+        // Warm up 4 predictable trajectory steps for both agents.
+        for idx in 0..4 {
+            cortex
+                .remember_with_embedding(
+                    format!("routine pipeline stage checkpoint {idx} alpha"),
+                    Some(MemoryType::Episodic),
+                    None,
+                    None,
+                    scope_pred.clone(),
+                    ctx_vec.clone(),
+                )
+                .await
+                .unwrap();
+            cortex
+                .remember_with_embedding(
+                    format!("routine pipeline stage checkpoint {idx} beta"),
+                    Some(MemoryType::Episodic),
+                    None,
+                    None,
+                    scope_anom.clone(),
+                    ctx_vec.clone(),
+                )
+                .await
+                .unwrap();
+        }
+
+        // Identical neutral vocabulary & length so Thalamus/Amygdala text heuristics match 1:1.
+        let predictable = cortex
+            .remember_with_embedding(
+                "neutral routine telemetry reading alpha",
+                Some(MemoryType::Episodic),
+                None,
+                None,
+                scope_pred.clone(),
+                expected_next.clone(),
+            )
+            .await
+            .unwrap();
+        let anomalous = cortex
+            .remember_with_embedding(
+                "neutral routine telemetry reading omega",
+                Some(MemoryType::Episodic),
+                None,
+                None,
+                scope_anom.clone(),
+                anomalous_vec.clone(),
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            anomalous.salience > predictable.salience + 0.12,
+            "anomalous input must earn measurably higher salience: anom={} vs pred={}",
+            anomalous.salience,
+            predictable.salience
+        );
+        assert!(
+            anomalous.emotional_intensity > predictable.emotional_intensity + 0.20,
+            "anomalous input must earn higher arousal: anom={} vs pred={}",
+            anomalous.emotional_intensity,
+            predictable.emotional_intensity
+        );
+        assert!(
+            anomalous.strength.stability > predictable.strength.stability,
+            "PF-06: higher surprise salience must re-derive stronger initial FSRS stability"
+        );
+        let z_anom = anomalous.metadata["jepa_surprise_z"].as_f64().unwrap();
+        let z_pred = predictable.metadata["jepa_surprise_z"].as_f64().unwrap();
+        assert!(
+            z_anom > 1.5 && z_pred < 0.0,
+            "z_anom={z_anom}, z_pred={z_pred}"
+        );
+
+        // PF-06: explicit caller salience MUST be preserved verbatim even under high surprise!
+        let explicit = cortex
+            .remember_with_embedding(
+                "neutral routine telemetry reading explicit pin",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.42),
+                scope_anom,
+                anomalous_vec,
+            )
+            .await
+            .unwrap();
+        assert!(
+            (explicit.salience - 0.42).abs() < 1e-5,
+            "PF-06: explicit caller salience must never be overwritten by JEPA surprise"
+        );
+    }
+
+    #[tokio::test]
+    async fn jepa_anticipatory_intentions_and_scope_isolation() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("jepa_intentions.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 32,
+            ..JepaConfig::default()
+        };
+        let cortex = CerebroCortex::new_with_jepa(cfg, jepa_cfg).await.unwrap();
+        let bob = VisibilityScope::for_agent(AgentId("BOB".into()));
+        let alice = VisibilityScope::for_agent(AgentId("ALICE".into()));
+
+        let pre_deploy_vec = unit_axis(0);
+        let deploy_target_vec = unit_axis(1);
+        install_trained_temporal_predictor(&cortex, &pre_deploy_vec, &deploy_target_vec).await;
+
+        // Unresolved precondition intention at `deploy_target_vec` (`salience = 0.38`, below static 0.50 bootstrap floor).
+        let active_intent = cortex
+            .prefrontal
+            .store_intention(
+                &cortex,
+                "rotate production gateway certificate before deployment",
+                vec![],
+                0.38,
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+        // Resolved decoy also at `deploy_target_vec` — must NOT surface.
+        let resolved_decoy = cortex
+            .prefrontal
+            .store_intention(
+                &cortex,
+                "already completed staging smoke checklist item",
+                vec![],
+                0.90,
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+        cortex
+            .prefrontal
+            .resolve_intention(&cortex, &resolved_decoy.id.0, &bob)
+            .await
+            .unwrap();
+        // Alice's Private intention also at `deploy_target_vec` — must NEVER leak to Bob!
+        let alice_private = cortex
+            .remember_with_visibility(
+                "alice private prospective audit checklist item",
+                Some(MemoryType::Prospective),
+                Some(vec!["intention".into()]),
+                Some(0.95),
+                alice,
+                Some(Visibility::Private),
+            )
+            .await
+            .unwrap();
+
+        {
+            let storage = cortex.storage.read().await;
+            for id in [&active_intent.id, &resolved_decoy.id, &alice_private.id] {
+                storage
+                    .vector
+                    .store_raw_embedding(id, &deploy_target_vec)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        // Bob is currently at `pre_deploy_vec` (`cos(pre_deploy_vec, deploy_target_vec) == 0.0`!).
+        cortex
+            .remember_with_embedding(
+                "finished pre-flight staging build verification",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.7),
+                bob.clone(),
+                pre_deploy_vec,
+            )
+            .await
+            .unwrap();
+
+        let anticipated = cortex
+            .prefrontal
+            .find_anticipatory_intentions(&cortex, None, 0.80, 5, &bob)
+            .await
+            .unwrap();
+        assert_eq!(anticipated.len(), 1);
+        assert_eq!(anticipated[0].0.id, active_intent.id);
+        assert!(anticipated[0].1 >= 0.85);
+
+        // Also verify `cognitive_bootstrap` surfaces the 1-step anticipated precondition!
+        let boot = cerebro::bootstrap::assemble_bootstrap(&cortex, "", "standard", 2000, bob)
+            .await
+            .unwrap();
+        let block = boot["assembled_block"].as_str().unwrap_or("");
+        assert!(
+            block.contains("rotate production gateway certificate"),
+            "bootstrap must surface 1-step anticipated intention; got:\n{block}"
+        );
+        assert!(!block.contains("alice private"));
+    }
+}

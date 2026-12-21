@@ -69,6 +69,8 @@ pub struct CerebroCortex {
     pub jepa_config: crate::config::JepaConfig,
     /// Lock-free Micro-JEPA model snapshot (`PF-07` — nanosecond `Arc::clone`, never held across `.await`).
     pub jepa: std::sync::RwLock<Arc<crate::jepa::JepaRegistry>>,
+    /// Per-agent $W=4$ working trajectory ring buffer for predictive-coding surprise & lookahead (`J3`, `J-M5`).
+    pub trajectory: std::sync::Mutex<crate::jepa::TrajectoryBuffer>,
     // Engines
     pub thalamus: GatingEngine,
     pub amygdala: AffectEngine,
@@ -99,6 +101,7 @@ impl CerebroCortex {
             vision_embed,
             jepa_config,
             jepa: std::sync::RwLock::new(Arc::new(initial_jepa)),
+            trajectory: std::sync::Mutex::new(crate::jepa::TrajectoryBuffer::new()),
             thalamus: GatingEngine::new(),
             amygdala: AffectEngine::new(),
             temporal: SemanticEngine::new(),
@@ -167,7 +170,107 @@ impl CerebroCortex {
         scope: VisibilityScope,
         visibility: Option<Visibility>,
     ) -> Result<MemoryNode> {
-        let content = content.into();
+        self.remember_inner(
+            content.into(),
+            memory_type,
+            tags,
+            salience,
+            scope,
+            (visibility, None),
+        )
+        .await
+    }
+
+    /// `remember` with a caller-supplied embedding (offline / deterministic synthetic tests).
+    /// Runs the exact same predictive-coding trajectory & surprise pipeline as live `fastembed`.
+    pub async fn remember_with_embedding(
+        &self,
+        content: impl Into<String>,
+        memory_type: Option<MemoryType>,
+        tags: Option<Vec<String>>,
+        salience: Option<f32>,
+        scope: VisibilityScope,
+        embedding: Vec<f32>,
+    ) -> Result<MemoryNode> {
+        self.remember_inner(
+            content.into(),
+            memory_type,
+            tags,
+            salience,
+            scope,
+            (None, Some(embedding)),
+        )
+        .await
+    }
+
+    /// Observe `raw_emb` in the agent's $W=4$ working trajectory ring buffer and, when
+    /// `associative_v1` is mature, apply predictive-coding surprise modulation (`PF-06`, `J-M5`).
+    pub fn observe_trajectory_and_apply_surprise(
+        &self,
+        node: &mut MemoryNode,
+        raw_emb: &[f32],
+        explicit_salience: Option<f32>,
+        now: chrono::DateTime<Utc>,
+    ) -> Option<f32> {
+        if !self.jepa_config.enabled {
+            return None;
+        }
+        let dim = crate::config::EMBEDDING_DIM;
+        let (s_ctx, s_t) = {
+            let mut traj = self.trajectory.lock().expect("trajectory mutex poisoned");
+            let ctx = traj.context_vector(&node.agent_id, now, dim);
+            let st = traj.push(node.agent_id.clone(), now, raw_emb);
+            (ctx, st)
+        };
+
+        let jepa_state = self
+            .jepa_snapshot()
+            .ready_associative(self.jepa_config.min_steps)?;
+        let (ctx_vec, cur_vec) = (s_ctx?, s_t?);
+        let (err, z) = crate::jepa::compute_surprise_z(&jepa_state, &ctx_vec, &cur_vec)?;
+
+        self.trajectory
+            .lock()
+            .expect("trajectory mutex poisoned")
+            .note_surprise(z);
+
+        // PF-06: preserve explicit caller salience verbatim; otherwise modulate salience
+        // and re-derive initial layer + FSRS stability.
+        if explicit_salience.is_none() {
+            node.salience = self.thalamus.modulate_salience_with_surprise(
+                node.salience,
+                z,
+                self.jepa_config.surprise_gain,
+            );
+            node.layer = self.thalamus.assign_layer(node.salience, node.memory_type);
+            node.strength.stability = self.thalamus.initial_stability(node.salience);
+        }
+        node.emotional_intensity = self
+            .amygdala
+            .modulate_arousal_with_surprise(node.emotional_intensity, z);
+
+        if let serde_json::Value::Object(ref mut map) = node.metadata {
+            let z_round = (z * 1000.0).round() / 1000.0;
+            let e_round = (err * 1000.0).round() / 1000.0;
+            map.insert("jepa_surprise_z".to_string(), serde_json::json!(z_round));
+            map.insert(
+                "jepa_prediction_error".to_string(),
+                serde_json::json!(e_round),
+            );
+        }
+        Some(z)
+    }
+
+    async fn remember_inner(
+        &self,
+        content: String,
+        memory_type: Option<MemoryType>,
+        tags: Option<Vec<String>>,
+        salience: Option<f32>,
+        scope: VisibilityScope,
+        opts: (Option<Visibility>, Option<Vec<f32>>),
+    ) -> Result<MemoryNode> {
+        let (visibility, precomputed_embedding) = opts;
 
         // Thalamus: gate and initialize parameters
         let visibility = visibility.unwrap_or(Visibility::Shared);
@@ -254,7 +357,20 @@ impl CerebroCortex {
         // serialized every concurrent reader/writer on the embed latency.
         // Failure is non-fatal by design (CB-009): the memory still lands in
         // sqlite + FTS5 + graph, just without a vector.
-        let embedding = self.embed_lockfree(&node.content).await;
+        let embedding = match precomputed_embedding {
+            Some(v) => Some(v),
+            None => self.embed_lockfree(&node.content).await,
+        };
+
+        // Micro-JEPA predictive-coding trajectory update & surprise modulation (`RFC-JEPA-03` §1, `PF-06`, `J-M5`).
+        if let Some(ref vec) = embedding {
+            self.observe_trajectory_and_apply_surprise(
+                &mut node,
+                vec,
+                explicit_salience,
+                Utc::now(),
+            );
+        }
 
         // Persist across all three storage backends. Graph node BEFORE the
         // vector persist (CB-009): add_node is infallible, so a vector-store
