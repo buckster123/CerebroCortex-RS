@@ -6,6 +6,50 @@ use tokio::sync::Mutex;
 
 use crate::{storage::SqliteStore, types::MemoryId};
 
+/// Lock-free embedder handle (`CB-007` / `CB-019` / `M-18`).
+///
+/// Wraps `fastembed::TextEmbedding` when the default `embeddings` Cargo feature
+/// is enabled, and degrades cleanly when compiled with `--no-default-features`
+/// for Nano / FTS5-only builds.
+#[derive(Clone)]
+pub struct EmbedderHandle {
+    #[cfg(feature = "embeddings")]
+    inner: Arc<fastembed::TextEmbedding>,
+}
+
+impl EmbedderHandle {
+    /// Run single-text embedding on `spawn_blocking` without holding storage locks.
+    pub async fn embed_one(&self, text: String) -> Result<Vec<f32>> {
+        #[cfg(feature = "embeddings")]
+        {
+            let inner = Arc::clone(&self.inner);
+            tokio::task::spawn_blocking(move || {
+                inner.embed(vec![text], None).map(|mut v| v.remove(0))
+            })
+            .await?
+        }
+        #[cfg(not(feature = "embeddings"))]
+        {
+            let _ = text;
+            anyhow::bail!("compiled without `embeddings` feature")
+        }
+    }
+
+    /// Run batched text embeddings on `spawn_blocking` without holding storage locks.
+    pub async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
+        #[cfg(feature = "embeddings")]
+        {
+            let inner = Arc::clone(&self.inner);
+            tokio::task::spawn_blocking(move || inner.embed(texts, None)).await?
+        }
+        #[cfg(not(feature = "embeddings"))]
+        {
+            let _ = texts;
+            anyhow::bail!("compiled without `embeddings` feature")
+        }
+    }
+}
+
 /// Vector similarity search via sqlite-vec (vec0) + FTS5 keyword fallback.
 ///
 /// sqlite-vec is registered as an auto-extension in SqliteStore::open.
@@ -14,10 +58,11 @@ use crate::{storage::SqliteStore, types::MemoryId};
 ///
 /// Embeddings: fastembed BAAI/bge-small-en-v1.5 — 384-dim f32.
 /// fastembed is initialized lazily; if the model cannot be loaded (no net on first
-/// run, ONNX runtime error), embedder stays None and FTS5 is the sole search path.
+/// run, ONNX runtime error, or `--no-default-features`), embedder stays None and
+/// FTS5 is the sole search path.
 pub struct VectorStore {
     conn: Arc<Mutex<rusqlite::Connection>>,
-    embedder: Option<Arc<fastembed::TextEmbedding>>,
+    embedder: Option<EmbedderHandle>,
     pub vec_available: bool,
 }
 
@@ -26,7 +71,9 @@ impl VectorStore {
         let conn = sqlite.shared_conn();
         let vec_available = sqlite.vec_available;
 
-        // Initialize fastembed unless embed_model is empty (skipped in tests).
+        // Initialize fastembed unless embed_model is empty (skipped in tests)
+        // or the crate was built without the `embeddings` feature (`M-18`).
+        #[cfg(feature = "embeddings")]
         let embedder = if embed_model.is_empty() {
             None
         } else {
@@ -34,7 +81,9 @@ impl VectorStore {
             match tokio::task::spawn_blocking(move || init_fastembed(&model_str)).await {
                 Ok(Ok(model)) => {
                     tracing::info!("fastembed model loaded: {embed_model}");
-                    Some(Arc::new(model))
+                    Some(EmbedderHandle {
+                        inner: Arc::new(model),
+                    })
                 }
                 Ok(Err(e)) => {
                     tracing::warn!("fastembed init failed ({e}) — embedding disabled, FTS5 only");
@@ -45,6 +94,16 @@ impl VectorStore {
                     None
                 }
             }
+        };
+
+        #[cfg(not(feature = "embeddings"))]
+        let embedder = {
+            if !embed_model.is_empty() {
+                tracing::info!(
+                    "cerebro compiled without `embeddings` feature — degrading to FTS5-only"
+                );
+            }
+            None
         };
 
         Ok(Self {
@@ -64,14 +123,7 @@ impl VectorStore {
             return Ok(vec![]);
         };
 
-        let content_owned = content.to_string();
-        let embedder_arc = embedder.clone();
-        let embedding: Vec<f32> = tokio::task::spawn_blocking(move || {
-            embedder_arc
-                .embed(vec![content_owned], None)
-                .map(|mut v| v.remove(0))
-        })
-        .await??;
+        let embedding = embedder.embed_one(content.to_string()).await?;
 
         let blob = vec_to_blob(&embedding);
         let mut conn = self.conn.lock().await;
@@ -243,7 +295,7 @@ impl VectorStore {
 
     /// Clone of the embedder handle so callers can run inference WITHOUT any
     /// storage lock held (CB-007/CB-019). `None` on the FTS5-only tier.
-    pub fn embedder_handle(&self) -> Option<Arc<fastembed::TextEmbedding>> {
+    pub fn embedder_handle(&self) -> Option<EmbedderHandle> {
         self.embedder.clone()
     }
 
@@ -264,13 +316,9 @@ impl VectorStore {
         k: usize,
         scope_sql: &str,
         scope_params: &[String],
-        embedder: Arc<fastembed::TextEmbedding>,
+        embedder: EmbedderHandle,
     ) -> Result<Vec<(MemoryId, f32)>> {
-        let q = query.to_string();
-        let query_vec: Vec<f32> = tokio::task::spawn_blocking(move || {
-            embedder.embed(vec![q], None).map(|mut v| v.remove(0))
-        })
-        .await??;
+        let query_vec = embedder.embed_one(query.to_string()).await?;
         self.vec_search_blob(&query_vec, k, scope_sql, scope_params)
             .await
     }
@@ -454,6 +502,7 @@ fn upsert_memory_vector(
     Ok(())
 }
 
+#[cfg(feature = "embeddings")]
 fn init_fastembed(model_name: &str) -> Result<fastembed::TextEmbedding> {
     use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
     // Only bge-small is wired through (384-dim — what the vector store assumes). An

@@ -1,0 +1,28 @@
+[Unit]
+Description=CerebroCortex REST API & Lucida Observatory (Rust)
+After=network.target
+Documentation=https://github.com/buckster123/CerebroCortex-RS
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cerebro-api
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+Environment=CEREBRO_DATA_DIR=/var/lib/agentd/cerebro
+Environment=CEREBRO_API_ADDR=127.0.0.1:8765
+Environment=RUST_LOG=info
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+# Hardening (uncomment User/Group when running under a dedicated service account)
+# User=agentd
+# Group=agentd
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agentd/cerebro
+
+[Install]
+WantedBy=multi-user.target

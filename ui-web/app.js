@@ -22,13 +22,13 @@ const AGENT = urlParams.get('agent') || '';
 
 async function api(path, opts = {}) {
   const headers = Object.assign(
-    { 'Content-Type': 'application/json' },
+    { 'Content-Type': 'application/json', 'X-Cerebro-Request': '1' },
     TOKEN ? { 'Authorization': 'Bearer ' + TOKEN } : {},
     opts.headers || {},
   );
   const resp = await fetch(path, Object.assign({}, opts, { headers }));
   if (resp.status === 401) {
-    notice('Unauthorized. Reload with <code>?token=&lt;your token&gt;</code> in the URL.');
+    notice('Unauthorized. Enter your API token in <b>⚙ Settings → AUTH</b> or open with <code>?token=&lt;your token&gt;</code>.');
     throw new Error('unauthorized');
   }
   if (!resp.ok) throw new Error(path + ' → ' + resp.status);
@@ -75,8 +75,11 @@ const S_DEFAULTS = {
   twinkle: true, hopMs: 950, density: 1, topK: 12,
   defaultLens: 'atlas', tickerDepth: 40, pauseStream: false,
 };
-const S = Object.assign({}, S_DEFAULTS,
-  JSON.parse(localStorage.getItem('lucida.settings') || '{}'));
+function loadStoredSettings() {
+  try { return JSON.parse(localStorage.getItem('lucida.settings') || '{}') || {}; }
+  catch { return {}; }
+}
+const S = Object.assign({}, S_DEFAULTS, loadStoredSettings());
 function saveSettings() {
   localStorage.setItem('lucida.settings', JSON.stringify(S));
   dirty = true;
@@ -142,9 +145,13 @@ async function boot() {
     }
     byId.set(n.id, i);
     const tags = n.tags || [];
+    const head = n.content_head || '';
+    const chars = n.content_chars || head.length;
     return {
       id: n.id, type: n.memory_type, layer: n.layer, salience: n.salience,
-      tags, head: n.content_head, chars: n.content_chars,
+      tags, head, chars,
+      visibility: n.visibility || 'shared',
+      fullBody: chars <= head.length ? head : null,
       glow: n.activation, retr: n.retrievability, access: n.access_count,
       created: n.created_at, agent: n.agent_id,
       x, y, rim, twinkle: h * Math.PI * 2, degree: 0,
@@ -258,7 +265,12 @@ async function applyProjection(days) {
     }
     setText('h-risk', nodes.filter(n => n.reviewed && n.retr < 0.7).length);
     dirty = true;
-  } catch (e) { /* keep the current view; the status quo is honest */ }
+  } catch (e) {
+    if (seq === projSeq) {
+      resetProjection();
+      notice('Projection fetch failed (' + e.message + ') — reverted to live view.');
+    }
+  }
 }
 if (projSlider) projSlider.addEventListener('input', () => {
   const d = parseInt(projSlider.value, 10) || 0;
@@ -309,7 +321,7 @@ let lastFrame = -1e9;
 function render(now) {
   requestAnimationFrame(render);
   while (pulses.length && now - pulses[0].t0 > 8000) pulses.shift();
-  const animating = !REDUCED || (thought.trace && !thought.done) || pulses.length > 0;
+  const animating = (!REDUCED && S.twinkle) || (thought.trace && !thought.done) || pulses.length > 0;
   if (!dirty && !animating) return;
   if (now - lastFrame < 30) return;
   lastFrame = now; dirty = false;
@@ -461,7 +473,7 @@ function render(now) {
     ctx.strokeStyle = 'rgba(224,82,82,0.5)';
     ctx.lineWidth = 1;
     for (let i = 0; i < nodes.length; i++) {
-      if (nodes[i].degree !== 0) continue;
+      if (nodes[i].trashed || nodes[i].degree !== 0) continue;
       const x = sx(nodes[i].x), y = sy(nodes[i].y);
       if (x < -20 || x > W + 20 || y < -20 || y > H + 20) continue;
       ctx.beginPath(); ctx.arc(x, y, 9 * view.k + 4, 0, 7); ctx.stroke();
@@ -469,6 +481,7 @@ function render(now) {
     /* U6: island rings — linked, but marooned off the main component */
     ctx.strokeStyle = 'rgba(224,168,82,0.55)';
     for (const i of islandSet) {
+      if (nodes[i].trashed) continue;
       const x = sx(nodes[i].x), y = sy(nodes[i].y);
       if (x < -20 || x > W + 20 || y < -20 || y > H + 20) continue;
       ctx.beginPath(); ctx.arc(x, y, 9 * view.k + 4, 0, 7); ctx.stroke();
@@ -528,6 +541,8 @@ requestAnimationFrame(render);
 const card = document.getElementById('card');
 async function openCard(i) {
   const n = nodes[i];
+  const editBtn = document.getElementById('card-edit');
+  editForm.hidden = true;
   const color = TYPE_COLOR[n.type] || FALLBACK_COLOR;
   document.getElementById('card-chip').style.background = color;
   document.getElementById('card-type').textContent =
@@ -544,22 +559,34 @@ async function openCard(i) {
   setText('card-acc', n.access);
   setText('card-layer', n.layer);
   setText('card-born', (n.created || '').slice(0, 10));
-  /* index first (the head), then the full body */
-  document.getElementById('card-content').textContent =
-    n.head + (n.chars > n.head.length ? '…' : '');
+  /* C-03: disable EDIT until full content is loaded so a 200-char preview never overwrites full text */
+  if (n.fullBody !== null) {
+    document.getElementById('card-content').textContent = n.fullBody;
+    editBtn.disabled = false;
+    editBtn.title = '';
+  } else {
+    document.getElementById('card-content').textContent = n.head + '…';
+    editBtn.disabled = true;
+    editBtn.title = 'Loading full memory…';
+  }
   card.classList.add('open');
-  if (n.chars > n.head.length) {
+  if (n.fullBody === null) {
     try {
       const full = await api('/memory/' + encodeURIComponent(n.id) +
         (AGENT ? '?agent_id=' + encodeURIComponent(AGENT) : ''));
+      n.fullBody = full.content;
+      if (full.visibility) n.visibility = full.visibility;
       if (selectedIdx === i) {
         document.getElementById('card-content').textContent = full.content;
+        editBtn.disabled = false;
+        editBtn.title = '';
       }
-    } catch { /* head stays — honest partial */ }
+    } catch { /* head stays — EDIT remains disabled so truncated preview cannot overwrite DB */ }
   }
 }
 function deselect() {
   selectedIdx = -1;
+  editForm.hidden = true;
   card.classList.remove('open');
   dirty = true;
 }
@@ -582,6 +609,17 @@ canvas.addEventListener('pointerdown', e => {
   tooltip.style.display = 'none';
   canvas.classList.add('dragging'); canvas.setPointerCapture(e.pointerId);
 });
+function hitTestScreen(cx, cy) {
+  let best = -1, bestD = 196;
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i].trashed) continue;
+    const dx = sx(nodes[i].x) - cx, dy = sy(nodes[i].y) - cy;
+    const d = dx * dx + dy * dy;
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+
 canvas.addEventListener('pointermove', e => {
   if (dragging) {
     const dx = e.clientX - px, dy = e.clientY - py;
@@ -589,13 +627,7 @@ canvas.addEventListener('pointermove', e => {
     view.x -= dx / view.k; view.y -= dy / view.k;
     px = e.clientX; py = e.clientY; dirty = true;
   } else {
-    let best = -1, bestD = 196;
-    for (let i = 0; i < nodes.length; i++) {
-      if (nodes[i].trashed) continue;
-      const dx = sx(nodes[i].x) - e.clientX, dy = sy(nodes[i].y) - e.clientY;
-      const d = dx * dx + dy * dy;
-      if (d < bestD) { bestD = d; best = i; }
-    }
+    const best = hitTestScreen(e.clientX, e.clientY);
     if (best !== hoverIdx) {
       hoverIdx = best; dirty = true;
       canvas.style.cursor = best >= 0 ? 'pointer' : 'grab';
@@ -613,15 +645,16 @@ canvas.addEventListener('pointermove', e => {
     }
   }
 });
-canvas.addEventListener('pointerup', () => {
+canvas.addEventListener('pointerup', e => {
   dragging = false; canvas.classList.remove('dragging');
   if (moved) return;
+  const hit = hoverIdx >= 0 ? hoverIdx : hitTestScreen(e.clientX, e.clientY);
   /* link-drawing (U1b): an armed card completes on the next star click */
-  if (linkArm !== null && hoverIdx >= 0 && hoverIdx !== linkArm) {
-    completeLink(hoverIdx);
+  if (linkArm !== null && hit >= 0 && hit !== linkArm) {
+    completeLink(hit);
     return;
   }
-  if (hoverIdx >= 0) selectNode(hoverIdx);
+  if (hit >= 0) selectNode(hit);
   else { deselect(); disarmLink(); }
 });
 canvas.addEventListener('wheel', e => {
@@ -804,11 +837,11 @@ const BIRTH_ACTIONS = new Set([
 ]);
 
 function onAuditRows(rows) {
+  if (S.pauseStream) return;       /* M-17: keep lastAuditId at pause point so unpausing replays missed events */
   for (const ev of rows) {
     if (ev.id <= lastAuditId) continue;   /* replay/stream overlap guard */
     lastAuditId = ev.id;
     esLastEvent = (ev.timestamp || '').slice(11, 19);
-    if (S.pauseStream) continue;   /* paused: events drop, honestly */
     if (AGENT && ev.agent_id && ev.agent_id !== AGENT) continue;
     addTickerRow(ev);
     const idx = ev.memory_id ? byId.get(ev.memory_id) : undefined;
@@ -910,11 +943,30 @@ function bindSettings() {
   el('s-topk').addEventListener('input', e => { S.topK = +e.target.value; showVals(); saveSettings(); });
   el('s-lens').addEventListener('change', e => { S.defaultLens = e.target.value; saveSettings(); });
   el('s-ticker').addEventListener('input', e => { S.tickerDepth = +e.target.value; showVals(); saveSettings(); });
-  el('s-pause').addEventListener('change', e => {
+  el('s-pause').addEventListener('change', async e => {
     S.pauseStream = e.target.checked; saveSettings();
-    liveDot(S.pauseStream ? '' : 'on');
+    if (S.pauseStream) {
+      liveDot('');
+    } else {
+      liveDot('on');
+      if (lastAuditId > 0) {
+        try {
+          const replay = await api('/audit/since/' + encodeURIComponent(lastAuditId));
+          onAuditRows(replay.rows);
+        } catch { /* best-effort catchup */ }
+      }
+    }
   });
   el('s-scope').textContent = AGENT || 'ALL';
+  if (el('s-token')) {
+    el('s-token').value = TOKEN;
+    el('s-token-save').addEventListener('click', () => {
+      const v = el('s-token').value.trim();
+      if (v) sessionStorage.setItem('lucida-token', v);
+      else sessionStorage.removeItem('lucida-token');
+      location.reload();
+    });
+  }
   el('s-relayout').addEventListener('click', async () => {
     el('s-relayout').textContent = 'RECOMPUTING…';
     try { await api('/graph/layout', { method: 'POST' }); } catch { /* shown on reload */ }
@@ -1002,12 +1054,13 @@ function disarmLink() {
 document.getElementById('card-edit').addEventListener('click', () => {
   if (selectedIdx < 0) return;
   const n = nodes[selectedIdx];
+  if (n.fullBody === null) return;   /* C-03: never open edit form over a truncated preview */
   editForm.hidden = !editForm.hidden;
   if (!editForm.hidden) {
-    document.getElementById('e-content').value =
-      document.getElementById('card-content').textContent;
+    document.getElementById('e-content').value = n.fullBody;
     document.getElementById('e-tags').value = n.tags.join(', ');
     document.getElementById('e-salience').value = n.salience.toFixed(2);
+    document.getElementById('e-vis').value = n.visibility || 'shared';
     document.getElementById('e-status').textContent = '';
   }
 });
@@ -1029,6 +1082,8 @@ document.getElementById('e-save').addEventListener('click', async () => {
       { method: 'PUT', body: JSON.stringify(body) });
     n.tags = updated.tags || body.tags;
     n.salience = body.salience;
+    n.visibility = updated.visibility || body.visibility;
+    n.fullBody = body.content;
     n.head = body.content.slice(0, 200);
     n.chars = body.content.length;
     status.className = 'ok'; status.textContent = 'saved (version snapshotted)';
@@ -1042,11 +1097,18 @@ document.getElementById('e-save').addEventListener('click', async () => {
 
 document.getElementById('card-trash').addEventListener('click', async () => {
   if (selectedIdx < 0) return;
-  const n = nodes[selectedIdx];
+  const idx = selectedIdx;
+  const n = nodes[idx];
   try {
     await api('/memory/' + encodeURIComponent(n.id), { method: 'DELETE' });
   } catch { return; }
   n.trashed = true;             /* restorable from the settings drawer */
+  islandSet.delete(idx);
+  for (const ei of (adj[idx] || [])) {
+    const e = edges[ei];
+    const other = e.a === idx ? e.b : e.a;
+    if (nodes[other] && nodes[other].degree > 0) nodes[other].degree--;
+  }
   deselect(); disarmLink();
   dirty = true;
 });
@@ -1076,6 +1138,7 @@ async function completeLink(targetIdx) {
   /* mirror locally: the new strand appears without a reload */
   const idx = edges.length;
   edges.push({ a: srcIdx, b: targetIdx, weight: 0.5, eff: 0.5, cold: true });
+  if (projBase) projBase.eff.push(0.5);
   adj[srcIdx].push(idx); adj[targetIdx].push(idx);
   nodes[srcIdx].degree++; nodes[targetIdx].degree++;
   edgeRank = edges.map((_, i) => i).sort((i, j) => edges[j].eff - edges[i].eff);

@@ -96,6 +96,7 @@ export component MainWindow inherits Window {
 
     callback refresh();
     callback run-trace(string);
+    callback clear-trace();
     callback hover-probe(float, float, float);  // fx, fy, tolerance (field units)
     callback click-probe(float, float, float);
     callback result-clicked(string);
@@ -361,7 +362,7 @@ export component MainWindow inherits Window {
                         Rectangle {
                             background: root.lens == 0 ? #3a7de038 : transparent;
                             border-radius: 4px;
-                            atlas-ta := TouchArea { clicked => { root.lens = 0; } }
+                            atlas-ta := TouchArea { clicked => { root.lens = 0; root.clear-trace(); } }
                             Text {
                                 text: "ATLAS";
                                 color: root.lens == 0 ? Pal.accent-hi

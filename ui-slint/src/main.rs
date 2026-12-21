@@ -38,12 +38,22 @@ impl Api {
             .unwrap_or_else(|_| "http://127.0.0.1:8765".into())
             .trim_end_matches('/')
             .to_string();
-        // Same fallback order as cerebro-api itself.
+        // Same fallback order as cerebro-api itself, trimming whitespace and
+        // filtering empty-string overrides (`C-05`).
         let token = std::env::var("CEREBRO_API_TOKEN")
-            .or_else(|_| std::env::var("AGENTD_TOKEN"))
             .ok()
-            .filter(|t| !t.is_empty());
-        let agent = std::env::var("LUCIDA_AGENT").ok().filter(|a| !a.is_empty());
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                std::env::var("AGENTD_TOKEN")
+                    .ok()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+            });
+        let agent = std::env::var("LUCIDA_AGENT")
+            .ok()
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()?;
@@ -83,6 +93,7 @@ impl Api {
     async fn post(&self, path: &str, body: Value) -> Result<Value> {
         let resp = self
             .req(reqwest::Method::POST, path)
+            .header("X-Cerebro-Request", "1")
             .json(&body)
             .send()
             .await?;
@@ -236,9 +247,12 @@ fn main() -> Result<()> {
         move |fx, fy, tol| {
             let Some(ui) = weak.upgrade() else { return };
             let s = shared.lock().expect("shared");
-            match s.field.as_ref().and_then(|f| hit_test(f, fx, fy, tol)) {
-                Some(i) => {
-                    let n = &s.field.as_ref().expect("field").nodes[i];
+            let found = s
+                .field
+                .as_ref()
+                .and_then(|f| hit_test(f, fx, fy, tol).and_then(|i| f.nodes.get(i)));
+            match found {
+                Some(n) => {
                     ui.set_hover_fx(n.fx);
                     ui.set_hover_fy(n.fy);
                     ui.set_hover_hue(color(n.hue, 0xff));
@@ -291,13 +305,14 @@ fn main() -> Result<()> {
             match idx {
                 Some(i) => {
                     if let Some(ui) = weak.upgrade() {
-                        // fly to the star
+                        // fly to the star (M-17: bounds-checked in case a refresh shrunk the field)
                         let s = shared.lock().expect("shared");
-                        let n = &s.field.as_ref().expect("field").nodes[i];
-                        ui.set_view_cx(n.fx);
-                        ui.set_view_cy(n.fy);
-                        if ui.get_zoom() < 3.0 {
-                            ui.set_zoom(3.0);
+                        if let Some(n) = s.field.as_ref().and_then(|f| f.nodes.get(i)) {
+                            ui.set_view_cx(n.fx);
+                            ui.set_view_cy(n.fy);
+                            if ui.get_zoom() < 3.0 {
+                                ui.set_zoom(3.0);
+                            }
                         }
                     }
                     select(&weak, &api, &shared, &handle, i);
@@ -319,8 +334,14 @@ fn main() -> Result<()> {
         move || dismiss(&weak, &shared)
     });
 
+    ui.on_clear_trace({
+        let weak = ui.as_weak();
+        let shared = shared.clone();
+        move || clear_trace(&weak, &shared)
+    });
+
     // LUCIDA_SNAPSHOT: write a PNG after a delay and exit — the headless
-    // self-verification hook (the ApexOS take_snapshot technique).
+    // self-verification hook (`M-17`: exits non-zero if snapshot capture or write fails).
     let _snap_timer = slint::Timer::default();
     if let Ok(path) = std::env::var("LUCIDA_SNAPSHOT") {
         let ms: u64 = std::env::var("LUCIDA_SNAPSHOT_MS")
@@ -332,6 +353,7 @@ fn main() -> Result<()> {
             slint::TimerMode::SingleShot,
             Duration::from_millis(ms),
             move || {
+                let mut ok = false;
                 if let Some(ui) = weak.upgrade() {
                     match ui.window().take_snapshot() {
                         Ok(buf) => {
@@ -346,10 +368,14 @@ fn main() -> Result<()> {
                                 eprintln!("snapshot save failed: {e}");
                             } else {
                                 eprintln!("snapshot written: {path}");
+                                ok = true;
                             }
                         }
                         Err(e) => eprintln!("take_snapshot failed: {e}"),
                     }
+                }
+                if !ok {
+                    std::process::exit(1);
                 }
                 let _ = slint::quit_event_loop();
             },
@@ -365,6 +391,13 @@ fn main() -> Result<()> {
 // ---------------------------------------------------------------------------
 
 async fn refresh(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef) {
+    // M-17: claim generation BEFORE awaiting network I/O so an older slow refresh
+    // cannot overwrite a newer refresh or trace started while this request was in flight.
+    let my_gen = {
+        let mut s = shared.lock().expect("shared");
+        s.gen += 1;
+        s.gen
+    };
     set_status(weak, "fetching…", None);
     let fetched = tokio::try_join!(
         api.get("/meta"),
@@ -375,7 +408,20 @@ async fn refresh(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef) {
     let (meta, stats, export, layout) = match fetched {
         Ok(v) => v,
         Err(e) => {
-            set_status(weak, &format!("cerebro-api unreachable: {e}"), Some(false));
+            let msg = e.to_string();
+            if msg.contains("401") {
+                set_status(
+                    weak,
+                    "unauthorized (401) — set CEREBRO_API_TOKEN or AGENTD_TOKEN",
+                    Some(false),
+                );
+            } else {
+                set_status(
+                    weak,
+                    &format!("cerebro-api unreachable: {msg}"),
+                    Some(false),
+                );
+            }
             return;
         }
     };
@@ -413,7 +459,9 @@ async fn refresh(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef) {
 
     {
         let mut s = shared.lock().expect("shared");
-        s.gen += 1;
+        if s.gen != my_gen {
+            return;
+        }
         s.field = Some(field);
         s.selected = None;
         s.trace = None;
@@ -553,6 +601,11 @@ fn build_field(export: &Value, layout: &Value, agent: Option<&str>) -> Field {
 }
 
 async fn run_trace(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef, query: String) {
+    let my_gen = {
+        let mut s = shared.lock().expect("shared");
+        s.gen += 1;
+        s.gen
+    };
     set_busy(weak, true);
     set_status(
         weak,
@@ -574,10 +627,11 @@ async fn run_trace(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef, query
     set_busy(weak, false);
 
     // wire → prepared trace, against the capped field
-    let (my_gen, prep, results) = {
+    let (prep, results) = {
         let mut s = shared.lock().expect("shared");
-        s.gen += 1;
-        let my_gen = s.gen;
+        if s.gen != my_gen {
+            return;
+        }
         let Some(f) = s.field.as_ref() else { return };
         let seeds = pairs_of(&resp["trace"]["seeds"]);
         let activated = pairs_of(&resp["trace"]["activated"]);
@@ -625,7 +679,7 @@ async fn run_trace(weak: &Weak<MainWindow>, api: &Api, shared: &SharedRef, query
             prep: prep.clone(),
             hop: 0,
         });
-        (my_gen, prep, results)
+        (prep, results)
     };
 
     // hop 0: seeds ignite
@@ -716,18 +770,29 @@ fn select(
     handle: &tokio::runtime::Handle,
     i: usize,
 ) {
-    let (focus_cmds, id, card) = {
+    let Some((focus_cmds, id, card)) = ({
         let mut s = shared.lock().expect("shared");
-        s.selected = Some(i);
-        let f = s.field.as_ref().expect("field");
-        let n = &f.nodes[i];
-        let focus = logic::path_commands(
-            f.edges
-                .iter()
-                .filter(|&&(a, b)| a == i || b == i)
-                .map(|&(a, b)| (f.nodes[a].fx, f.nodes[a].fy, f.nodes[b].fx, f.nodes[b].fy)),
-        );
-        (focus, n.id.clone(), card_props(n))
+        let f = s.field.as_ref();
+        match f.and_then(|field| field.nodes.get(i).map(|n| (field, n))) {
+            Some((f, n)) => {
+                let focus = logic::path_commands(
+                    f.edges
+                        .iter()
+                        .filter(|&&(a, b)| a == i || b == i)
+                        .filter_map(|&(a, b)| {
+                            let na = f.nodes.get(a)?;
+                            let nb = f.nodes.get(b)?;
+                            Some((na.fx, na.fy, nb.fx, nb.fy))
+                        }),
+                );
+                let out = (focus, n.id.clone(), card_props(n));
+                s.selected = Some(i);
+                Some(out)
+            }
+            None => None,
+        }
+    }) else {
+        return;
     };
     let stars = star_items(shared);
     let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -736,17 +801,16 @@ fn select(
         apply_card(&ui, card);
     });
 
-    // full body fetch — the export row is an index, not the text (wire_summary
-    // doctrine); upgrade the card when the whole memory lands.
+    // H-16: use `get_scoped` so `Private` memories load under `LUCIDA_AGENT`.
     let (weak, api, shared) = (weak.clone(), api.clone(), shared.clone());
     handle.spawn(async move {
-        let Ok(v) = api.get(&format!("/memory/{id}")).await else {
+        let Ok(v) = api.get_scoped(&format!("/memory/{id}")).await else {
             return;
         };
         let still = {
             let s = shared.lock().expect("shared");
             s.selected
-                .and_then(|i| s.field.as_ref().map(|f| f.nodes[i].id == id))
+                .and_then(|idx| s.field.as_ref()?.nodes.get(idx).map(|n| n.id == id))
                 .unwrap_or(false)
         };
         if still {
@@ -755,6 +819,28 @@ fn select(
                 let _ = weak.upgrade_in_event_loop(move |ui| ui.set_sel_content(content.into()));
             }
         }
+    });
+}
+
+fn clear_trace(weak: &Weak<MainWindow>, shared: &SharedRef) {
+    {
+        let mut s = shared.lock().expect("shared");
+        if s.trace.is_none() {
+            return;
+        }
+        s.gen += 1;
+        s.trace = None;
+    }
+    let stars = star_items(shared);
+    let _ = weak.upgrade_in_event_loop(move |ui| {
+        ui.set_stars(ModelRc::from(std::rc::Rc::new(VecModel::from(stars))));
+        ui.set_trace_done_cmds("".into());
+        ui.set_trace_active_cmds("".into());
+        ui.set_trace_meta("".into());
+        ui.set_results(ModelRc::from(std::rc::Rc::new(VecModel::from(Vec::<
+            ResultItem,
+        >::new(
+        )))));
     });
 }
 
@@ -820,7 +906,9 @@ fn star_items(shared: &SharedRef) -> Vec<StarItem> {
                     .map(|nb| !nb.contains(&i))
                     .unwrap_or(false)
             };
-            let halo_alpha = ((0.22 + 0.62 * n.glow + 0.4 * boost).min(1.0) * 255.0) as u8;
+            // L-08: blend 0.2 * activation + 0.8 * retrievability to match ui-web star brightness.
+            let act = (0.2 * n.glow + 0.8 * n.retr).clamp(0.06, 1.0);
+            let halo_alpha = ((0.22 + 0.62 * act + 0.4 * boost).min(1.0) * 255.0) as u8;
             StarItem {
                 fx: n.fx,
                 fy: n.fy,

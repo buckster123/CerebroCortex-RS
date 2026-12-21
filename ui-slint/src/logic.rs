@@ -9,12 +9,13 @@ use std::collections::HashMap;
 /// ui-web's WORLD constant: layout coords in [-1,1] scale to ±850 field units.
 pub const WORLD: f32 = 850.0;
 
-/// FNV-1a hash mapped to [0,1) — the same deterministic jitter/rim source as
-/// ui-web's `idHash` (32-bit wrapping, byte-for-byte parity).
+/// FNV-1a hash mapped to [0,1) over UTF-16 code units (`H-16`) — exact parity
+/// with ui-web's `idHash` (`s.charCodeAt(i)`), including non-ASCII suffixes like
+/// `"{id}·"` (`U+00B7` = 1 UTF-16 code unit `0x00B7` vs 2 UTF-8 bytes).
 pub fn id_hash(s: &str) -> f32 {
     let mut h: u32 = 2166136261;
-    for b in s.bytes() {
-        h ^= b as u32;
+    for cu in s.encode_utf16() {
+        h ^= cu as u32;
         h = h.wrapping_mul(16777619);
     }
     h as f32 / 4294967296.0
@@ -191,6 +192,14 @@ mod tests {
         assert!((id_hash("") - 2166136261.0f32 / 4294967296.0).abs() < 1e-7);
         // "a": (2166136261 ^ 97) * 16777619 mod 2^32 = 3826002220.
         assert!((id_hash("a") - 3826002220.0f32 / 4294967296.0).abs() < 1e-7);
+        // H-16: "a·" (`U+00B7` = single JS UTF-16 code unit 0x00B7 = 183):
+        // ((3826002220 ^ 183) * 16777619) mod 2^32 = 668264443.
+        let expected_utf16 =
+            (3826002220u32 ^ 0x00B7u32).wrapping_mul(16777619) as f32 / 4294967296.0;
+        assert!(
+            (id_hash("a·") - expected_utf16).abs() < 1e-7,
+            "id_hash must hash UTF-16 code units like JS charCodeAt"
+        );
     }
 
     #[test]
