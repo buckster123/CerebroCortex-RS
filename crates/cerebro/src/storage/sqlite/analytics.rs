@@ -64,6 +64,49 @@ impl SqliteStore {
             }
         }
 
+        // L4 (`D16`, `J-S5`, `MSG-004` #4): emit additive zero-DDL Layer-5 cortical
+        // plasticity telemetry strictly at the top level (never inside `"by_type"`).
+        // `mature_rem_spines` counts waking 2-hop/direct spine-head LTP graduations
+        // recorded in `audit_log` (`action = 'l5_spine_ltp'`) within its retention window.
+        let nascent_spines: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) \
+                 FROM links l \
+                 JOIN memories ms ON ms.id = l.source_id AND ms.deleted_at IS NULL \
+                 JOIN memories mt ON mt.id = l.target_id AND mt.deleted_at IS NULL \
+                 WHERE l.traversal_count = 0 \
+                   AND l.last_traversed IS NOT NULL \
+                   AND l.weight <= 0.35",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let mature_rem_spines: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'l5_spine_ltp'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let btsp_memories: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memories \
+                 WHERE deleted_at IS NULL \
+                   AND json_extract(metadata, '$.l5_plasticity') = 'btsp_plateau'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let rpe_alerts: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memories \
+                 WHERE deleted_at IS NULL \
+                   AND json_extract(metadata, '$.l5_rpe_alert') = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
         Ok(serde_json::json!({
             "total_memories": live,
             "deleted_memories": deleted,
@@ -72,6 +115,12 @@ impl SqliteStore {
             "jepa": {
                 "models": jepa_models,
                 "procedure_outcomes": proc_outcomes,
+            },
+            "l5": {
+                "nascent_spines": nascent_spines,
+                "mature_rem_spines": mature_rem_spines,
+                "btsp_memories": btsp_memories,
+                "rpe_alerts": rpe_alerts,
             },
         }))
     }

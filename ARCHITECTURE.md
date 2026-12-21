@@ -13,8 +13,8 @@ CerebroCortex is a brain-analogous AI memory system. It models six memory types 
 - **ACT-R base-level activation** — `B(t) = ln(Σ t_k^{-d})` (deterministic recency + frequency decay) mapped through a logistic retrieval probability `P(A) = sigmoid((A - τ) / s)`
 - **FSRS retrievability** — `R(t, S) = (1 + t / 9S)^{-1}` — spaced-repetition power-law forgetting curve
 - **Spreading activation** — Collins & Loftus undirected 2-hop BFS (`0.6` decay/hop, 50-new-node growth cap, `0.05` threshold)
-- **9 brain-region engines** + **`jepa` pure-Rust Micro-JEPA predictive layer** (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1`) + **`ingest`** & **`vision`** multimodal pipelines
-- **8-phase dream engine** — memory consolidation, Micro-JEPA training, zero-LLM offline REM latent rollouts, & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
+- **9 brain-region engines** + **`jepa` pure-Rust Micro-JEPA predictive layer** (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **`ingest`** & **`vision`** multimodal pipelines
+- **8-phase dream engine** — memory consolidation, Micro-JEPA training, nascent-spine turnover, adaptive hyper-associative offline REM latent rollouts, & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
 - **Lucida dual-observatory** — 5-lens Canvas2D web UI (`ui-web/`, embedded in `cerebro-api`) + native Slint mirror (`ui-slint/`, binary `cerebro-ui`)
 
 ### `remember` / `recall` pipeline
@@ -64,11 +64,11 @@ CerebroCortex-RS/
 ├── Cargo.lock                        # Committed for reproducible x86_64 & Pi 5 builds
 ├── GEMINI.md                         # Primary agent & developer operating charter
 ├── ARCHITECTURE.md                   # This file
-├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4)
+├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4)
 ├── CONTRIBUTING.md                   # PR & contribution guide
 ├── LICENSE                           # MIT (core crates; see ui-slint/README.md for Slint binary terms)
 ├── docs/
-│   ├── CHARTER.md                    # Binding decisions D1-D15
+│   ├── CHARTER.md                    # Binding decisions D1-D16
 │   ├── gotchas.md                    # Failure-earned sharp-edges ledger
 │   ├── UI-DESIGN.md                  # Lucida 5-lens observatory charter & field notes
 │   ├── MAKEOVER_REVIEW_AND_JEPA_PLAN.md
@@ -88,7 +88,7 @@ CerebroCortex-RS/
 │   │   │   ├── vision.rs             # Tiered VLM captioning + CLIP image/text embeddings
 │   │   │   ├── jepa/                 # Pure-Rust Micro-JEPA predictors (mlp, loss, codec, trajectory, cerebellum_mlp)
 │   │   │   ├── models/               # MemoryNode, StrengthState, AssociativeLink, Episode, Agent
-│   │   │   ├── activation/           # actr.rs, fsrs.rs, spreading.rs, mod.rs (recall_score)
+│   │   │   ├── activation/           # actr.rs, fsrs.rs, spreading.rs, l5.rs (apical-basal gating), mod.rs (recall_score)
 │   │   │   ├── storage/              # StorageCoordinator, sqlite/* submodules, GraphStore, VectorStore
 │   │   │   └── engines/              # thalamus, amygdala, temporal, hippocampus, association,
 │   │   │                             # cerebellum, prefrontal, neocortex, dream
@@ -155,8 +155,13 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
 3. **Link conductance & decay (`models/link.rs` vs `activation/spreading.rs`):**
    - `AssociativeLink::effective_weight(now, H)` decays from `last_traversed.unwrap_or(created_at)` via `(1 + age_days / (9 × H))^{-1}` (`H = 30` days $\implies 0.9\times$ at 30d, `0.5\times` at 270d).
    - `spreading::decayed_link_weight` deliberately leaves `last_traversed == None` links un-decayed (Python `spreading.py` parity) and begins aging once traversed/stamped.
-4. **Combined recall score (`activation/mod.rs`):**
-   - `score = 0.35 × vector_sim + 0.30 × activation_prob + 0.20 × fsrs + 0.15 × salience`
+4. **Combined recall score & Layer-5 apical-basal coincidence (`activation/mod.rs`, `activation/l5.rs`, `D16`):**
+   - Basal feed-forward score: `S_base = 0.35 × vector_sim + 0.30 × activation_prob + 0.20 × fsrs + 0.15 × salience`
+   - When Layer-5 plasticity is enabled (`CEREBRO_L5_ENABLED=true`) and `S_base >= basal_floor` (`0.18` anti-hallucination gate), apical tuft alignment against the caller's working trajectory ($A_{\text{traj}}$) and open `Prospective` intentions ($A_{\text{goal}}$) applies a bounded burst multiplier $g_{\text{L5}} \in [1.0, 1 + \lambda_{\text{burst}}]$ (unclamped monotonic sort $S_{\text{base}} \cdot g_{\text{L5}}$, clamped to `[0.0, 1.0]` on the wire, logging `RecallTrace.apical_bursts`).
+   - Layer-5 cortical plasticity also governs:
+     1. **Two-stage nascent-spine LTP & turnover:** Speculative REM bridges (`traversal_count == 0`, `last_traversed != None`, `weight <= 0.35`) survive BFS splash un-reinforced, graduate to `>= 0.55` on direct or 2-hop-assist `top-k` recall (`audit_log` `l5_spine_ltp`), or prune after `spine_ttl_days` (`7d`) in Dream Phase 7 (`PhaseResult.spines_pruned`).
+     2. **One-shot BTSP plateau & Procedural RPE:** Trial-1 `LongTerm` + `3.5x` FSRS stability when `surprise_z >= 2.5` & `arousal >= 0.65` (`metadata.l5_plasticity = "btsp_plateau"`), plus signed `cerebellum_v1` procedural RPE ($\delta_{\text{rpe}}$ breakthrough boost vs. `l5_rpe_alert` FSRS lapse).
+     3. **IT/PT `cognitive_bootstrap` routing:** Reserves token budget for **PT Action Directives** (`intentions`, `[BTSP]`/`[RPE alert]` hazards, context-ranked `procedures`) ahead of **IT World Context** (`sessions`, `skills`, `memories`) and exposes top-level `/stats.l5` telemetry.
 
 ---
 

@@ -1,6 +1,6 @@
-//! Read-only, ownership-prioritized CCBS (`cognitive_bootstrap`) priming assembler (`H-13`, `PF-01`).
+//! Read-only, ownership-prioritized CCBS (`cognitive_bootstrap`) priming assembler (`H-13`, `PF-01`, `L4`).
 //!
-//! Closes the `HADRON` `2026-12-19` field findings:
+//! Closes the `HADRON` `2026-12-19` field findings and Layer-5 IT/PT dual-projection routing (`D16`):
 //! 1. **Zero boot-time reinforcement (`H-13`):** Uses `CerebroCortex::recall_readonly`
 //!    so booting sessions never create a rich-get-richer ACT-R/FSRS feedback loop.
 //! 2. **Intention ownership & age decay (`HADRON` #1):** Scoped boots prioritize the
@@ -8,20 +8,26 @@
 //!    intentions surface only when explicitly tagged `to:{caller}` (capped at 1 item).
 //! 3. **Foreign cosine floor (`>= 0.62`, `HADRON` #2) & deduplication:** When embeddings
 //!    are active, foreign cross-agent memories below `0.62` raw vector similarity are
-//!    dropped so generic BGE neighbors from unrelated repos don't bleed into priming;
-//!    `undo_snapshot` artifacts and already-listed intention IDs are never repeated.
-//! 4. **Item-by-item token packing (`H-13`):** Packs individual bullets up to the
-//!    mode's token budget instead of cliff-dropping entire sections.
+//!    dropped across both PT directives and IT context so generic BGE neighbors from
+//!    unrelated repos don't bleed into priming; `undo_snapshot` artifacts and
+//!    already-listed IDs are never repeated.
+//! 4. **Item-by-item token packing & Layer-5 IT/PT Dual-Projection Routing (`H-13`, `L4`):**
+//!    Separates **PT Action Directives** (`intentions`, `alerts` for `btsp_plateau` /
+//!    `l5_rpe_alert` flashbulb hazards, and context-ranked `procedures`) from **IT World
+//!    Context** (`sessions`, `skills`, `memories`), reserving PT budget first so verbose
+//!    IT notes cannot starve action directives under tight token budgets.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use chrono::Utc;
 use serde_json::{json, Value};
 
 use crate::{
+    config::EMBEDDING_DIM,
     cortex::CerebroCortex,
     engines::dream::is_skill_champion,
+    jepa::l2_normalize_checked,
     models::MemoryNode,
     storage::ListFilter,
     types::{MemoryId, MemoryType, VisibilityScope},
@@ -46,76 +52,98 @@ fn is_undo_snapshot(n: &MemoryNode) -> bool {
     n.tags.iter().any(|t| t == "undo_snapshot")
 }
 
+fn is_btsp_plateau(n: &MemoryNode) -> bool {
+    n.metadata.get("l5_plasticity").and_then(Value::as_str) == Some("btsp_plateau")
+}
+
+fn has_l5_rpe_alert(n: &MemoryNode) -> bool {
+    n.metadata.get("l5_rpe_alert").and_then(Value::as_bool) == Some(true)
+}
+
 fn est_tokens(s: &str) -> usize {
     s.len().div_ceil(4)
 }
 
-struct SectionPacker {
-    budget: usize,
-    spent: usize,
-    sections: Vec<String>,
-    blocks: Vec<String>,
+struct PackedSection {
+    section_tag: String,
+    block: String,
+    tokens: usize,
+    ids: Vec<String>,
 }
 
-impl SectionPacker {
-    fn new(budget: usize) -> Self {
-        Self {
-            budget,
-            spent: 0,
-            sections: Vec::new(),
-            blocks: Vec::new(),
-        }
+/// Minimum tokens required to emit the section heading plus its first bullet.
+fn first_item_tokens(
+    heading_prefix: &str,
+    include_count_in_heading: bool,
+    candidates: &[(MemoryId, String)],
+) -> usize {
+    let Some((_, first)) = candidates.first() else {
+        return 0;
+    };
+    let heading = if include_count_in_heading {
+        format!("{heading_prefix} (1)")
+    } else {
+        heading_prefix.to_string()
+    };
+    est_tokens(&format!("{heading}\n{first}"))
+}
+
+/// Pack `(MemoryId, formatted_bullet)` candidates under `heading_prefix` one item
+/// at a time up to `avail_budget`. Returns `None` if nothing fits.
+fn pack_candidates(
+    section_key: &str,
+    heading_prefix: &str,
+    include_count_in_heading: bool,
+    candidates: &[(MemoryId, String)],
+    avail_budget: usize,
+) -> Option<PackedSection> {
+    if candidates.is_empty() || avail_budget == 0 {
+        return None;
     }
 
-    /// Pack formatted bullet items under `heading` one item at a time up to `budget - spent`.
-    /// Appends the section to `blocks` + `sections` only when at least 1 item fits.
-    fn pack(
-        &mut self,
-        section_key: &str,
-        heading_prefix: &str,
-        include_count_in_heading: bool,
-        candidates: &[String],
-    ) {
-        if candidates.is_empty() || self.spent >= self.budget {
-            return;
-        }
+    let mut chosen_bullets: Vec<&str> = Vec::new();
+    let mut chosen_ids: Vec<String> = Vec::new();
 
-        let mut chosen: Vec<&str> = Vec::new();
-        for item in candidates {
-            let next_count = chosen.len() + 1;
-            let heading = if include_count_in_heading {
-                format!("{heading_prefix} ({next_count})")
-            } else {
-                heading_prefix.to_string()
-            };
-            let mut trial = heading;
-            for prev in &chosen {
-                trial.push('\n');
-                trial.push_str(prev);
-            }
+    for (id, item) in candidates {
+        let next_count = chosen_bullets.len() + 1;
+        let heading = if include_count_in_heading {
+            format!("{heading_prefix} ({next_count})")
+        } else {
+            heading_prefix.to_string()
+        };
+        let mut trial = heading;
+        for prev in &chosen_bullets {
             trial.push('\n');
-            trial.push_str(item);
-
-            if self.spent + est_tokens(&trial) <= self.budget {
-                chosen.push(item.as_str());
-            } else {
-                break;
-            }
+            trial.push_str(prev);
         }
+        trial.push('\n');
+        trial.push_str(item);
 
-        if !chosen.is_empty() {
-            let heading = if include_count_in_heading {
-                format!("{heading_prefix} ({})", chosen.len())
-            } else {
-                heading_prefix.to_string()
-            };
-            let block = format!("{heading}\n{}", chosen.join("\n"));
-            self.spent += est_tokens(&block);
-            self.sections
-                .push(format!("{section_key}({})", chosen.len()));
-            self.blocks.push(block);
+        if est_tokens(&trial) <= avail_budget {
+            chosen_bullets.push(item.as_str());
+            chosen_ids.push(id.0.clone());
+        } else {
+            break;
         }
     }
+
+    if chosen_bullets.is_empty() {
+        return None;
+    }
+
+    let heading = if include_count_in_heading {
+        format!("{heading_prefix} ({})", chosen_bullets.len())
+    } else {
+        heading_prefix.to_string()
+    };
+    let block = format!("{heading}\n{}", chosen_bullets.join("\n"));
+    let tokens = est_tokens(&block);
+    Some(PackedSection {
+        section_tag: format!("{section_key}({})", chosen_bullets.len()),
+        block,
+        tokens,
+        ids: chosen_ids,
+    })
 }
 
 pub async fn assemble_bootstrap(
@@ -131,13 +159,24 @@ pub async fn assemble_bootstrap(
         _ => 2000,
     };
     let budget = max_tokens.min(mode_cap);
-    let mut packer = SectionPacker::new(budget);
     let mut emitted_ids: HashSet<MemoryId> = HashSet::new();
 
     let now = Utc::now();
     let caller_id = scope.agent_id.as_ref();
+    let l5_enabled = cortex.l5_config.enabled;
+
+    let traj_ctx = if l5_enabled && caller_id.is_some() {
+        cortex
+            .trajectory
+            .lock()
+            .expect("trajectory mutex poisoned")
+            .peek_context_vector(&scope.agent_id, now, EMBEDDING_DIM)
+    } else {
+        None
+    };
 
     // 1. Open intentions — ownership-prioritized + 30-day age decay (`HADRON` #1).
+    let mut intent_cands: Vec<(MemoryId, String)> = Vec::new();
     {
         let mut nodes = {
             let storage = cortex.storage.read().await;
@@ -191,9 +230,8 @@ pub async fn assemble_bootstrap(
         });
 
         let mut foreign_used = 0usize;
-        let mut items: Vec<String> = Vec::new();
         for n in nodes {
-            if items.len() >= 8 {
+            if intent_cands.len() >= 8 {
                 break;
             }
             if let Some(caller) = caller_id {
@@ -205,11 +243,12 @@ pub async fn assemble_bootstrap(
                 }
             }
             emitted_ids.insert(n.id.clone());
-            items.push(format!(
+            let bullet = format!(
                 "- (salience {:.2}) {}",
                 n.salience,
                 truncate_block(&n.content, 240)
-            ));
+            );
+            intent_cands.push((n.id, bullet));
         }
 
         // J3 (`RFC-JEPA-03` §2): append up to 2 anticipatory intentions matched via
@@ -228,21 +267,28 @@ pub async fn assemble_bootstrap(
             {
                 for (n, sim) in anticipated {
                     if emitted_ids.insert(n.id.clone()) {
-                        items.push(format!(
+                        let bullet = format!(
                             "- (anticipated {:.2}, salience {:.2}) {}",
                             sim,
                             n.salience,
                             truncate_block(&n.content, 240)
-                        ));
+                        );
+                        intent_cands.push((n.id, bullet));
                     }
                 }
             }
         }
-
-        packer.pack("intentions", "## Open intentions", true, &items);
     }
 
-    // 2. Query-dependent sections via READ-ONLY recall (`H-13`).
+    let apical_active = l5_enabled && (traj_ctx.is_some() || !intent_cands.is_empty());
+
+    // 2. Query-dependent candidates via READ-ONLY recall (`H-13`).
+    let mut alert_cands: Vec<(MemoryId, String)> = Vec::new();
+    let mut session_cands: Vec<(MemoryId, String)> = Vec::new();
+    let mut skill_cands: Vec<(MemoryId, String)> = Vec::new();
+    let mut proc_cands: Vec<(MemoryId, String)> = Vec::new();
+    let mut mem_cands: Vec<(MemoryId, String)> = Vec::new();
+
     let trimmed_query = query.trim();
     if !trimmed_query.is_empty() {
         let embeddings_active = {
@@ -254,8 +300,8 @@ pub async fn assemble_bootstrap(
             .recall_readonly(trimmed_query, 32, scope.clone())
             .await?;
 
-        // Filter out `undo_snapshot`, already-packed intention IDs, and low-cosine
-        // foreign neighbors when vector embeddings are active (`HADRON` #2).
+        // Filter out `undo_snapshot`, already-listed intention IDs, and low-cosine
+        // foreign neighbors when vector embeddings are active (`HADRON` #2, `MSG-004` #4).
         let hits: Vec<&MemoryNode> = raw_hits
             .iter()
             .filter(|(n, _score, raw_sim)| {
@@ -276,6 +322,29 @@ pub async fn assemble_bootstrap(
             .map(|(n, _, _)| n)
             .collect();
 
+        // L4 (`D16`): PT flashbulb / RPE hazard alerts (`btsp_plateau` or `l5_rpe_alert`).
+        if l5_enabled {
+            let mut alerts: Vec<&MemoryNode> = hits
+                .iter()
+                .copied()
+                .filter(|n| is_btsp_plateau(n) || has_l5_rpe_alert(n))
+                .collect();
+            if let Some(caller) = caller_id {
+                alerts.sort_by_key(|n| n.agent_id.as_ref() != Some(caller));
+            }
+            for n in alerts.into_iter().take(2) {
+                let badge = if has_l5_rpe_alert(n) {
+                    "[RPE alert]"
+                } else {
+                    "[BTSP]"
+                };
+                alert_cands.push((
+                    n.id.clone(),
+                    format!("- {badge} {}", truncate_block(&n.content, 220)),
+                ));
+            }
+        }
+
         let mut sessions: Vec<&MemoryNode> = hits
             .iter()
             .copied()
@@ -284,17 +353,124 @@ pub async fn assemble_bootstrap(
         if let Some(caller) = caller_id {
             sessions.sort_by_key(|n| n.agent_id.as_ref() != Some(caller));
         }
+        session_cands = sessions
+            .into_iter()
+            .take(3)
+            .map(|n| {
+                (
+                    n.id.clone(),
+                    format!("- {}", truncate_block(&n.content, 400)),
+                )
+            })
+            .collect();
 
-        let skills: Vec<&MemoryNode> = hits.iter().copied().filter(|n| is_skill(n)).collect();
+        skill_cands = hits
+            .iter()
+            .copied()
+            .filter(|n| is_skill(n))
+            .take(3)
+            .map(|n| {
+                (
+                    n.id.clone(),
+                    format!("- {}", truncate_block(&n.content, 300)),
+                )
+            })
+            .collect();
 
         let mut procedures: Vec<&MemoryNode> = hits
             .iter()
             .copied()
             .filter(|n| n.memory_type == MemoryType::Procedural)
             .collect();
-        procedures.sort_by_key(|n| !is_skill_champion(n));
 
-        let others: Vec<&MemoryNode> = hits
+        // Rank procedures using `cerebellum_v1` + working trajectory when available (`L4`),
+        // prioritizing caller-owned procedures (`MSG-004` #4) and demoting `l5_rpe_alert`.
+        let mut proc_scores: HashMap<MemoryId, f32> = HashMap::new();
+        if l5_enabled && cortex.jepa_config.enabled && !procedures.is_empty() {
+            if let Some(st) = cortex.jepa_snapshot().ready_cerebellum(4) {
+                let dim = st.predictor.embed_dim;
+                let from_q = cortex
+                    .embed_lockfree(trimmed_query)
+                    .await
+                    .and_then(|v| l2_normalize_checked(&v));
+                let s_ctx = match (from_q, traj_ctx.as_ref()) {
+                    (Some(q), Some(t)) if q.len() == dim && t.len() == dim => {
+                        let blended: Vec<f32> = q
+                            .iter()
+                            .zip(t.iter())
+                            .map(|(qi, ti)| 0.6 * qi + 0.4 * ti)
+                            .collect();
+                        l2_normalize_checked(&blended).or(Some(q))
+                    }
+                    (Some(q), _) if q.len() == dim => Some(q),
+                    (_, Some(t)) if t.len() == dim => Some(t.clone()),
+                    _ => None,
+                };
+                if let Some(ctx_v) = s_ctx {
+                    let cand_ids: Vec<MemoryId> = procedures.iter().map(|n| n.id.clone()).collect();
+                    let proc_embs = cortex
+                        .storage
+                        .read()
+                        .await
+                        .sqlite
+                        .get_embeddings_by_ids(&cand_ids, dim)
+                        .await?;
+                    for n in &procedures {
+                        if let Some(s_proc) = proc_embs
+                            .get(&n.id)
+                            .and_then(|raw| l2_normalize_checked(raw))
+                        {
+                            let p_win = st.predictor.predict_win_prob(&ctx_v, &s_proc);
+                            let champ = if is_skill_champion(n) { 0.08 } else { 0.0 };
+                            let penalty = if has_l5_rpe_alert(n) { 0.12 } else { 0.0 };
+                            proc_scores.insert(n.id.clone(), p_win + champ - penalty);
+                        }
+                    }
+                }
+            }
+        }
+
+        procedures.sort_by(|a, b| {
+            if l5_enabled {
+                if let Some(caller) = caller_id {
+                    let a_foreign = a.agent_id.as_ref() != Some(caller);
+                    let b_foreign = b.agent_id.as_ref() != Some(caller);
+                    if a_foreign != b_foreign {
+                        return a_foreign.cmp(&b_foreign);
+                    }
+                }
+            }
+            let fallback = |n: &MemoryNode| -> f32 {
+                let champ = if is_skill_champion(n) { 1.0 } else { 0.0 };
+                let penalty = if l5_enabled && has_l5_rpe_alert(n) {
+                    1.15
+                } else {
+                    0.0
+                };
+                champ - penalty
+            };
+            let sa = proc_scores
+                .get(&a.id)
+                .copied()
+                .unwrap_or_else(|| fallback(a));
+            let sb = proc_scores
+                .get(&b.id)
+                .copied()
+                .unwrap_or_else(|| fallback(b));
+            sb.total_cmp(&sa)
+        });
+        proc_cands = procedures
+            .into_iter()
+            .take(3)
+            .map(|n| {
+                (
+                    n.id.clone(),
+                    format!("- {}", truncate_block(&n.content, 300)),
+                )
+            })
+            .collect();
+
+        mem_cands = hits
             .iter()
             .copied()
             .filter(|n| {
@@ -303,69 +479,223 @@ pub async fn assemble_bootstrap(
                     && !n.tags.iter().any(|t| t == "session_note")
                     && !is_skill(n)
             })
+            .take(5)
+            .map(|n| {
+                (
+                    n.id.clone(),
+                    format!("- {}", truncate_block(&n.content, 240)),
+                )
+            })
             .collect();
+    }
 
-        let session_items: Vec<String> = sessions
-            .into_iter()
-            .take(3)
-            .map(|n| format!("- {}", truncate_block(&n.content, 400)))
-            .collect();
-        packer.pack("sessions", "## Where you left off", false, &session_items);
+    // 3. Token-budget packing:
+    //    - When `l5_enabled`: pack PT Action Directives (`intentions`, `alerts`, `procedures`)
+    //      FIRST into reserved PT budget so verbose IT World Context (`sessions`, `skills`,
+    //      `memories`) cannot starve actionable directives under tight token caps (`L4`).
+    //    - When `!l5_enabled`: preserve legacy sequential packing order (`D16` kill-switch).
+    let (
+        packed_intentions,
+        packed_alerts,
+        packed_sessions,
+        packed_skills,
+        packed_procedures,
+        packed_memories,
+    ) = if l5_enabled {
+        let has_query_pt = !alert_cands.is_empty() || !proc_cands.is_empty();
+        let has_it = !session_cands.is_empty() || !skill_cands.is_empty() || !mem_cands.is_empty();
 
-        let skill_items: Vec<String> = skills
-            .into_iter()
-            .take(3)
-            .map(|n| format!("- {}", truncate_block(&n.content, 300)))
-            .collect();
-        packer.pack(
+        // Reserve at least 30% and up to 80% of budget for PT directives when IT items exist
+        // (100% when IT is empty); remaining unused PT tokens flow directly to IT!
+        let pt_cap = if has_it {
+            budget
+                .saturating_sub(budget * 20 / 100)
+                .max(budget * 30 / 100)
+        } else {
+            budget
+        };
+
+        let intent_cap = if has_query_pt {
+            let min_one = first_item_tokens("## Open intentions", true, &intent_cands).min(pt_cap);
+            (pt_cap * 55 / 100).max(min_one)
+        } else {
+            pt_cap
+        };
+
+        let p_intent = pack_candidates(
+            "intentions",
+            "## Open intentions",
+            true,
+            &intent_cands,
+            intent_cap,
+        );
+        let mut pt_used = p_intent.as_ref().map_or(0, |s| s.tokens);
+
+        let p_alerts = pack_candidates(
+            "alerts",
+            "## Critical alerts (BTSP / RPE)",
+            false,
+            &alert_cands,
+            pt_cap.saturating_sub(pt_used),
+        );
+        pt_used += p_alerts.as_ref().map_or(0, |s| s.tokens);
+
+        // Deduplicate any item already surfaced as a critical alert out of `procedures` and `memories`.
+        if let Some(ref al) = p_alerts {
+            let alert_set: HashSet<&str> = al.ids.iter().map(String::as_str).collect();
+            proc_cands.retain(|(id, _)| !alert_set.contains(id.0.as_str()));
+            mem_cands.retain(|(id, _)| !alert_set.contains(id.0.as_str()));
+        }
+
+        let p_procs = pack_candidates(
+            "procedures",
+            "## Relevant procedures",
+            false,
+            &proc_cands,
+            pt_cap.saturating_sub(pt_used),
+        );
+        pt_used += p_procs.as_ref().map_or(0, |s| s.tokens);
+
+        let mut it_rem = budget.saturating_sub(pt_used);
+        let p_sess = pack_candidates(
+            "sessions",
+            "## Where you left off",
+            false,
+            &session_cands,
+            it_rem,
+        );
+        it_rem = it_rem.saturating_sub(p_sess.as_ref().map_or(0, |s| s.tokens));
+
+        let p_skills = pack_candidates(
             "skills",
             "## Skills (distilled competence)",
             false,
-            &skill_items,
+            &skill_cands,
+            it_rem,
+        );
+        it_rem = it_rem.saturating_sub(p_skills.as_ref().map_or(0, |s| s.tokens));
+
+        let p_mems = pack_candidates(
+            "memories",
+            "## Relevant memories",
+            false,
+            &mem_cands,
+            it_rem,
         );
 
-        let proc_items: Vec<String> = procedures
-            .into_iter()
-            .take(3)
-            .map(|n| format!("- {}", truncate_block(&n.content, 300)))
-            .collect();
-        packer.pack("procedures", "## Relevant procedures", false, &proc_items);
+        (p_intent, p_alerts, p_sess, p_skills, p_procs, p_mems)
+    } else {
+        let mut rem = budget;
+        let p_intent =
+            pack_candidates("intentions", "## Open intentions", true, &intent_cands, rem);
+        rem = rem.saturating_sub(p_intent.as_ref().map_or(0, |s| s.tokens));
 
-        let mem_items: Vec<String> = others
-            .into_iter()
-            .take(5)
-            .map(|n| format!("- {}", truncate_block(&n.content, 240)))
-            .collect();
-        packer.pack("memories", "## Relevant memories", false, &mem_items);
+        let p_sess = pack_candidates(
+            "sessions",
+            "## Where you left off",
+            false,
+            &session_cands,
+            rem,
+        );
+        rem = rem.saturating_sub(p_sess.as_ref().map_or(0, |s| s.tokens));
+
+        let p_skills = pack_candidates(
+            "skills",
+            "## Skills (distilled competence)",
+            false,
+            &skill_cands,
+            rem,
+        );
+        rem = rem.saturating_sub(p_skills.as_ref().map_or(0, |s| s.tokens));
+
+        let p_procs = pack_candidates(
+            "procedures",
+            "## Relevant procedures",
+            false,
+            &proc_cands,
+            rem,
+        );
+        rem = rem.saturating_sub(p_procs.as_ref().map_or(0, |s| s.tokens));
+
+        let p_mems = pack_candidates("memories", "## Relevant memories", false, &mem_cands, rem);
+
+        (p_intent, None, p_sess, p_skills, p_procs, p_mems)
+    };
+
+    let mut pt_directives: Vec<String> = Vec::new();
+    let mut pt_tokens = 0usize;
+    for sec in [&packed_intentions, &packed_alerts, &packed_procedures]
+        .into_iter()
+        .flatten()
+    {
+        pt_tokens += sec.tokens;
+        pt_directives.extend(sec.ids.iter().cloned());
     }
+
+    let mut it_context: Vec<String> = Vec::new();
+    let mut it_tokens = 0usize;
+    for sec in [&packed_sessions, &packed_skills, &packed_memories]
+        .into_iter()
+        .flatten()
+    {
+        it_tokens += sec.tokens;
+        it_context.extend(sec.ids.iter().cloned());
+    }
+
+    // Assemble sections in canonical reading order.
+    let mut sections_loaded: Vec<String> = Vec::new();
+    let mut blocks: Vec<String> = Vec::new();
+    for sec in [
+        packed_intentions,
+        packed_alerts,
+        packed_sessions,
+        packed_skills,
+        packed_procedures,
+        packed_memories,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        sections_loaded.push(sec.section_tag);
+        blocks.push(sec.block);
+    }
+    let spent = pt_tokens + it_tokens;
 
     let header = format!(
         "# Cognitive Bootstrap — mode: {} | ~{}/{} tokens | sections: {}",
         mode,
-        packer.spent,
+        spent,
         budget,
-        if packer.sections.is_empty() {
+        if sections_loaded.is_empty() {
             "none".into()
         } else {
-            packer.sections.join(", ")
+            sections_loaded.join(", ")
         },
     );
-    let assembled_block = if packer.blocks.is_empty() {
+    let assembled_block = if blocks.is_empty() {
         format!(
             "{header}\n\n(No dynamic priming yet — empty brain or no query match. \
              Static soul kernel still applies.)"
         )
     } else {
-        format!("{header}\n\n{}", packer.blocks.join("\n\n"))
+        format!("{header}\n\n{}", blocks.join("\n\n"))
     };
 
     Ok(json!({
         "mode": mode,
         "max_tokens": budget,
-        "total_tokens": packer.spent,
-        "sections_loaded": packer.sections,
+        "total_tokens": spent,
+        "sections_loaded": sections_loaded,
         "query": query,
         "assembled_block": assembled_block,
+        "l5_routing": {
+            "enabled": l5_enabled,
+            "apical_active": apical_active,
+            "pt_directives": pt_directives,
+            "it_context": it_context,
+            "pt_tokens": pt_tokens,
+            "it_tokens": it_tokens,
+        },
     }))
 }
 

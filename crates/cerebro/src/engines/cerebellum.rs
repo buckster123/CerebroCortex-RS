@@ -270,12 +270,18 @@ impl ProceduralEngine {
             }
         }
 
-        // J4 (`RFC-JEPA-03` §3.1): when `cerebellum_v1` is trained and a query/trajectory
-        // context vector exists, blend global Wilson fitness with context-conditioned p_win.
+        // J4 (`RFC-JEPA-03` §3.1) + L4 (`D16`): when `cerebellum_v1` is trained and a
+        // query/trajectory context vector exists, blend global Wilson fitness with
+        // context-conditioned p_win, transparently peeking the caller's live working
+        // trajectory (`peek_context_vector`) when `context_vec` is omitted (`D3`).
         let cereb_state = if cortex.jepa_config.enabled {
             cortex.jepa_snapshot().ready_cerebellum(4)
         } else {
             None
+        };
+        let has_rpe_alert = |n: &MemoryNode| -> bool {
+            cortex.l5_config.enabled
+                && n.metadata.get("l5_rpe_alert").and_then(Value::as_bool) == Some(true)
         };
 
         let mut custom_scores: Option<std::collections::HashMap<MemoryId, f32>> = None;
@@ -288,33 +294,54 @@ impl ProceduralEngine {
                     None
                 }
             } else {
-                let q_for_emb = if !query.is_empty() {
-                    Some(query.to_string())
-                } else if !tags.is_empty() || !concepts.is_empty() {
-                    Some(
-                        tags.iter()
-                            .chain(concepts.iter())
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    )
-                } else {
-                    None
-                };
-                let from_q = match q_for_emb {
-                    Some(ref qt) => cortex
-                        .embed_lockfree(qt)
-                        .await
-                        .and_then(|v| l2_normalize_checked(&v)),
-                    None => None,
-                };
-                from_q.or_else(|| {
+                let traj_ctx = if (cortex.l5_config.enabled || cortex.jepa_config.enabled)
+                    && scope.agent_id.is_some()
+                {
                     cortex
                         .trajectory
                         .lock()
                         .expect("trajectory mutex poisoned")
                         .peek_context_vector(&scope.agent_id, Utc::now(), dim)
-                })
+                } else {
+                    None
+                };
+
+                if !query.is_empty() {
+                    let from_q = cortex
+                        .embed_lockfree(query)
+                        .await
+                        .and_then(|v| l2_normalize_checked(&v));
+                    match (from_q, traj_ctx) {
+                        (Some(q), Some(t)) if cortex.l5_config.enabled && q.len() == t.len() => {
+                            let blended: Vec<f32> = q
+                                .iter()
+                                .zip(t.iter())
+                                .map(|(qi, ti)| 0.6 * qi + 0.4 * ti)
+                                .collect();
+                            l2_normalize_checked(&blended).or(Some(q))
+                        }
+                        (Some(q), _) => Some(q),
+                        (None, t) => t,
+                    }
+                } else if cortex.l5_config.enabled && traj_ctx.is_some() {
+                    // Tag/concept lookup with no explicit query string: prefer the agent's
+                    // live working trajectory over embedding static tag tokens.
+                    traj_ctx
+                } else if !tags.is_empty() || !concepts.is_empty() {
+                    let tag_text = tags
+                        .iter()
+                        .chain(concepts.iter())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    cortex
+                        .embed_lockfree(&tag_text)
+                        .await
+                        .and_then(|v| l2_normalize_checked(&v))
+                        .or(traj_ctx)
+                } else {
+                    traj_ctx
+                }
             };
 
             if let Some(s_ctx) = resolved_ctx {
@@ -329,6 +356,7 @@ impl ProceduralEngine {
                 let beta = st.sim_beta();
                 let mut map = std::collections::HashMap::with_capacity(matched.len());
                 for node in &matched {
+                    let rpe_penalty = if has_rpe_alert(node) { 0.12 } else { 0.0 };
                     let rank = if let Some(raw_p) = proc_embs.get(&node.id) {
                         if let Some(s_proc) = l2_normalize_checked(raw_p) {
                             let p_win = st.predictor.predict_win_prob(&s_ctx, &s_proc);
@@ -339,12 +367,12 @@ impl ProceduralEngine {
                                 retrieval_rank(node).clamp(0.0, 1.0)
                             };
                             let champ_tiebreak = if champ { 0.08 } else { 0.0 };
-                            (1.0 - beta) * base + beta * p_win + champ_tiebreak
+                            (1.0 - beta) * base + beta * p_win + champ_tiebreak - rpe_penalty
                         } else {
-                            retrieval_rank(node)
+                            retrieval_rank(node) - rpe_penalty
                         }
                     } else {
-                        retrieval_rank(node)
+                        retrieval_rank(node) - rpe_penalty
                     };
                     map.insert(node.id.clone(), rank);
                 }
@@ -353,14 +381,18 @@ impl ProceduralEngine {
         }
 
         matched.sort_by(|a, b| {
+            let fallback = |n: &MemoryNode| {
+                let penalty = if has_rpe_alert(n) { 1.15 } else { 0.0 };
+                retrieval_rank(n) - penalty
+            };
             let ra = custom_scores
                 .as_ref()
                 .and_then(|m| m.get(&a.id).copied())
-                .unwrap_or_else(|| retrieval_rank(a));
+                .unwrap_or_else(|| fallback(a));
             let rb = custom_scores
                 .as_ref()
                 .and_then(|m| m.get(&b.id).copied())
-                .unwrap_or_else(|| retrieval_rank(b));
+                .unwrap_or_else(|| fallback(b));
             rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
         });
         matched.truncate(max_results);
