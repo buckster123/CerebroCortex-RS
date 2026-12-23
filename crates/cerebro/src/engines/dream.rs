@@ -1933,14 +1933,35 @@ impl DreamEngine {
             }
         }
 
+        let now_prune = Utc::now();
         let spines_pruned = if cortex.l5_config.enabled {
-            let ttl_secs = (cortex.l5_config.nascent_ttl_days.max(0.1) * 86_400.0) as i64;
-            let spine_cutoff = (Utc::now() - chrono::Duration::seconds(ttl_secs)).to_rfc3339();
             cortex
                 .storage
                 .write()
                 .await
-                .prune_expired_nascent_spines(scope, &spine_cutoff)
+                .prune_nascent_spines_with_topology(
+                    scope,
+                    now_prune,
+                    cortex.l5_config.nascent_ttl_days,
+                    cortex.topo_config.enabled,
+                )
+                .await?
+        } else {
+            0
+        };
+
+        let maximal_1simplices_pruned = if cortex.topo_config.enabled {
+            cortex
+                .storage
+                .write()
+                .await
+                .prune_stale_maximal_1simplices(
+                    scope,
+                    now_prune,
+                    cortex.topo_config.max_1simplex_ttl_days,
+                    cortex.topo_config.max_1simplex_max_weight,
+                    200,
+                )
                 .await?
         } else {
             0
@@ -1949,13 +1970,15 @@ impl DreamEngine {
         result.memories_processed = candidates.len();
         result.memories_pruned = pruned;
         result.spines_pruned = spines_pruned;
+        result.maximal_1simplices_pruned = maximal_1simplices_pruned;
         result.notes = format!(
-            "Pruned {} memories of {} candidates ({} demoted procedures, {} isolated sensory) and {} expired nascent REM spine(s)",
+            "Pruned {} memories of {} candidates ({} demoted procedures, {} isolated sensory), {} expired nascent REM spine(s), and {} stale maximal 1-simplex weed(s)",
             pruned,
             candidates.len(),
             demoted_pruned,
             pruned - demoted_pruned,
             spines_pruned,
+            maximal_1simplices_pruned,
         );
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)

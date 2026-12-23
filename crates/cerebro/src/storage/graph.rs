@@ -1,14 +1,29 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use petgraph::{graph::NodeIndex, Graph};
 
 use crate::{models::AssociativeLink, storage::SqliteStore, types::MemoryId};
+
+static NEXT_GRAPH_GEN: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_graph_gen() -> u64 {
+    NEXT_GRAPH_GEN.fetch_add(1, Ordering::Relaxed)
+}
 
 /// In-memory petgraph — rebuilt from SQLite on startup.
 /// The graph is the read-fast cache; SQLite is always written first.
 pub struct GraphStore {
     pub graph: Graph<MemoryId, AssociativeLink>,
     pub index: HashMap<MemoryId, NodeIndex>,
+    /// Strictly monotonic process-wide mutation counter (`T3.3`, `MSG-011` Guard #3)
+    /// used to invalidate cached `/stats.topology` snapshots on both in-process
+    /// mutations and foreign-commit `from_snapshot` rebuilds (`PRAGMA data_version`
+    /// does not increment on own-connection commits).
+    pub generation: u64,
 }
 
 impl Default for GraphStore {
@@ -22,7 +37,13 @@ impl GraphStore {
         Self {
             graph: Graph::new(),
             index: HashMap::new(),
+            generation: next_graph_gen(),
         }
+    }
+
+    #[inline]
+    fn bump_generation(&mut self) {
+        self.generation = next_graph_gen();
     }
 
     pub fn from_snapshot(ids: Vec<MemoryId>, links: Vec<AssociativeLink>) -> Self {
@@ -35,9 +56,11 @@ impl GraphStore {
                 tracing::warn!("graph rebuild: skipping orphan link — {e}");
             }
         }
+        store.bump_generation();
         tracing::info!(
             nodes = store.graph.node_count(),
             edges = store.graph.edge_count(),
+            generation = store.generation,
             "graph rebuilt from SQLite"
         );
         store
@@ -54,6 +77,7 @@ impl GraphStore {
         }
         let idx = self.graph.add_node(id.clone());
         self.index.insert(id, idx);
+        self.bump_generation();
         idx
     }
 
@@ -66,6 +90,7 @@ impl GraphStore {
         if let Some(swapped_id) = self.graph.node_weight(idx) {
             self.index.insert(swapped_id.clone(), idx);
         }
+        self.bump_generation();
     }
 
     pub fn add_edge(&mut self, link: AssociativeLink) -> anyhow::Result<()> {
@@ -97,9 +122,11 @@ impl GraphStore {
             e.weight = e.weight.max(link.weight);
             e.last_traversed = Some(link.created_at);
             e.traversal_count += 1;
+            self.bump_generation();
             return Ok(());
         }
         self.graph.add_edge(src, tgt, link);
+        self.bump_generation();
         Ok(())
     }
 
@@ -124,6 +151,7 @@ impl GraphStore {
                 w.weight = (w.weight + delta).min(1.0);
             }
         }
+        self.bump_generation();
         true
     }
 
@@ -158,6 +186,7 @@ impl GraphStore {
                 w.weight = new_weight;
                 w.last_traversed = Some(now);
                 w.traversal_count = w.traversal_count.saturating_add(1);
+                self.bump_generation();
                 return true;
             }
         }
@@ -185,6 +214,7 @@ impl GraphStore {
             if let Some(w) = self.graph.edge_weight_mut(id) {
                 w.last_traversed = Some(now);
                 w.traversal_count = w.traversal_count.saturating_add(1);
+                self.bump_generation();
                 return true;
             }
         }
@@ -210,7 +240,13 @@ impl GraphStore {
             .find(|e| e.weight().link_type == link_type)
             .map(|e| e.id());
         match eid {
-            Some(id) => self.graph.remove_edge(id).is_some(),
+            Some(id) => {
+                let removed = self.graph.remove_edge(id).is_some();
+                if removed {
+                    self.bump_generation();
+                }
+                removed
+            }
             None => false,
         }
     }
@@ -298,5 +334,56 @@ mod tests {
         assert_eq!(g.graph.edge_count(), 1);
         assert!(g.remove_edge_exact(&a, &c, LinkType::Causal));
         assert_eq!(g.graph.edge_count(), 0);
+    }
+
+    #[test]
+    fn generation_monotonically_increases_across_mutators_and_rebuilds() {
+        let mut g = GraphStore::new();
+        let g0 = g.generation;
+        let a = MemoryId("a".into());
+        let b = MemoryId("b".into());
+        g.add_node(a.clone());
+        let g1 = g.generation;
+        assert!(g1 > g0);
+        // Idempotent duplicate `add_node` must NOT bump generation.
+        g.add_node(a.clone());
+        assert_eq!(g.generation, g1);
+
+        g.add_node(b.clone());
+        let g2 = g.generation;
+        assert!(g2 > g1);
+
+        g.add_edge(AssociativeLink::new(
+            a.clone(),
+            b.clone(),
+            LinkType::Causal,
+            0.50,
+        ))
+        .unwrap();
+        let g3 = g.generation;
+        assert!(g3 > g2);
+
+        assert!(g.strengthen_edge_between(&a, &b, 0.10));
+        let g4 = g.generation;
+        assert!(g4 > g3);
+
+        let now = chrono::Utc::now();
+        assert!(g.record_edge_traversal_only(&a, &b, LinkType::Causal, now));
+        let g5 = g.generation;
+        assert!(g5 > g4);
+
+        assert!(g.update_edge_traversal(&a, &b, LinkType::Causal, 0.70, now));
+        let g6 = g.generation;
+        assert!(g6 > g5);
+
+        assert!(g.remove_edge_exact(&a, &b, LinkType::Causal));
+        let g7 = g.generation;
+        assert!(g7 > g6);
+
+        let rebuilt = GraphStore::from_snapshot(vec![a.clone(), b.clone()], vec![]);
+        assert!(
+            rebuilt.generation > g7,
+            "fresh snapshot rebuild must never collide with an older generation"
+        );
     }
 }

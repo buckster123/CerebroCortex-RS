@@ -337,28 +337,9 @@ async fn health() -> Json<Value> {
 // stats is a global endpoint — memory_stats aggregates the whole store
 // (C-RS-009: dropped the unused agent_id query param).
 async fn stats(State(brain): State<Brain>) -> AppResult {
-    let mut v = brain.storage.read().await.sqlite.memory_stats().await?;
-    // J-S5: enrich top-level `jepa` summary with live runtime state (never touching `by_type`).
-    let snap = brain.jepa_snapshot();
-    let gamma = snap
-        .associative
-        .as_ref()
-        .map(|st| round3(st.maturity_gamma()))
-        .unwrap_or(0.0);
-    let last_surprise = brain
-        .trajectory
-        .lock()
-        .expect("trajectory mutex poisoned")
-        .last_surprise_z()
-        .map(round3);
-    if let Some(jepa_obj) = v.get_mut("jepa").and_then(Value::as_object_mut) {
-        jepa_obj.insert("enabled".into(), json!(brain.jepa_config.enabled));
-        jepa_obj.insert("maturity_gamma".into(), json!(gamma));
-        jepa_obj.insert("last_surprise_z".into(), json!(last_surprise));
-    }
-    if let Some(l5_obj) = v.get_mut("l5").and_then(Value::as_object_mut) {
-        l5_obj.insert("enabled".into(), json!(brain.l5_config.enabled));
-    }
+    let v = brain
+        .stats_with_telemetry(&VisibilityScope::global())
+        .await?;
     Ok(Json(v))
 }
 

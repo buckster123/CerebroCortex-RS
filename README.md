@@ -5,14 +5,14 @@
 <h1>CerebroCortex-RS</h1>
 
 <p><strong>Pure-Rust cognitive &amp; predictive memory substrate for autonomous AI agents.</strong><br>
-ACT-R + FSRS forgetting math · Collins &amp; Loftus spreading activation · Pure-Rust Micro-JEPA latent predictors · Layer-5 pyramidal cortical plasticity · 8-phase Dream consolidation · Lucida dual-observatory — one binary, one SQLite file.</p>
+ACT-R + FSRS forgetting math · Collins &amp; Loftus spreading activation · Pure-Rust Micro-JEPA latent predictors · Layer-5 pyramidal cortical plasticity · Directed flag-complex &amp; cavity topology · 8-phase Dream consolidation · Lucida dual-observatory — one binary, one SQLite file.</p>
 
 <p>
 <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/core_license-MIT-blue"></a>
 <a href="Cargo.toml"><img alt="Rust Workspace" src="https://img.shields.io/badge/rust-5_crates-orange?logo=rust&logoColor=white"></a>
 <a href="https://github.com/buckster123/CerebroCortex-RS/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/buckster123/CerebroCortex-RS/ci.yml?label=ci"></a>
 <a href="#67-tool-mcp-surface"><img alt="MCP Tools" src="https://img.shields.io/badge/MCP_tools-67%2F67-22c55e"></a>
-<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-338_passing-22c55e"></a>
+<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-351_passing-22c55e"></a>
 <a href="https://buckster123.github.io/CerebroCortex-RS/"><img alt="Live Showcase" src="https://img.shields.io/badge/web_showcase-Lucida_Pages-3a7de0"></a>
 </p>
 
@@ -69,8 +69,8 @@ Zero-DDL cortical integration connecting bottom-up evidence to top-down context:
 </td>
 <td valign="top">
 
-### 🌙 8-Phase Dream &amp; Darwinian Skills
-`dream_run` replays unconsolidated episodes, trains Micro-JEPA predictors, extracts patterns &amp; schemas, ranks same-niche procedures by **95% Wilson lower bound** (`skill_champion`), mutates/merges contenders, prunes stale sensory nodes &amp; expired nascent spines, and runs adaptive $\eta_{\text{rem}} \in [1.0, 1.8]$ 3-hop REM recombination.
+### 🌙 8-Phase Dream, Topology &amp; Darwinian Skills
+`dream_run` replays unconsolidated episodes, trains Micro-JEPA predictors, closes unconed **directed flag-complex cavities** (`D17` — synthesizing self-terminating `Schematic` source-cones &amp; opposite-pole REM chords), ranks same-niche procedures by **95% Wilson lower bound** (`skill_champion`), prunes stale sensory nodes, simplex-shielded nascent spines (`3.5d` vs. `10.5d`), and `<= 0.40` maximal 1-simplex weeds, and runs adaptive $\eta_{\text{rem}} \in [1.0, 1.8]$ 3-hop REM recombination.
 
 </td>
 </tr>
@@ -313,7 +313,8 @@ All **67 tools** ship fully implemented over newline-delimited JSON-RPC 2.0 (`"2
 | `CEREBRO_LLM_PROVIDER` / `_URL` / `_MODEL` | `auto` | `gemini` \| `openai` (`ApexRouter` `:8888`) \| `ollama` \| `anthropic` \| `off` |
 | `CEREBRO_VISION_BACKEND` / `_URL` / `_MODEL` | `auto` | Tiered VLM captioning (`ollama` local/LAN → cloud fallback) + 512-d CLIP |
 | `CEREBRO_JEPA_ENABLED` | `true` | Enable/disable Micro-JEPA training, phantom-hop recall &amp; offline REM (`_MIN_STEPS=64`, `_PHANTOM_WEIGHT=0.65`, `_SURPRISE_GAIN=0.20`) |
-| `CEREBRO_L5_ENABLED` | `true` | Enable/disable Layer-5 cortical plasticity (`_BASAL_FLOOR=0.18`, `_BURST_GAIN=0.35`, `_SPINE_TTL_DAYS=7.0`, `_BTSP_SURPRISE_Z=2.5`, `_BTSP_AROUSAL=0.65`) |
+| `CEREBRO_L5_ENABLED` | `true` | Enable/disable Layer-5 cortical plasticity (`_BASAL_FLOOR=0.22`, `_APICAL_GAIN=0.30`, `_NASCENT_TTL_DAYS=7.0`, `_BTSP_SURPRISE_Z=2.5`, `_BTSP_AROUSAL=0.65`) |
+| `CEREBRO_TOPO_ENABLED` | `true` | Enable/disable pure-Rust directed flag-complex &amp; cavity topology even in Nano tier (`_GAIN=0.15`, `_MAX_CAVITY_SCHEMAS=3`, `_MAX_1SIMPLEX_TTL_DAYS=30.0`, `_MAX_1SIMPLEX_MAX_WEIGHT=0.40`) |
 | `CEREBRO_API_ADDR` / `CEREBRO_API_TOKEN` | `127.0.0.1:8765` | `cerebro-api` + Lucida bind address &amp; bearer token (required for non-loopback binds) |
 | `CEREBRO_RETAIN_VERSIONS` / `_DREAM_REPORTS` / `_AUDIT_ROWS` | `10` / `90` / `20000` | Lifecycle retention caps (`0` = keep forever) |
 
@@ -334,13 +335,13 @@ cargo test --workspace --locked
 
 | Suite | Passing Tests | What It Gates |
 | :--- | :---: | :--- |
-| `cerebro` (unit) | **171** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading frontier, Layer-5 apical math, Micro-JEPA finite-diff grad checks &amp; multi-head branching, 9 engines, LLM SSE parser, ingest, vision |
-| `cerebro` (integration) | **90** | Cosine `vec0` migration, scope &amp; write-ownership isolation, `J1`–`J4` Micro-JEPA recall/REM/surprise/cerebellum, `L1`–`L4` apical recall, 2-hop spine LTP, BTSP, RPE &amp; IT/PT bootstrap routing |
-| `cerebro-mcp` | **54** | `agy` `server/discover` + `initialize` handshake, byte-safe 32 MiB framing, all 67 tool contracts, panic isolation, audit trail |
-| `cerebro-api` | **10** | Loopback/CSRF/token security guards, PCA 2D layout, `/stats` top-level `jepa` &amp; `l5` telemetry, SSE &amp; recall filtering |
+| `cerebro` (unit) | **175** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading frontier, Layer-5 apical math, Micro-JEPA finite-diff grad checks &amp; multi-head branching, `u128` flag-complex $(\beta_0, \beta_1)$ mod-2 homology &amp; cavity scanner, 9 engines, LLM SSE parser, ingest, vision |
+| `cerebro` (integration) | **98** | Cosine `vec0` migration, scope &amp; write-ownership isolation, `J1`–`J4` Micro-JEPA, `L1`–`L4` apical recall/LTP/BTSP/RPE/IT-PT routing, `T0`–`T3` cavity `Schematic` cones, opposite-pole REM chords, waking simplicial recall &amp; simplex-shielded pruning |
+| `cerebro-mcp` | **55** | `agy` `server/discover` + `initialize` handshake, byte-safe 32 MiB framing, all 67 tool contracts, caller-alias strictness, panic isolation, audit trail |
+| `cerebro-api` | **10** | Loopback/CSRF/token security guards, PCA 2D layout, `/stats` top-level `jepa`, `l5` &amp; `topology` telemetry, SSE &amp; recall filtering |
 | `cerebro-cli` | **3** | Subcommand argument parsing &amp; non-destructive soft-delete / session / procedure CLI contracts |
 | `ui-slint` (`cerebro-ui`) | **10** | UTF-16 FNV-1a star placement parity with `ui-web/`, star/edge ranking, 2-hop trace preparation |
-| **Workspace Total** | **338** | Enforced on every PR via GitHub Actions CI |
+| **Workspace Total** | **351** | Enforced on every PR via GitHub Actions CI |
 
 ---
 
@@ -350,11 +351,11 @@ cargo test --workspace --locked
 | :--- | :--- |
 | [**Live Web Showcase (`GitHub Pages`)**](https://buckster123.github.io/CerebroCortex-RS/) | Interactive Lucida night-sky architecture explorer &amp; live telemetry board (`site/`) |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Deep cognitive math, 13-table SQLite schema, 8-phase Dream reference &amp; 67-tool map |
-| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural &amp; licensing decisions (`D1`–`D16`) |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural &amp; licensing decisions (`D1`–`D17`) |
 | [`docs/UI-DESIGN.md`](docs/UI-DESIGN.md) | Lucida 5-lens Canvas2D web &amp; native Slint observatory specification |
 | [`docs/jepa/GROUNDING_MAP.md`](docs/jepa/GROUNDING_MAP.md) | Micro-JEPA `CJEP` binary codec, 8-slot `TransitionCondition` &amp; numerical guards |
-| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering invariants across MCP, `sqlite-vec`, JEPA, L5 &amp; UI |
-| [`BACKLOG.md`](BACKLOG.md) | Shipped slice execution ledger (`S0..S2d`, `J0..J4`, `L0..L4`) |
+| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering invariants across MCP, `sqlite-vec`, JEPA, L5, Topology &amp; UI |
+| [`BACKLOG.md`](BACKLOG.md) | Shipped slice execution ledger (`S0..S2d`, `J0..J4`, `L0..L4`, `T0..T3`) |
 
 ## Colony Ecosystem
 

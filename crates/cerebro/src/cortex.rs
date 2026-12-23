@@ -209,6 +209,49 @@ impl CerebroCortex {
         *guard = Arc::new(next);
     }
 
+    /// Unified aggregate store telemetry (`T3.3`, `J-S5`):
+    /// enriches `SqliteStore::memory_stats()` with live runtime `"jepa"` (`enabled`,
+    /// `maturity_gamma`, `last_surprise_z`), `"l5"` (`enabled`), and `GraphStore::generation`-cached
+    /// top-level `"topology"`, keeping `"by_type"` strictly `i64` for `ui-slint`.
+    pub async fn stats_with_telemetry(&self, scope: &VisibilityScope) -> Result<serde_json::Value> {
+        let round3 = |x: f32| -> f32 { (x * 1000.0).round() / 1000.0 };
+        self.refresh_graph_if_stale().await?;
+        let storage = self.storage.read().await;
+        let mut v = storage.sqlite.memory_stats().await?;
+
+        let snap = self.jepa_snapshot();
+        let gamma = snap
+            .associative
+            .as_ref()
+            .map(|st| round3(st.maturity_gamma()))
+            .unwrap_or(0.0);
+        let last_surprise = self
+            .trajectory
+            .lock()
+            .expect("trajectory mutex poisoned")
+            .last_surprise_z()
+            .map(round3);
+        if let Some(jepa_obj) = v.get_mut("jepa").and_then(serde_json::Value::as_object_mut) {
+            jepa_obj.insert(
+                "enabled".into(),
+                serde_json::json!(self.jepa_config.enabled),
+            );
+            jepa_obj.insert("maturity_gamma".into(), serde_json::json!(gamma));
+            jepa_obj.insert("last_surprise_z".into(), serde_json::json!(last_surprise));
+        }
+        if let Some(l5_obj) = v.get_mut("l5").and_then(serde_json::Value::as_object_mut) {
+            l5_obj.insert("enabled".into(), serde_json::json!(self.l5_config.enabled));
+        }
+
+        let topo = storage
+            .cached_topology_stats(scope, self.topo_config.enabled)
+            .await?;
+        if let Some(root) = v.as_object_mut() {
+            root.insert("topology".into(), topo);
+        }
+        Ok(v)
+    }
+
     // -----------------------------------------------------------------------
     // Core operations (build-order step 7)
     // -----------------------------------------------------------------------

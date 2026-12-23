@@ -13,7 +13,7 @@ CerebroCortex is a brain-analogous AI memory system. It models six memory types 
 - **ACT-R base-level activation** — `B(t) = ln(Σ t_k^{-d})` (deterministic recency + frequency decay) mapped through a logistic retrieval probability `P(A) = sigmoid((A - τ) / s)`
 - **FSRS retrievability** — `R(t, S) = (1 + t / 9S)^{-1}` — spaced-repetition power-law forgetting curve
 - **Spreading activation** — Collins & Loftus undirected 2-hop BFS (`0.6` decay/hop, 50-new-node growth cap, `0.05` threshold)
-- **9 brain-region engines** + **`jepa` pure-Rust Micro-JEPA predictive layer** (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **`ingest`** & **`vision`** multimodal pipelines
+- **9 brain-region engines** + **`jepa` pure-Rust Micro-JEPA predictive layer** (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **pure-Rust directed flag-complex & cavity topology (`topology/`, `D17`, Nano-tier enabled)** + **`ingest`** & **`vision`** multimodal pipelines
 - **8-phase dream engine** — memory consolidation, Micro-JEPA training, nascent-spine turnover, adaptive hyper-associative offline REM latent rollouts, & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
 - **Lucida dual-observatory** — 5-lens Canvas2D web UI (`ui-web/`, embedded in `cerebro-api`) + native Slint mirror (`ui-slint/`, binary `cerebro-ui`)
 
@@ -64,11 +64,11 @@ CerebroCortex-RS/
 ├── Cargo.lock                        # Committed for reproducible x86_64 & Pi 5 builds
 ├── GEMINI.md                         # Primary agent & developer operating charter
 ├── ARCHITECTURE.md                   # This file
-├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4)
+├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3)
 ├── CONTRIBUTING.md                   # PR & contribution guide
 ├── LICENSE                           # MIT (core crates; see ui-slint/README.md for Slint binary terms)
 ├── docs/
-│   ├── CHARTER.md                    # Binding decisions D1-D16
+│   ├── CHARTER.md                    # Binding decisions D1-D17
 │   ├── gotchas.md                    # Failure-earned sharp-edges ledger
 │   ├── UI-DESIGN.md                  # Lucida 5-lens observatory charter & field notes
 │   ├── MAKEOVER_REVIEW_AND_JEPA_PLAN.md
@@ -87,6 +87,7 @@ CerebroCortex-RS/
 │   │   │   ├── ingest.rs             # ingest_file pipeline (text/html/md/json/csv/pdf/image)
 │   │   │   ├── vision.rs             # Tiered VLM captioning + CLIP image/text embeddings
 │   │   │   ├── jepa/                 # Pure-Rust Micro-JEPA predictors (mlp, loss, codec, trajectory, cerebellum_mlp)
+│   │   │   ├── topology/             # Pure-Rust directed flag complex, mod-2 (β0, β1) homology & cavity scanner (D17)
 │   │   │   ├── models/               # MemoryNode, StrengthState, AssociativeLink, Episode, Agent
 │   │   │   ├── activation/           # actr.rs, fsrs.rs, spreading.rs, l5.rs (apical-basal gating), mod.rs (recall_score)
 │   │   │   ├── storage/              # StorageCoordinator, sqlite/* submodules, GraphStore, VectorStore
@@ -162,6 +163,9 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
      1. **Two-stage nascent-spine LTP & turnover:** Speculative REM bridges (`traversal_count == 0`, `last_traversed != None`, `weight <= 0.35`) survive BFS splash un-reinforced, graduate to `>= 0.55` on direct or 2-hop-assist `top-k` recall (`audit_log` `l5_spine_ltp`), or prune after `spine_ttl_days` (`7d`) in Dream Phase 7 (`PhaseResult.spines_pruned`).
      2. **One-shot BTSP plateau & Procedural RPE:** Trial-1 `LongTerm` + `3.5x` FSRS stability when `surprise_z >= 2.5` & `arousal >= 0.65` (`metadata.l5_plasticity = "btsp_plateau"`), plus signed `cerebellum_v1` procedural RPE ($\delta_{\text{rpe}}$ breakthrough boost vs. `l5_rpe_alert` FSRS lapse).
      3. **IT/PT `cognitive_bootstrap` routing:** Reserves token budget for **PT Action Directives** (`intentions`, `[BTSP]`/`[RPE alert]` hazards, context-ranked `procedures`) ahead of **IT World Context** (`sessions`, `skills`, `memories`) and exposes top-level `/stats.l5` telemetry.
+5. **Directed flag-complex & cavity topology (`topology/complex.rs`, `topology/cavities.rs`, `D17`):**
+   - **Waking active-subgraph coherence (`T2`):** Projects up to `128` scope-visible recalled vertices onto a `u128` directed flag complex (`!Affective && !Contradicts`, canonical reciprocal arrow resolution, `WAKING_SEMANTIC_MIN_RAW_WEIGHT = 0.50`), computes exact $\mathbb{F}_2$ $(\beta_0, \beta_1)$ homology (`RecallTrace.topology`), and scales unclamped rankings by $S_{\text{base}} \cdot g_{\text{L5}} \cdot g_{\text{topo}}$ (positional sink `1.35`, source-apex `1.25`, interior `1.00`; strict `1.0` for $d_{\max} \le 1$).
+   - **Sleep cavity contraction & simplex shielding (`T1`, `T3`):** Target-wedge cavity scanning detects unconed 1D diamonds, 3-cycles, and 2D octahedral cavities; Dream Exec #3 Pass (c) synthesizes self-terminating `Schematic` source-cones (`S --DerivedFrom(0.7)--> B`), Exec #8 mints opposite-pole REM chords, Exec #7 splits nascent-spine TTL by triangle shielding (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded) and prunes stale `<= 0.40` `Semantic` maximal 1-simplex weeds (`D5` owner-guarded), and `GraphStore::generation` caches `/stats.topology`.
 
 ---
 
@@ -192,13 +196,13 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
 | Exec # | Phase (`PhaseResult.phase`) | Type | Description |
 | :---: | :--- | :--- | :--- |
 | 1 | `sws_replay` | Algorithmic | Replay unconsolidated episodes (`episodes.consolidated` watermark), strengthen temporal links, train Micro-JEPA `associative_v1` (+ optional `vision_bridge_v1`), and calibrate surprise $(\mu_e, \sigma_e^2)$ |
-| 2 | `pattern_extraction` | LLM | Cluster topical memories $\rightarrow$ reusable `Procedural` memories (with semantic rediscovery reinforcement) |
-| 3 | `schema_formation` | LLM | Abstract episodes $\rightarrow$ `Schematic` principles + distil proven procedure clusters $\rightarrow$ `skill`-tagged schemas |
+| 2 | `pattern_extraction` | LLM | Cluster topical memories $\rightarrow$ reusable `Procedural` memories (with semantic rediscovery reinforcement & `DerivedFrom` cone links) |
+| 3 | `schema_formation` | LLM | Abstract episodes $\rightarrow$ `Schematic` principles, distil proven procedure clusters $\rightarrow$ `skill` schemas, & synthesize `Schematic` source-cones over unconed topological cavities (`cavity_schemas_formed`) |
 | 4 | `variation` | LLM | Refine struggling procedures (`dream_mutated`) & merge strong same-niche pairs (`dream_merged`) |
 | 5 | `emotional_reprocessing` | Algorithmic | Re-evaluate emotional valence/arousal across episodic memories |
 | 6 | `skill_competition` | Algorithmic | Rank same-niche procedures by 95% Wilson lower bound (`skill_champion` / demotion) and train action-conditioned `cerebellum_v1` over `procedure_outcomes` |
-| 7 | `pruning` | Algorithmic | Soft-delete stale isolated low-salience `Sensory` rows and `prune_candidate`-flagged procedures |
-| 8 | `rem_recombination` | Algorithmic / LLM | 2-hop Micro-JEPA latent rollout (`CausalLink -> AnalogicalBridge`, minting decay-safe tentative `0.28` bridges offline) + LLM cross-graph discovery when configured |
+| 7 | `pruning` | Algorithmic | Soft-delete stale isolated low-salience `Sensory` rows, `prune_candidate` procedures, simplex-shielded expired nascent spines (`3.5d` / `10.5d`), and stale `<= 0.40` `Semantic` maximal 1-simplex weeds (`maximal_1simplices_pruned`) |
+| 8 | `rem_recombination` | Algorithmic / LLM | Opposite-pole cavity chord closure (`cavity_chords_minted`) + 2/3-hop Micro-JEPA latent rollout (`CausalLink -> AnalogicalBridge`, minting tentative nascent bridges offline) + LLM cross-graph discovery |
 
 Pre-phase maintenance auto-closes stale episodes (`24h`) and enforces configurable retention caps (`CEREBRO_RETAIN_VERSIONS=10`, `_DREAM_REPORTS=90`, `_AUDIT_ROWS=20000`).
 
