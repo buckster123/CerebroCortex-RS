@@ -154,6 +154,15 @@ const PROMPT_FORM_SCHEMA: &str = "Analyze these related memories and form an abs
 {\"content\": \"Iterative refinement with user feedback produces better results than upfront design\", \
 \"tags\": [\"methodology\", \"development\"]}";
 
+const PROMPT_FORM_CAVITY_SCHEMA: &str = "These memories form the boundary of an unclosed conceptual cavity \
+(parallel experiences or concepts sharing common anchors without an explicit unifying principle).\n\
+\nBoundary memories:\n{memories}\n\
+\nSynthesize ONE abstract schematic principle (1-2 sentences) that unifies these boundary memories.\n\
+\nReturn JSON with:\n\
+- \"content\": The unifying principle (1-2 sentences, general enough to apply beyond these specific cases)\n\
+- \"tags\": Relevant categorization tags\n\
+\nReturn ONLY valid JSON object.";
+
 const PROMPT_DISTILL_SKILL: &str = "These are concrete procedures the agent has used SUCCESSFULLY on real tasks. \
 Distil them into ONE abstract, reusable skill — the general way this kind of task is done.\n\
 \nSuccessful procedures:\n{procedures}\n\
@@ -211,6 +220,15 @@ Find an unexpected but meaningful connection.\n\
 //   5. Pruning         — algorithmic: delete isolated stale sensory memories
 //   6. REM Recombine   — LLM: random pair sampling → new semantic links
 // ---------------------------------------------------------------------------
+/// Update a `MemoryNode` in SQLite and **explicitly drop** the `RwLockReadGuard`
+/// before returning — preventing Rust 2021 `if`/`match` scrutinee temporary
+/// lifetime extension from holding `storage.read()` across `cortex.associate()`'s
+/// `storage.write()` acquisition.
+async fn persist_node_unlocked(cortex: &CerebroCortex, node: &MemoryNode) -> Result<()> {
+    let storage = cortex.storage.read().await;
+    storage.sqlite.update_memory(node).await
+}
+
 pub struct DreamEngine {
     llm: LlmClient,
     /// Single-flight guard (`H-07`) so overlapping MCP / REST `dream_run` calls
@@ -232,6 +250,14 @@ impl DreamEngine {
             },
             None => LlmProvider::Disabled,
         };
+        Self {
+            llm: LlmClient::new(provider),
+            run_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Construct a `DreamEngine` with an explicit `LlmProvider` (used by tests and custom hosts).
+    pub fn with_provider(provider: LlmProvider) -> Self {
         Self {
             llm: LlmClient::new(provider),
             run_lock: tokio::sync::Mutex::new(()),
@@ -703,13 +729,28 @@ impl DreamEngine {
                                 continue;
                             }
 
+                            let shown_len = indices.len().min(10);
+                            let mut source_ids: Vec<String> = Vec::new();
+                            if let Some(arr) = pattern["source_indices"].as_array() {
+                                for v in arr {
+                                    if let Some(si) = v.as_u64().map(|n| n as usize) {
+                                        if si < shown_len {
+                                            let mid_s = memories[indices[si]].id.0.clone();
+                                            if !source_ids.contains(&mid_s) {
+                                                source_ids.push(mid_s);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             let procedure_tags = {
                                 let mut t =
                                     vec!["procedure".to_string(), "dream_extracted".to_string()];
                                 t.extend(tags);
                                 t
                             };
-                            if cortex
+                            if let Ok(mut node) = cortex
                                 .remember(
                                     content.to_string(),
                                     Some(MemoryType::Procedural),
@@ -718,9 +759,38 @@ impl DreamEngine {
                                     scope.clone(),
                                 )
                                 .await
-                                .is_ok()
                             {
                                 total_procedures += 1;
+                                // T1.3 (`MSG-010` #2): wire `DerivedFrom` source-cone provenance
+                                // onto extracted procedures matching Exec #3 & Exec #4.
+                                if !source_ids.is_empty() {
+                                    if let serde_json::Value::Object(ref mut map) = node.metadata {
+                                        map.insert("derived_from".to_string(), json!(source_ids));
+                                    } else {
+                                        node.metadata = json!({ "derived_from": source_ids });
+                                    }
+                                    if persist_node_unlocked(cortex, &node).await.is_ok() {
+                                        for src_str in &source_ids {
+                                            let src_id = MemoryId(src_str.clone());
+                                            if src_id == node.id {
+                                                continue;
+                                            }
+                                            let link = AssociativeLink::new(
+                                                node.id.clone(),
+                                                src_id.clone(),
+                                                LinkType::DerivedFrom,
+                                                0.7,
+                                            );
+                                            if cortex
+                                                .associate(node.id.clone(), src_id, link)
+                                                .await
+                                                .is_ok()
+                                            {
+                                                result.links_created += 1;
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -774,13 +844,46 @@ impl DreamEngine {
 
         let episodes = &all_unconsolidated[..all_unconsolidated.len().min(50)];
 
+        // T1.1 (`D17`): pre-detect vertex-disjoint unconed topological cavities so Pass (a)/(b)
+        // hold back at least 1-2 LLM slots when cavities exist instead of starving Pass (c).
+        let cavity_targets = if cortex.topo_config.enabled
+            && cortex.topo_config.max_cavity_schemas > 0
+        {
+            let _ = cortex.refresh_graph_if_stale().await;
+            let storage = cortex.storage.read().await;
+            let headers = storage.sqlite.load_topology_headers(scope).await?;
+            let digraph = crate::topology::StructuralDigraph::build(
+                &storage.graph,
+                &headers,
+                Utc::now(),
+                true,
+            );
+            let mut cavs = crate::topology::detect_unconed_cavities(&digraph);
+            if scope.agent_id.is_some() {
+                cavs.retain(|c| {
+                    c.boundary_ids.iter().any(|bid| {
+                        headers
+                            .get(bid)
+                            .is_some_and(|h| scope.can_write(h.agent_id.as_ref()))
+                    })
+                });
+            }
+            crate::topology::select_disjoint_cavities(&cavs, cortex.topo_config.max_cavity_schemas)
+        } else {
+            Vec::new()
+        };
+
         let mut budget_remaining = budget;
         let mut total_schemas = 0usize;
 
         // Reserve roughly half the phase budget for skill distillation (pass b)
-        // so an episode-rich brain still grows skills. Skills also consume any
-        // budget the episode pass leaves unused.
-        let skill_reserve = (budget / 2).max(1);
+        // and topological cavity synthesis (pass c).
+        let skill_reserve = (budget / 2).max(usize::from(budget >= 2));
+        let cavity_reserve = if cavity_targets.is_empty() {
+            0
+        } else {
+            cavity_targets.len().min(2).min(budget / 2)
+        };
 
         for ep in episodes {
             if budget_remaining <= skill_reserve || *calls_used >= overall_budget {
@@ -875,14 +978,7 @@ impl DreamEngine {
                                 node.metadata = json!({ "derived_from": source_ids });
                             }
                             // CB-024: only count work that actually persisted.
-                            match cortex
-                                .storage
-                                .read()
-                                .await
-                                .sqlite
-                                .update_memory(&node)
-                                .await
-                            {
+                            match persist_node_unlocked(cortex, &node).await {
                                 Ok(_) => {
                                     total_schemas += 1;
                                     // M-12(4): materialize real `DerivedFrom` edges in SQLite + petgraph.
@@ -975,7 +1071,7 @@ impl DreamEngine {
             if indices.len() < SKILL_CLUSTER_MIN_SIZE {
                 continue;
             }
-            if budget_remaining == 0 || *calls_used >= overall_budget {
+            if budget_remaining <= cavity_reserve || *calls_used >= overall_budget {
                 break;
             }
 
@@ -1065,14 +1161,7 @@ impl DreamEngine {
                         } else {
                             node.metadata = json!({ "derived_from": source_ids });
                         }
-                        match cortex
-                            .storage
-                            .read()
-                            .await
-                            .sqlite
-                            .update_memory(&node)
-                            .await
-                        {
+                        match persist_node_unlocked(cortex, &node).await {
                             Ok(_) => {
                                 total_skills += 1;
                                 for src_str in &source_ids {
@@ -1106,13 +1195,164 @@ impl DreamEngine {
             }
         }
 
+        // ---- (c) Cavity-guided schema formation (`T1.1`, `D17`) --------------
+        // Synthesize `Schematic` source-cones (`S --DerivedFrom(0.7)--> b_i`) across
+        // unconed topological cavities so regular `Episodic`/`Semantic` knowledge
+        // crystallizes into general principles and self-terminates `is_coned(B)` on
+        // subsequent Dream cycles.
+        let mut seen_schema_prefixes: Vec<String> = existing_schemas
+            .iter()
+            .map(|n| truncate_chars(&n.content, 40).to_string())
+            .collect();
+        let mut total_cavity_schemas = 0usize;
+
+        for cav in &cavity_targets {
+            if budget_remaining == 0 || *calls_used >= overall_budget {
+                break;
+            }
+
+            let loaded = cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_memories_by_ids(&cav.boundary_ids, scope)
+                .await?;
+            let by_id: HashMap<MemoryId, MemoryNode> =
+                loaded.into_iter().map(|n| (n.id.clone(), n)).collect();
+            let ordered_nodes: Vec<&MemoryNode> = cav
+                .boundary_ids
+                .iter()
+                .filter_map(|id| by_id.get(id))
+                .collect();
+            if ordered_nodes.len() < 3 {
+                continue;
+            }
+
+            let mem_text: String = ordered_nodes
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(i, n)| format!("[{}] {}", i, truncate_chars(&n.content, 200)))
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            let prompt = PROMPT_FORM_CAVITY_SCHEMA.replace("{memories}", &mem_text);
+            match self.llm.complete(SYSTEM_DREAM, &prompt).await {
+                Ok(resp) => {
+                    *calls_used += 1;
+                    result.llm_calls += 1;
+                    budget_remaining -= 1;
+                    result.memories_processed += ordered_nodes.len();
+
+                    let Some(schema_data) = parse_json_object(&resp) else {
+                        continue;
+                    };
+                    let content = schema_data["content"].as_str().unwrap_or("").trim();
+                    if content.len() < 10 {
+                        continue;
+                    }
+                    let prefix = truncate_chars(content, 40).to_string();
+                    if seen_schema_prefixes
+                        .iter()
+                        .any(|p| content.starts_with(p.as_str()))
+                    {
+                        continue;
+                    }
+
+                    let llm_tags: Vec<String> = schema_data["tags"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    let source_ids: Vec<String> =
+                        ordered_nodes.iter().map(|n| n.id.0.clone()).collect();
+                    let schema_salience = cav.mean_salience.clamp(0.70, 0.95);
+                    let schema_tags = {
+                        let mut t = vec![
+                            "schema".to_string(),
+                            "dream_formed".to_string(),
+                            "cavity_closed".to_string(),
+                            format!("support_count:{}", source_ids.len()),
+                        ];
+                        for lt in llm_tags {
+                            if !t.contains(&lt) {
+                                t.push(lt);
+                            }
+                        }
+                        t
+                    };
+
+                    if let Ok(mut node) = cortex
+                        .remember(
+                            content.to_string(),
+                            Some(MemoryType::Schematic),
+                            Some(schema_tags),
+                            Some(schema_salience),
+                            scope.clone(),
+                        )
+                        .await
+                    {
+                        if let serde_json::Value::Object(ref mut map) = node.metadata {
+                            map.insert("derived_from".to_string(), json!(source_ids));
+                            map.insert("cavity_dim".to_string(), json!(cav.dim));
+                        } else {
+                            node.metadata = json!({
+                                "derived_from": source_ids,
+                                "cavity_dim": cav.dim,
+                            });
+                        }
+                        match persist_node_unlocked(cortex, &node).await {
+                            Ok(_) => {
+                                seen_schema_prefixes.push(prefix);
+                                total_schemas += 1;
+                                total_cavity_schemas += 1;
+                                for src_str in &source_ids {
+                                    let src_id = MemoryId(src_str.clone());
+                                    if src_id == node.id {
+                                        continue;
+                                    }
+                                    let link = AssociativeLink::new(
+                                        node.id.clone(),
+                                        src_id.clone(),
+                                        LinkType::DerivedFrom,
+                                        0.7,
+                                    );
+                                    if cortex
+                                        .associate(node.id.clone(), src_id, link)
+                                        .await
+                                        .is_ok()
+                                    {
+                                        result.links_created += 1;
+                                    }
+                                }
+                            }
+                            Err(e) => tracing::warn!(
+                                "Phase 3 cavity schema persist failed for {}: {e}",
+                                node.id.0
+                            ),
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!("Phase 3 cavity LLM call failed: {e}"),
+            }
+        }
+
         result.schemas_extracted = total_schemas;
+        result.cavity_schemas_formed = total_cavity_schemas;
         result.skills_distilled = total_skills;
         result.notes = format!(
-            "Formed {} schemas from {} episodes; distilled {} skills from {} successful \
-             procedure clusters (budget used: {}/{})",
+            "Formed {} schemas ({} from {} episodes, {} from {} cavities); distilled {} skills from {} \
+             successful procedure clusters (budget used: {}/{})",
             total_schemas,
+            total_schemas.saturating_sub(total_cavity_schemas),
             episodes.len(),
+            total_cavity_schemas,
+            cavity_targets.len(),
             total_skills,
             clusters_total,
             result.llm_calls,
@@ -1348,14 +1588,7 @@ impl DreamEngine {
                 } else {
                     node.metadata = json!({ "derived_from": [parent_id] });
                 }
-                match cortex
-                    .storage
-                    .read()
-                    .await
-                    .sqlite
-                    .update_memory(&node)
-                    .await
-                {
+                match persist_node_unlocked(cortex, &node).await {
                     Ok(_) => {
                         total_mutated += 1;
                         let pid = MemoryId(parent_id);
@@ -1457,14 +1690,7 @@ impl DreamEngine {
                 } else {
                     node.metadata = json!({ "derived_from": parent_ids });
                 }
-                match cortex
-                    .storage
-                    .read()
-                    .await
-                    .sqlite
-                    .update_memory(&node)
-                    .await
-                {
+                match persist_node_unlocked(cortex, &node).await {
                     Ok(_) => {
                         total_merged += 1;
                         for pstr in &parent_ids {
@@ -1759,33 +1985,6 @@ impl DreamEngine {
             None
         };
 
-        if !llm_ready && jepa_state.is_none() {
-            result.notes = if budget == 0 || *calls_used >= overall_budget {
-                "skipped: LLM budget is 0 (and JEPA predictor not yet mature)".into()
-            } else {
-                "skipped: no LLM provider configured (and JEPA predictor not yet mature)".into()
-            };
-            result.duration_secs = start.elapsed().as_secs_f64();
-            return Ok(result);
-        }
-
-        // M-12(2) / PF-03: sample directly within `scope` and exclude transient `Sensory` rows.
-        let nodes = cortex
-            .storage
-            .read()
-            .await
-            .sqlite
-            .sample_rem_candidates(scope, REM_SAMPLE_SIZE)
-            .await?;
-
-        if nodes.len() < 2 || (!llm_ready && nodes.is_empty()) {
-            result.notes = "Not enough accessible memories for REM recombination".into();
-            result.duration_secs = start.elapsed().as_secs_f64();
-            return Ok(result);
-        }
-
-        result.memories_processed = nodes.len();
-
         // L2 (`D16`): compute neuromodulatory apical gain `eta_rem in [1.0, 1.8]` from rolling
         // prediction surprise and recent procedural failure ratio ("M-channel brake release").
         let eta_rem = if cortex.l5_config.enabled {
@@ -1810,25 +2009,77 @@ impl DreamEngine {
         };
         let offline_spine_weight = if hyper_associative { 0.25f32 } else { 0.28f32 };
 
+        // T1.2 (`D17`, `MSG-011` Guard #4): discover unconed opposite-pole cavity chords
+        // (`newer_id -> older_id`), scored via `MicroJepaPredictor` when mature or
+        // `jaccard_out` (`out_strong`) in Nano / cold-JEPA mode.
+        let cavity_chords =
+            discover_cavity_rem_chords(scope, jepa_state.as_ref(), cortex, max_offline_bridges)
+                .await?;
+        let cavity_chord_keys: HashSet<(String, String)> = cavity_chords
+            .iter()
+            .map(|(a, b)| canonical_pair_key(&a.0, &b.0))
+            .collect();
+
+        if !llm_ready && jepa_state.is_none() && cavity_chords.is_empty() {
+            result.notes = if budget == 0 || *calls_used >= overall_budget {
+                "skipped: LLM budget is 0 (and JEPA predictor not yet mature)".into()
+            } else {
+                "skipped: no LLM provider configured (and JEPA predictor not yet mature)".into()
+            };
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
+
+        // M-12(2) / PF-03: sample directly within `scope` and exclude transient `Sensory` rows.
+        let nodes = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .sample_rem_candidates(scope, REM_SAMPLE_SIZE)
+            .await?;
+
+        if (nodes.len() < 2 || (!llm_ready && nodes.is_empty())) && cavity_chords.is_empty() {
+            result.notes = "Not enough accessible memories for REM recombination".into();
+            result.duration_secs = start.elapsed().as_secs_f64();
+            return Ok(result);
+        }
+
+        result.memories_processed = nodes.len();
+
         // Discover 2-hop (+ 3-hop schema-mediated when `hyper_associative`) latent REM bridge candidates.
-        let jepa_candidates = if let Some(ref st) = jepa_state {
+        let raw_jepa_candidates = if let Some(ref st) = jepa_state {
             discover_jepa_rem_candidates(scope, &nodes, st, cortex, hyper_associative).await?
         } else {
             Vec::new()
         };
 
+        // Merge prioritized structural cavity chords ahead of JEPA latent rollouts.
+        let mut prioritized_candidates: Vec<(MemoryId, MemoryId)> = Vec::new();
+        let mut prio_seen: HashSet<(String, String)> = HashSet::new();
+        for (a, b) in cavity_chords.into_iter().chain(raw_jepa_candidates) {
+            if prio_seen.insert(canonical_pair_key(&a.0, &b.0)) {
+                prioritized_candidates.push((a, b));
+            }
+        }
+
         // Offline Mode (`!llm_ready`): directly mint decay-safe tentative Semantic bridges.
         if !llm_ready {
             let mut created = 0usize;
-            for (src_id, tgt_id) in jepa_candidates.into_iter().take(max_offline_bridges) {
-                if cortex
-                    .storage
-                    .read()
-                    .await
-                    .sqlite
-                    .has_link_between(&src_id, &tgt_id)
-                    .await?
-                {
+            let mut cav_minted = 0usize;
+            for (src_id, tgt_id) in prioritized_candidates.into_iter().take(max_offline_bridges) {
+                let is_cav = cavity_chord_keys.contains(&canonical_pair_key(&src_id.0, &tgt_id.0));
+                let already_linked = {
+                    let st = cortex.storage.read().await;
+                    if is_cav {
+                        st.sqlite
+                            .has_structural_link_between(&src_id, &tgt_id)
+                            .await?
+                    } else {
+                        st.sqlite.has_link_between(&src_id, &tgt_id).await?
+                    }
+                };
+                if already_linked {
                     continue;
                 }
                 let now = Utc::now();
@@ -1845,19 +2096,23 @@ impl DreamEngine {
                 };
                 if cortex.associate(src_id, tgt_id, link).await.is_ok() {
                     created += 1;
+                    if is_cav {
+                        cav_minted += 1;
+                    }
                 }
             }
             result.links_created = created;
             result.offline_rem_bridges = created;
+            result.cavity_chords_minted = cav_minted;
             result.notes = format!(
-                "Offline JEPA REM rollout minted {} tentative semantic bridge(s) (0 LLM calls, eta_rem={:.2})",
-                created, eta_rem
+                "Offline REM minted {} tentative semantic bridge(s) ({} cavity chord(s), 0 LLM calls, eta_rem={:.2})",
+                created, cav_minted, eta_rem
             );
             result.duration_secs = start.elapsed().as_secs_f64();
             return Ok(result);
         }
 
-        if nodes.len() < 4 && jepa_candidates.is_empty() {
+        if nodes.len() < 4 && prioritized_candidates.is_empty() {
             result.notes = "Not enough accessible memories for REM recombination".into();
             result.duration_secs = start.elapsed().as_secs_f64();
             return Ok(result);
@@ -1866,13 +2121,14 @@ impl DreamEngine {
         let mut rng = StdRng::from_entropy();
         let mut budget_remaining = budget;
         let mut links_created = 0usize;
+        let mut cavity_minted = 0usize;
         let mut pairs_checked = 0usize;
         let mut seen_id_pairs: HashSet<(String, String)> = HashSet::new();
 
-        // Build prioritized pair queue: JEPA-discovered structural analogies first, then random sampling.
+        // Build prioritized pair queue: cavity chords & JEPA analogies first, then random sampling.
         let mut candidate_pairs: Vec<(MemoryNode, MemoryNode)> = Vec::new();
-        if !jepa_candidates.is_empty() {
-            let extra_ids: Vec<MemoryId> = jepa_candidates
+        if !prioritized_candidates.is_empty() {
+            let extra_ids: Vec<MemoryId> = prioritized_candidates
                 .iter()
                 .flat_map(|(a, b)| [a.clone(), b.clone()])
                 .collect();
@@ -1885,7 +2141,7 @@ impl DreamEngine {
                 .await?;
             let by_id: HashMap<MemoryId, MemoryNode> =
                 loaded.into_iter().map(|n| (n.id.clone(), n)).collect();
-            for (aid, bid) in &jepa_candidates {
+            for (aid, bid) in &prioritized_candidates {
                 if let (Some(na), Some(nb)) = (by_id.get(aid), by_id.get(bid)) {
                     let key = canonical_pair_key(&aid.0, &bid.0);
                     if seen_id_pairs.insert(key) {
@@ -1931,15 +2187,20 @@ impl DreamEngine {
                 break;
             }
 
-            if cortex
-                .storage
-                .read()
-                .await
-                .sqlite
-                .has_link_between(&node_a.id, &node_b.id)
-                .await?
-            {
-                evaluated_pairs.insert(canonical_pair_key(&node_a.id.0, &node_b.id.0));
+            let pkey = canonical_pair_key(&node_a.id.0, &node_b.id.0);
+            let is_cav = cavity_chord_keys.contains(&pkey);
+            let already_linked = {
+                let st = cortex.storage.read().await;
+                if is_cav {
+                    st.sqlite
+                        .has_structural_link_between(&node_a.id, &node_b.id)
+                        .await?
+                } else {
+                    st.sqlite.has_link_between(&node_a.id, &node_b.id).await?
+                }
+            };
+            if already_linked {
+                evaluated_pairs.insert(pkey);
                 continue;
             }
 
@@ -1984,6 +2245,11 @@ impl DreamEngine {
                                     .is_ok()
                                 {
                                     links_created += 1;
+                                    if cavity_chord_keys
+                                        .contains(&canonical_pair_key(&node_a.id.0, &node_b.id.0))
+                                    {
+                                        cavity_minted += 1;
+                                    }
                                 }
                             }
                         }
@@ -1999,21 +2265,26 @@ impl DreamEngine {
         let mut fallback_minted = 0usize;
         if budget_exhausted_mid_loop && links_created < REM_PAIR_CHECKS {
             let remaining_quota = (REM_PAIR_CHECKS - links_created).min(4);
-            for (src_id, tgt_id) in jepa_candidates {
+            for (src_id, tgt_id) in prioritized_candidates {
                 if fallback_minted >= remaining_quota {
                     break;
                 }
-                if evaluated_pairs.contains(&canonical_pair_key(&src_id.0, &tgt_id.0)) {
+                let pkey = canonical_pair_key(&src_id.0, &tgt_id.0);
+                if evaluated_pairs.contains(&pkey) {
                     continue;
                 }
-                if cortex
-                    .storage
-                    .read()
-                    .await
-                    .sqlite
-                    .has_link_between(&src_id, &tgt_id)
-                    .await?
-                {
+                let is_cav = cavity_chord_keys.contains(&pkey);
+                let already_linked = {
+                    let st = cortex.storage.read().await;
+                    if is_cav {
+                        st.sqlite
+                            .has_structural_link_between(&src_id, &tgt_id)
+                            .await?
+                    } else {
+                        st.sqlite.has_link_between(&src_id, &tgt_id).await?
+                    }
+                };
+                if already_linked {
                     continue;
                 }
                 let now = Utc::now();
@@ -2029,12 +2300,16 @@ impl DreamEngine {
                 if cortex.associate(src_id, tgt_id, link).await.is_ok() {
                     links_created += 1;
                     fallback_minted += 1;
+                    if is_cav {
+                        cavity_minted += 1;
+                    }
                 }
             }
         }
 
         result.links_created = links_created;
         result.offline_rem_bridges = fallback_minted;
+        result.cavity_chords_minted = cavity_minted;
         result.notes = format!(
             "Checked {} pairs, created {} new connections ({} offline fallback, budget used: {}/{}, eta_rem={:.2})",
             pairs_checked, links_created, fallback_minted, result.llm_calls, budget, eta_rem,
@@ -2551,6 +2826,15 @@ pub struct PhaseResult {
     /// Untouched nascent REM spines pruned past `nascent_ttl_days` (`L2`).
     #[serde(default)]
     pub spines_pruned: usize,
+    /// Schematic cone memories synthesized across unconed topological cavities (`T1.1`).
+    #[serde(default)]
+    pub cavity_schemas_formed: usize,
+    /// Opposite-pole cavity chord bridges minted in REM recombination (`T1.2`).
+    #[serde(default)]
+    pub cavity_chords_minted: usize,
+    /// Stale untouched `<= 0.40` maximal 1-simplex weed links pruned (`T3.2`).
+    #[serde(default)]
+    pub maximal_1simplices_pruned: usize,
     pub episodes_consolidated: usize,
     pub llm_calls: usize,
     pub duration_secs: f64,
@@ -2580,6 +2864,9 @@ impl PhaseResult {
             jepa_loss: None,
             offline_rem_bridges: 0,
             spines_pruned: 0,
+            cavity_schemas_formed: 0,
+            cavity_chords_minted: 0,
+            maximal_1simplices_pruned: 0,
             episodes_consolidated: 0,
             llm_calls: 0,
             duration_secs: 0.0,
@@ -2770,6 +3057,135 @@ pub fn compute_rem_apical_gain(ema_surprise: f32, fail_ratio: f32) -> f32 {
         0.0
     };
     (1.0 + 0.70 * (mu - 0.25).max(0.0) + 0.65 * fr).clamp(1.0, 1.8)
+}
+
+/// Discover unlinked opposite-pole cavity chords `(newer_id, older_id)` for Exec #8 REM (`T1.2`).
+///
+/// Uses `MicroJepaPredictor` alignment when mature & embedded, falling back cleanly to
+/// `jaccard_out` (`out_strong`, `MSG-011` Guard #4) in `--no-default-features` Nano / cold mode.
+async fn discover_cavity_rem_chords(
+    scope: &VisibilityScope,
+    jepa_state: Option<&Arc<crate::jepa::AssociativeJepaState>>,
+    cortex: &Arc<CerebroCortex>,
+    max_chords: usize,
+) -> Result<Vec<(MemoryId, MemoryId)>> {
+    if !cortex.topo_config.enabled || max_chords == 0 {
+        return Ok(Vec::new());
+    }
+    let _ = cortex.refresh_graph_if_stale().await;
+
+    let (cavities, headers) = {
+        let storage = cortex.storage.read().await;
+        let headers = storage.sqlite.load_topology_headers(scope).await?;
+        let digraph =
+            crate::topology::StructuralDigraph::build(&storage.graph, &headers, Utc::now(), true);
+        (crate::topology::detect_unconed_cavities(&digraph), headers)
+    };
+    if cavities.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut pole_ids: Vec<MemoryId> = Vec::new();
+    for cav in &cavities {
+        if let Some((ref newer, ref older)) = cav.chord_poles {
+            pole_ids.push(newer.clone());
+            pole_ids.push(older.clone());
+        }
+    }
+    let pole_embs = if let Some(st) = jepa_state {
+        cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_embeddings_by_ids(&pole_ids, st.predictor.embed_dim)
+            .await
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+
+    let storage = cortex.storage.read().await;
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut scored: Vec<(MemoryId, MemoryId, f32)> = Vec::new();
+
+    for cav in cavities {
+        let Some((newer, older)) = cav.chord_poles else {
+            continue;
+        };
+        if newer == older {
+            continue;
+        }
+        if scope.agent_id.is_some() {
+            let writable = headers
+                .get(&newer)
+                .is_some_and(|h| scope.can_write(h.agent_id.as_ref()))
+                || headers
+                    .get(&older)
+                    .is_some_and(|h| scope.can_write(h.agent_id.as_ref()));
+            if !writable {
+                continue;
+            }
+        }
+        if !seen.insert(canonical_pair_key(&newer.0, &older.0)) {
+            continue;
+        }
+        if storage
+            .sqlite
+            .has_structural_link_between(&newer, &older)
+            .await?
+        {
+            continue;
+        }
+
+        let rank_opt = if let Some(st) = jepa_state {
+            let sn = pole_embs
+                .get(&newer)
+                .and_then(|v| crate::jepa::l2_normalize_checked(v));
+            let so = pole_embs
+                .get(&older)
+                .and_then(|v| crate::jepa::l2_normalize_checked(v));
+            if let (Some(sn_u), Some(so_u)) = (sn, so) {
+                let mut best_cos = -1.0f32;
+                for cond in [
+                    crate::jepa::TransitionCondition::CoActivated,
+                    crate::jepa::TransitionCondition::AnalogicalBridge,
+                ] {
+                    for head in st.predictor.predict(&sn_u, cond) {
+                        let c = crate::storage::vector::cosine(&head, &so_u);
+                        if c > best_cos {
+                            best_cos = c;
+                        }
+                    }
+                }
+                if best_cos >= 0.25 || cav.jaccard >= 0.34 {
+                    Some(0.55 * best_cos.max(0.0) + 0.45 * cav.jaccard)
+                } else {
+                    None
+                }
+            } else if cav.jaccard >= 0.34 {
+                Some(cav.score)
+            } else {
+                None
+            }
+        } else if cav.jaccard >= 0.34 {
+            Some(cav.score)
+        } else {
+            None
+        };
+
+        if let Some(sc) = rank_opt {
+            scored.push((newer, older, sc));
+        }
+    }
+
+    scored.sort_by(|a, b| {
+        b.2.total_cmp(&a.2)
+            .then_with(|| a.0 .0.cmp(&b.0 .0))
+            .then_with(|| a.1 .0.cmp(&b.1 .0))
+    });
+    scored.truncate(max_chords);
+    Ok(scored.into_iter().map(|(a, b, _)| (a, b)).collect())
 }
 
 async fn discover_jepa_rem_candidates(
