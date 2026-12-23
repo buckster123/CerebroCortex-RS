@@ -238,6 +238,31 @@ impl SqliteStore {
         scope: &VisibilityScope,
         cutoff_rfc3339: &str,
     ) -> Result<Vec<(MemoryId, MemoryId, LinkType)>> {
+        if scope.shared_only {
+            return Ok(Vec::new());
+        }
+        let candidates = self
+            .list_nascent_spine_candidates(scope, cutoff_rfc3339)
+            .await?;
+        let doomed: Vec<(MemoryId, MemoryId, LinkType)> = candidates
+            .into_iter()
+            .map(|(src, tgt, lt, _)| (src, tgt, lt))
+            .collect();
+        self.delete_untraversed_links_batch(&doomed).await
+    }
+
+    /// List untouched nascent REM spines (`traversal_count == 0`, `last_traversed IS NOT NULL`,
+    /// `weight <= 0.35`, `last_traversed <= early_cutoff_rfc3339`) within `scope` (`T3.1`, `D5`),
+    /// returning `(source_id, target_id, link_type, last_traversed)` so `StorageCoordinator` can
+    /// apply simplex-shielded TTL (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded).
+    pub async fn list_nascent_spine_candidates(
+        &self,
+        scope: &VisibilityScope,
+        early_cutoff_rfc3339: &str,
+    ) -> Result<Vec<(MemoryId, MemoryId, LinkType, chrono::DateTime<Utc>)>> {
+        if scope.shared_only {
+            return Ok(Vec::new());
+        }
         let (s_sql, s_params) = scope.sql_filter();
         let s_ms = s_sql
             .replace("visibility", "ms.visibility")
@@ -254,7 +279,7 @@ impl SqliteStore {
         };
 
         let select_sql = format!(
-            "SELECT l.source_id, l.target_id, l.link_type \
+            "SELECT l.source_id, l.target_id, l.link_type, l.last_traversed \
              FROM links l \
              JOIN memories ms ON ms.id = l.source_id AND ms.deleted_at IS NULL \
              JOIN memories mt ON mt.id = l.target_id AND mt.deleted_at IS NULL \
@@ -265,38 +290,114 @@ impl SqliteStore {
                AND {s_ms} AND {s_mt}{owner_clause}"
         );
 
-        let mut conn = self.conn.lock().await;
-        let doomed: Vec<(String, String, String)> = {
-            let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&max_w, &cutoff_rfc3339];
-            for p in &s_params {
-                dp.push(p);
+        let conn = self.conn.lock().await;
+        let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&max_w, &early_cutoff_rfc3339];
+        for p in &s_params {
+            dp.push(p);
+        }
+        for p in &s_params {
+            dp.push(p);
+        }
+        if let Some(ref caller) = scope.agent_id {
+            dp.push(&caller.0);
+            dp.push(&caller.0);
+        }
+        let mut stmt = conn.prepare(&select_sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (src, tgt, lt_str, ts_str) = row?;
+            let lt: LinkType = serde_json::from_value(serde_json::Value::String(lt_str))?;
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&ts_str) {
+                out.push((MemoryId(src), MemoryId(tgt), lt, dt.with_timezone(&Utc)));
             }
-            for p in &s_params {
-                dp.push(p);
-            }
-            if let Some(ref caller) = scope.agent_id {
-                dp.push(&caller.0);
-                dp.push(&caller.0);
-            }
-            let mut stmt = conn.prepare(&select_sql)?;
-            let rows = stmt.query_map(dp.as_slice(), |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            out
-        };
+        }
+        Ok(out)
+    }
 
+    /// List stale, never-walked non-nascent `LinkType::Semantic` auto-link weed candidates
+    /// (`last_traversed IS NULL`, `traversal_count == 0`, `weight <= max_weight`,
+    /// `created_at <= cutoff_rfc3339`) enforcing strict `D5` write-ownership on `ms.agent_id`
+    /// (`T3.2`).
+    pub async fn list_stale_semantic_weed_candidates(
+        &self,
+        scope: &VisibilityScope,
+        cutoff_rfc3339: &str,
+        max_weight: f32,
+        scan_limit: usize,
+    ) -> Result<Vec<(MemoryId, MemoryId, LinkType)>> {
+        if scope.shared_only || scan_limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (s_sql, s_params) = scope.sql_filter();
+        let s_ms = s_sql
+            .replace("visibility", "ms.visibility")
+            .replace("agent_id", "ms.agent_id");
+        let s_mt = s_sql
+            .replace("visibility", "mt.visibility")
+            .replace("agent_id", "mt.agent_id");
+        let (w_sql, w_params) = scope.write_sql_filter();
+        let w_ms = w_sql.replace("agent_id", "ms.agent_id");
+        let max_w = max_weight as f64;
+        let lim = scan_limit as i64;
+
+        let select_sql = format!(
+            "SELECT l.source_id, l.target_id \
+             FROM links l \
+             JOIN memories ms ON ms.id = l.source_id AND ms.deleted_at IS NULL \
+             JOIN memories mt ON mt.id = l.target_id AND mt.deleted_at IS NULL \
+             WHERE l.link_type = 'semantic' \
+               AND l.traversal_count = 0 \
+               AND l.last_traversed IS NULL \
+               AND l.weight <= ? \
+               AND l.created_at <= ? \
+               AND {s_ms} AND {s_mt} AND {w_ms} \
+             ORDER BY l.weight ASC, l.created_at ASC \
+             LIMIT ?"
+        );
+
+        let conn = self.conn.lock().await;
+        let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&max_w, &cutoff_rfc3339];
+        for p in &s_params {
+            dp.push(p);
+        }
+        for p in &s_params {
+            dp.push(p);
+        }
+        for p in &w_params {
+            dp.push(p);
+        }
+        dp.push(&lim);
+
+        let mut stmt = conn.prepare(&select_sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (src, tgt) = row?;
+            out.push((MemoryId(src), MemoryId(tgt), LinkType::Semantic));
+        }
+        Ok(out)
+    }
+
+    /// Atomically delete a batch of `(source_id, target_id, link_type)` edges only if they
+    /// still have `traversal_count == 0`, returning the keys actually deleted (`D1`, `T3.1`/`T3.2`).
+    pub async fn delete_untraversed_links_batch(
+        &self,
+        doomed: &[(MemoryId, MemoryId, LinkType)],
+    ) -> Result<Vec<(MemoryId, MemoryId, LinkType)>> {
         if doomed.is_empty() {
             return Ok(Vec::new());
         }
-
+        let mut conn = self.conn.lock().await;
         let tx = conn.transaction()?;
         let mut removed = Vec::with_capacity(doomed.len());
         {
@@ -304,11 +405,11 @@ impl SqliteStore {
                 "DELETE FROM links WHERE source_id = ?1 AND target_id = ?2 AND link_type = ?3 \
                  AND traversal_count = 0",
             )?;
-            for (src, tgt, lt_str) in doomed {
-                let changed = del.execute(params![src, tgt, lt_str])?;
+            for (src, tgt, lt) in doomed {
+                let lt_str = enum_to_str(lt)?;
+                let changed = del.execute(params![src.0, tgt.0, lt_str])?;
                 if changed > 0 {
-                    let lt: LinkType = serde_json::from_value(serde_json::Value::String(lt_str))?;
-                    removed.push((MemoryId(src), MemoryId(tgt), lt));
+                    removed.push((src.clone(), tgt.clone(), *lt));
                 }
             }
         }

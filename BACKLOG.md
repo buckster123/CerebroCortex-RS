@@ -55,13 +55,12 @@
 | :--- | :--- | :--- | :---: |
 | **`T0`** | `feat/topo-config-headers-and-flag-complex` | `TopoConfig` (`CEREBRO_TOPO_*`, Nano-tier enabled), single-scan `SqliteStore::load_topology_headers` (`is_session_note` SQL flag), pure-Rust `topology/{complex,cavities}` (`!Affective && !Contradicts` projection, canonical reciprocal tie-break, `u128` active solver + exact $\mathbb{F}_2$ $(\beta_0, \beta_1)$ homology, `u32` global scanner, dual-threshold target-wedge cavity detector with 1-motif-per-pole-pair dedup, and `CHARTER.md` `D17`). | ✅ Merged (#51) |
 | **`T1`** | `feat/topo-cavity-schemas-and-rem-chords` | Cavity-guided Dream Exec #3 Pass (c) `Schematic` source-cone synthesis (`S --DerivedFrom(0.7)--> B`, self-terminating `is_coned(B)`), Exec #8 opposite-pole REM chord closure (`MicroJepaPredictor` / `jaccard_out` Nano fallback), and Exec #2 `pattern_extraction` `DerivedFrom` cone links. | ✅ Merged (#52) |
-| **`T2`** | `feat/topo-waking-simplicial-recall` | Zero-I/O `u128` active-subgraph simplicial coherence gain $g_{\text{topo}}$ (positional sink `1.35`, source-apex `1.25`, interior `1.00`; strict `1.0` for $d_{\max} \le 1$) in `recall_with_embedding` & `recall_readonly` + additive `RecallTrace.topology` (`J-S5`). | ✅ Verified |
-| **`T3`** | `feat/topo-simplicial-shielding-and-telemetry` | Simplex-shielded nascent-spine TTL (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded) + surgical `<= 0.40` stale maximal 1-simplex weed pruning (`D5` owner guard) in Exec #7, and `GraphStore`-generation-cached top-level `/stats.topology` across MCP `cortex_stats` & REST `GET /stats`. | ⏳ Queued |
+| **`T2`** | `feat/topo-waking-simplicial-recall` | Zero-I/O `u128` active-subgraph simplicial coherence gain $g_{\text{topo}}$ (positional sink `1.35`, source-apex `1.25`, interior `1.00`; strict `1.0` for $d_{\max} \le 1$; `WAKING_SEMANTIC_MIN_RAW_WEIGHT = 0.50` common-noun clique guard) in `recall_with_embedding` & `recall_readonly` + additive `RecallTrace.topology` (`J-S5`). | ✅ Merged (#53) |
+| **`T3`** | `feat/topo-simplicial-shielding-and-telemetry` | Simplex-shielded nascent-spine TTL (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded) + surgical `<= 0.40` stale maximal 1-simplex weed pruning (`D5` owner guard) in Exec #7, and `GraphStore`-generation-cached top-level `/stats.topology` across MCP `cortex_stats` & REST `GET /stats`. | ✅ Verified |
 
 ---
 
 ## Parked / Post-JEPA Horizon
 
-- **ApexOS-RS Upstream Sync (`BACKPORT-QUEUE.md` #337):** Sync `S2` storage/cosine/dream fixes and optional Lucida routes upstream once `S2` settles.
+- **ApexOS-RS Upstream Sync (`BACKPORT-QUEUE.md` #337):** Sibling cutover handover & parity completed (`PR #50`); cut `ApexOS-RS` over to standalone `cerebro-mcp` / `cerebro-api`.
 - **Dream Overlay Diff (Lucida U4 Note):** Persist per-phase affected `MemoryId` lists in `dream_reports` metadata for visual diff highlighting in the Dream lens.
-- **Topology Exploration (`docs/ideas/CEREBRO_TOPO_EXPLORATION_PLAN.md`):** Re-evaluate persistent-homology / $H_0$ recall island signals after `C-01` (`distance_metric=cosine`) and JEPA `J2` land.

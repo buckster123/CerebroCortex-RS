@@ -98,6 +98,8 @@ if write_site and site_path.exists():
         "btsp_memories": btsp,
         "rpe_alerts": rpe,
     }
+    if "topology" in stats:
+        doc["latest_brain"]["topology"] = stats["topology"]
     doc["history"].append({
         "date": today,
         "milestone": milestone,

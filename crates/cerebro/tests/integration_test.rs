@@ -6883,3 +6883,553 @@ mod topo_t2_waking_simplicial_recall {
         assert!(bob_topo.simplex_boosts.is_empty());
     }
 }
+
+// ===========================================================================
+// Gate T3 — Simplex-Shielded Spine TTL, Maximal 1-Simplex Weed Pruning & `/stats.topology` (`D17`)
+// ===========================================================================
+mod topo_t3_shielding_pruning_and_telemetry {
+    use std::sync::Arc;
+
+    use cerebro::{
+        config::{Config, JepaConfig, L5Config, TopoConfig},
+        models::AssociativeLink,
+        types::{AgentId, LinkType, MemoryType, VisibilityScope},
+        CerebroCortex,
+    };
+    use chrono::{Duration, Utc};
+
+    async fn make_t3_cortex(dir: &tempfile::TempDir, name: &str) -> Arc<CerebroCortex> {
+        Arc::new(
+            CerebroCortex::new_with_jepa_l5_and_topo(
+                Config {
+                    db_path: dir.path().join(name),
+                    embed_model: String::new(),
+                    anthropic_key: None,
+                },
+                JepaConfig {
+                    enabled: false,
+                    ..JepaConfig::default()
+                },
+                L5Config {
+                    enabled: true,
+                    nascent_ttl_days: 7.0,
+                    ..L5Config::default()
+                },
+                TopoConfig::default(),
+            )
+            .await
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn t3_simplex_shielding_splits_nascent_spine_ttl_between_3_5d_and_10_5d() {
+        let dir = tempfile::tempdir().unwrap();
+        let cortex = make_t3_cortex(&dir, "t3_shielding.db").await;
+        let forge = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // Disjoint synthetic vocabulary so zero auto-links form.
+        let n_iso_a = cortex
+            .remember(
+                "iso101 quartz",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.75),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let n_iso_b = cortex
+            .remember(
+                "iso102 cobalt",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.75),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let n_tri_a = cortex
+            .remember(
+                "tri201 lantern",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.75),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let n_tri_b = cortex
+            .remember(
+                "tri202 turbine",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.75),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let n_tri_c = cortex
+            .remember(
+                "tri203 compass",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.75),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let n_old_a = cortex
+            .remember(
+                "old301 prism",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.75),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let n_old_b = cortex
+            .remember(
+                "old302 basalt",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.75),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let n_old_c = cortex
+            .remember(
+                "old303 zircon",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.75),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let now = Utc::now();
+        let five_days_ago = now - Duration::days(5);
+        let eleven_days_ago = now - Duration::days(11);
+
+        // 1. 5-day-old isolated nascent spine (`>= 3.5d`, 0 triangles) -> MUST PRUNE!
+        cortex
+            .associate(
+                n_iso_a.id.clone(),
+                n_iso_b.id.clone(),
+                AssociativeLink {
+                    source_id: n_iso_a.id.clone(),
+                    target_id: n_iso_b.id.clone(),
+                    link_type: LinkType::Semantic,
+                    weight: 0.28,
+                    created_at: five_days_ago,
+                    last_traversed: Some(five_days_ago),
+                    traversal_count: 0,
+                },
+            )
+            .await
+            .unwrap();
+
+        // 2. 5-day-old triangle-shielded nascent spine (`5d < 10.5d`, inside `{n_tri_a, n_tri_b, n_tri_c}`) -> MUST SURVIVE!
+        cortex
+            .associate(
+                n_tri_a.id.clone(),
+                n_tri_b.id.clone(),
+                AssociativeLink {
+                    source_id: n_tri_a.id.clone(),
+                    target_id: n_tri_b.id.clone(),
+                    link_type: LinkType::Semantic,
+                    weight: 0.28,
+                    created_at: five_days_ago,
+                    last_traversed: Some(five_days_ago),
+                    traversal_count: 0,
+                },
+            )
+            .await
+            .unwrap();
+        for (src, tgt) in [(&n_tri_a.id, &n_tri_c.id), (&n_tri_c.id, &n_tri_b.id)] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.80),
+                )
+                .await
+                .unwrap();
+        }
+
+        // 3. 11-day-old triangle-shielded nascent spine (`11d >= 10.5d`) -> MUST PRUNE!
+        cortex
+            .associate(
+                n_old_a.id.clone(),
+                n_old_b.id.clone(),
+                AssociativeLink {
+                    source_id: n_old_a.id.clone(),
+                    target_id: n_old_b.id.clone(),
+                    link_type: LinkType::Semantic,
+                    weight: 0.28,
+                    created_at: eleven_days_ago,
+                    last_traversed: Some(eleven_days_ago),
+                    traversal_count: 0,
+                },
+            )
+            .await
+            .unwrap();
+        for (src, tgt) in [(&n_old_a.id, &n_old_c.id), (&n_old_c.id, &n_old_b.id)] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.80),
+                )
+                .await
+                .unwrap();
+        }
+
+        let rep = cortex
+            .dream
+            .run_cycle(forge, Arc::clone(&cortex), 0)
+            .await
+            .unwrap();
+        let p7 = rep.phases.iter().find(|p| p.phase == "pruning").unwrap();
+        assert_eq!(
+            p7.spines_pruned, 2,
+            "expected iso(5d) + old_tri(11d) pruned: {p7:?}"
+        );
+
+        let st = cortex.storage.read().await;
+        assert!(
+            !st.sqlite
+                .has_structural_link_between(&n_iso_a.id, &n_iso_b.id)
+                .await
+                .unwrap(),
+            "5d isolated nascent spine must expire at 3.5d"
+        );
+        assert!(
+            st.sqlite
+                .list_links_from(&n_tri_a.id)
+                .await
+                .unwrap()
+                .iter()
+                .any(|l| l.target_id == n_tri_b.id && l.link_type == LinkType::Semantic),
+            "5d triangle-shielded nascent spine must survive up to 10.5d"
+        );
+        assert!(
+            !st.sqlite
+                .has_structural_link_between(&n_old_a.id, &n_old_b.id)
+                .await
+                .unwrap(),
+            "11d triangle-shielded nascent spine must expire past 10.5d"
+        );
+    }
+
+    #[tokio::test]
+    async fn t3_surgical_maximal_1simplex_weed_pruning_respects_triangles_types_and_d5_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let cortex = make_t3_cortex(&dir, "t3_weeds.db").await;
+        let forge = VisibilityScope::for_agent(AgentId("FORGE".into()));
+        let alice = VisibilityScope::for_agent(AgentId("ALICE".into()));
+
+        let w_src = cortex
+            .remember(
+                "weed101 quartz",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let w_tgt = cortex
+            .remember(
+                "weed102 cobalt",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let tri_a = cortex
+            .remember(
+                "wtri201 lantern",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let tri_b = cortex
+            .remember(
+                "wtri202 turbine",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let tri_c = cortex
+            .remember(
+                "wtri203 compass",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let caus_a = cortex
+            .remember(
+                "wcaus301 prism",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let caus_b = cortex
+            .remember(
+                "wcaus302 basalt",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let strong_a = cortex
+            .remember(
+                "wstr401 zircon",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let strong_b = cortex
+            .remember(
+                "wstr402 garnet",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let alice_src = cortex
+            .remember(
+                "walice501 topaz",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                alice,
+            )
+            .await
+            .unwrap();
+        let alice_tgt = cortex
+            .remember(
+                "walice502 beryl",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let old_ts = Utc::now() - Duration::days(35);
+
+        // 1. True maximal 1-simplex weed: 35d old, `Semantic`, `w = 0.38 <= 0.40`, `last_traversed = None`, `traversal_count = 0`, FORGE-owned -> PRUNE!
+        for (src, tgt, lt, w) in [
+            (&w_src.id, &w_tgt.id, LinkType::Semantic, 0.38),
+            // 2. Triangle-embedded `w = 0.38` Semantic link -> SURVIVE!
+            (&tri_a.id, &tri_b.id, LinkType::Semantic, 0.38),
+            // 3. `Causal` `w = 0.38` maximal 1-simplex -> SURVIVE!
+            (&caus_a.id, &caus_b.id, LinkType::Causal, 0.38),
+            // 4. `Semantic` `w = 0.45 > 0.40` maximal 1-simplex -> SURVIVE!
+            (&strong_a.id, &strong_b.id, LinkType::Semantic, 0.45),
+            // 5. Foreign ALICE-owned `ms.agent_id` `w = 0.38` maximal 1-simplex -> SURVIVE (`D5`)!
+            (&alice_src.id, &alice_tgt.id, LinkType::Semantic, 0.38),
+        ] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink {
+                        source_id: src.clone(),
+                        target_id: tgt.clone(),
+                        link_type: lt,
+                        weight: w,
+                        created_at: old_ts,
+                        last_traversed: None,
+                        traversal_count: 0,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        for (src, tgt) in [(&tri_a.id, &tri_c.id), (&tri_c.id, &tri_b.id)] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.80),
+                )
+                .await
+                .unwrap();
+        }
+
+        let rep = cortex
+            .dream
+            .run_cycle(forge, Arc::clone(&cortex), 0)
+            .await
+            .unwrap();
+        let p7 = rep.phases.iter().find(|p| p.phase == "pruning").unwrap();
+        assert_eq!(p7.maximal_1simplices_pruned, 1, "got {p7:?}");
+
+        let st = cortex.storage.read().await;
+        assert!(
+            !st.sqlite
+                .has_structural_link_between(&w_src.id, &w_tgt.id)
+                .await
+                .unwrap(),
+            "stale owned Semantic maximal 1-simplex weed must be pruned"
+        );
+        assert!(st
+            .sqlite
+            .list_links_from(&tri_a.id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|l| l.target_id == tri_b.id && l.link_type == LinkType::Semantic));
+        assert!(st
+            .sqlite
+            .has_structural_link_between(&caus_a.id, &caus_b.id)
+            .await
+            .unwrap());
+        assert!(st
+            .sqlite
+            .has_structural_link_between(&strong_a.id, &strong_b.id)
+            .await
+            .unwrap());
+        assert!(
+            st.sqlite
+                .has_structural_link_between(&alice_src.id, &alice_tgt.id)
+                .await
+                .unwrap(),
+            "D5 write-ownership must protect ALICE-owned maximal 1-simplex from FORGE prune"
+        );
+    }
+
+    #[tokio::test]
+    async fn t3_generation_cached_topology_stats_invalidates_on_mutation_and_keeps_by_type_strict_i64(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let cortex = make_t3_cortex(&dir, "t3_stats.db").await;
+        let forge = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        let a = cortex
+            .remember(
+                "stat101 quartz",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.80),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let b = cortex
+            .remember(
+                "stat102 cobalt",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.80),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let c = cortex
+            .remember(
+                "stat103 lantern",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.80),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        // Open 2-edge wedge `a -> b` and `b -> c` (2 maximal 1-simplices, 0 triangles).
+        for (src, tgt) in [(&a.id, &b.id), (&b.id, &c.id)] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.80),
+                )
+                .await
+                .unwrap();
+        }
+
+        let s1 = cortex
+            .stats_with_telemetry(&VisibilityScope::global())
+            .await
+            .unwrap();
+        // J-S5 forward-compatibility lock: every value in `by_type` is strictly an integer (`i64`).
+        let by_type = s1["by_type"].as_object().unwrap();
+        assert!(!by_type.is_empty());
+        for (k, val) in by_type {
+            assert!(
+                val.as_i64().is_some(),
+                "by_type[{k}] must stay strict i64 for ui-slint, got {val}"
+            );
+        }
+        assert_eq!(s1["topology"]["enabled"], true);
+        assert_eq!(s1["topology"]["structural_edges"], 2);
+        assert_eq!(
+            s1["topology"]["simplex_counts"],
+            serde_json::json!([3, 2, 0, 0, 0])
+        );
+        assert_eq!(s1["topology"]["max_dim"], 1);
+        assert_eq!(s1["topology"]["maximal_1_simplices"], 2);
+
+        // Close the transitive triangle `a -> c` in-process (`PRAGMA data_version` unchanged on own connection!):
+        // `GraphStore.generation` MUST bump and invalidate `topo_stats_cache` immediately!
+        let gen_before = cortex.storage.read().await.graph.generation;
+        cortex
+            .associate(
+                a.id.clone(),
+                c.id.clone(),
+                AssociativeLink::new(a.id.clone(), c.id.clone(), LinkType::Causal, 0.80),
+            )
+            .await
+            .unwrap();
+        let gen_after = cortex.storage.read().await.graph.generation;
+        assert!(gen_after > gen_before);
+
+        let s2 = cortex
+            .stats_with_telemetry(&VisibilityScope::global())
+            .await
+            .unwrap();
+        assert_eq!(s2["topology"]["structural_edges"], 3);
+        assert_eq!(
+            s2["topology"]["simplex_counts"],
+            serde_json::json!([3, 3, 1, 0, 0])
+        );
+        assert_eq!(s2["topology"]["max_dim"], 2);
+        assert_eq!(s2["topology"]["euler_char"], 1);
+        assert_eq!(s2["topology"]["maximal_1_simplices"], 0);
+    }
+}

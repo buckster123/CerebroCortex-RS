@@ -358,13 +358,8 @@ pub(super) async fn try_route(
         .await,
 
         "cortex_stats" => {
-            brain
-                .storage
-                .read()
-                .await
-                .sqlite
-                .memory_stats()
-                .await
+            let scope = agent_scope(args);
+            brain.stats_with_telemetry(&scope).await
         }
 
         "memory_graph_stats" => async {
