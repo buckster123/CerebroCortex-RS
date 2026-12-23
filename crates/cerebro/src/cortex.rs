@@ -1568,10 +1568,10 @@ impl CerebroCortex {
     // Visual recall (search_vision) — CLIP image/text shared embedding space
     // -----------------------------------------------------------------------
 
-    /// Index an image's CLIP embedding against its caption `memory_id`, so visual
-    /// recall can rank it later. No-op (`Ok(false)`) when visual embedding is off
-    /// (Nano tier / opt-out) or the CLIP tower can't load — describe_image still
-    /// stored the caption, so the loop degrades, never breaks.
+    /// Index an image's visual embedding (`384d` `VL-JEPA` or `512d` `CLIP`) against its
+    /// `memory_id`, so visual recall can rank it later. When `VL-JEPA` produces a `384d`
+    /// BGE-space vector and the memory lacks a text embedding (`CEREBRO_LLM_PROVIDER=off`),
+    /// also seeds `memories.embedding` + `memory_vectors` (`vec0`) directly (`Slice I4`, `D18`)!
     pub async fn index_image(
         &self,
         memory_id: &MemoryId,
@@ -1581,11 +1581,11 @@ impl CerebroCortex {
         if !self.vision_embed {
             return Ok(false);
         }
-        let vec = match crate::vision::clip_embed_image(image_bytes).await {
+        let vec = match crate::vision::embed_image_for_memory(image_bytes).await {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(
-                    "index_image: CLIP embed failed ({e}) — caption stored, image not indexed"
+                    "index_image: visual embed failed ({e}) — caption stored, image not indexed"
                 );
                 return Ok(false);
             }
@@ -1595,13 +1595,25 @@ impl CerebroCortex {
             .vector
             .store_vision_embedding(memory_id, &vec, image_path.as_deref())
             .await?;
+        if vec.len() == crate::config::EMBEDDING_DIM {
+            let existing = storage
+                .sqlite
+                .get_embeddings_by_ids(
+                    std::slice::from_ref(memory_id),
+                    crate::config::EMBEDDING_DIM,
+                )
+                .await
+                .unwrap_or_default();
+            if !existing.contains_key(memory_id) {
+                let _ = storage.vector.store_raw_embedding(memory_id, &vec).await;
+            }
+        }
         Ok(true)
     }
 
-    /// Visual recall: rank stored images by a text or image query in CLIP's shared
-    /// space, scope-filtered. Falls back to caption/FTS recall over `vision`-tagged
-    /// memories when visual embedding is off or no images are indexed yet (a text
-    /// query only — an image query has no text to keyword-search).
+    /// Visual recall: rank stored images by a text or image query in `384d` `VL-JEPA` BGE space
+    /// (or `512d` `CLIP` shared space), scope-filtered. Falls back to caption/FTS recall over
+    /// `vision`-tagged memories when visual embedding is off or no images are indexed yet.
     pub async fn search_vision(
         &self,
         query: VisionQuery,
@@ -1613,9 +1625,45 @@ impl CerebroCortex {
         }
         let k = k.min(200);
         if self.vision_embed {
+            // I4 (`D18`): when `384d` `VL-JEPA` is active on a text query, query `vision_embeddings`
+            // directly with the `384d` BGE text vector first (zero second `CLIP` text-tower pass!).
+            if let VisionQuery::Text(ref t) = query {
+                if crate::vision::is_vl_jepa_active().await {
+                    if let Some(bge_q) = self.embed_lockfree(t).await {
+                        let storage = self.storage.read().await;
+                        let (scope_sql, scope_params) = scope.sql_filter();
+                        let cands = storage
+                            .vector
+                            .vision_search(&bge_q, k.saturating_mul(3), scope_sql, &scope_params)
+                            .await?;
+                        if !cands.is_empty() {
+                            let ids: Vec<MemoryId> =
+                                cands.iter().map(|(id, _, _)| id.clone()).collect();
+                            let nodes = storage.sqlite.get_memories_by_ids(&ids, &scope).await?;
+                            let node_map: HashMap<MemoryId, MemoryNode> =
+                                nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
+                            let mut hits: Vec<VisionHit> = cands
+                                .into_iter()
+                                .filter_map(|(id, sim, path)| {
+                                    node_map.get(&id).map(|n| VisionHit {
+                                        memory: n.clone(),
+                                        score: sim,
+                                        image_path: path,
+                                    })
+                                })
+                                .collect();
+                            hits.truncate(k);
+                            if !hits.is_empty() {
+                                return Ok(hits);
+                            }
+                        }
+                    }
+                }
+            }
+
             let qvec = match &query {
                 VisionQuery::Text(t) => crate::vision::clip_embed_text(t.clone()).await,
-                VisionQuery::Image(b) => crate::vision::clip_embed_image(b.clone()).await,
+                VisionQuery::Image(b) => crate::vision::embed_image_for_memory(b.clone()).await,
             };
             match qvec {
                 Ok(qvec) => {

@@ -434,6 +434,8 @@ fn is_embedding_lookup_table(name: &str) -> bool {
         || name.contains("token_embedding")
         || name.contains("position_embedding")
         || name.contains("token_type_embeddings")
+        || name == "pos_embed"
+        || name.ends_with(".pos_embed")
 }
 
 /// Quantize a single row-major `[out_dim, in_dim]` `f32` matrix into `(q8, scales_f16, sums_i16)`.

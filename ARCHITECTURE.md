@@ -13,7 +13,7 @@ CerebroCortex is a brain-analogous AI memory system. It models six memory types 
 - **ACT-R base-level activation** — `B(t) = ln(Σ t_k^{-d})` (deterministic recency + frequency decay) mapped through a logistic retrieval probability `P(A) = sigmoid((A - τ) / s)`
 - **FSRS retrievability** — `R(t, S) = (1 + t / 9S)^{-1}` — spaced-repetition power-law forgetting curve
 - **Spreading activation** — Collins & Loftus undirected 2-hop BFS (`0.6` decay/hop, 50-new-node growth cap, `0.05` threshold)
-- **9 brain-region engines** + **`jepa` pure-Rust Micro-JEPA predictive layer** (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **pure-Rust directed flag-complex & cavity topology (`topology/`, `D17`, Nano-tier enabled)** + **`ingest`** & **`vision`** multimodal pipelines
+- **9 brain-region engines** + **`cerebro-infer` pure-Rust `Separated Q8_0` SIMD / Vulkan UMA inference substrate (`D18`)** (`BgeSmallEncoder`, `ClipVitB32Encoder`, `VlJepaPredictor`) + **`jepa` pure-Rust Micro-JEPA predictive layer** (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1` + Epps–Pulley `SIGReg`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **pure-Rust directed flag-complex & cavity topology (`topology/`, `D17`, Nano-tier enabled)** + **`ingest`** & **`vision`** multimodal pipelines
 - **8-phase dream engine** — memory consolidation, Micro-JEPA training, nascent-spine turnover, adaptive hyper-associative offline REM latent rollouts, & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
 - **Lucida dual-observatory** — 5-lens Canvas2D web UI (`ui-web/`, embedded in `cerebro-api`) + native Slint mirror (`ui-slint/`, binary `cerebro-ui`)
 
@@ -24,7 +24,7 @@ flowchart LR
     subgraph remember
         TH["Thalamus\nsalience & size gate\n+ exact-content dedup"] --> AM["Amygdala\nvalence & arousal"]
         AM --> TE["Temporal\nconcepts & bigrams"]
-        TE --> EMB["fastembed\n384-d BGE (lock-free)"]
+        TE --> EMB["cerebro-infer\n384-d BGE Q8_0 SIMD (lock-free)"]
         EMB --> AL["Auto-Link\ntags · concepts · valence"]
     end
     subgraph storage
@@ -56,19 +56,19 @@ flowchart LR
 
 ---
 
-## Workspace layout (5 Cargo members + `ui-web/`)
+## Workspace layout (6 Cargo members + `ui-web/`)
 
 ```text
 CerebroCortex-RS/
-├── Cargo.toml                        # Workspace (5 members)
+├── Cargo.toml                        # Workspace (6 members)
 ├── Cargo.lock                        # Committed for reproducible x86_64 & Pi 5 builds
 ├── GEMINI.md                         # Primary agent & developer operating charter
 ├── ARCHITECTURE.md                   # This file
-├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3)
+├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4)
 ├── CONTRIBUTING.md                   # PR & contribution guide
 ├── LICENSE                           # MIT (core crates; see ui-slint/README.md for Slint binary terms)
 ├── docs/
-│   ├── CHARTER.md                    # Binding decisions D1-D17
+│   ├── CHARTER.md                    # Binding decisions D1-D18
 │   ├── gotchas.md                    # Failure-earned sharp-edges ledger
 │   ├── UI-DESIGN.md                  # Lucida 5-lens observatory charter & field notes
 │   ├── MAKEOVER_REVIEW_AND_JEPA_PLAN.md
@@ -76,17 +76,29 @@ CerebroCortex-RS/
 │   ├── archive/                      # Historical bootstrap & backport ledgers
 │   └── ideas/                        # Topology findings & RFC-JEPA-00..04 specs
 ├── crates/
+│   ├── cerebro-infer/                # Pure-Rust inference substrate (MIT, D18) — zero ort-sys / tokenizers / OpenSSL
+│   │   ├── src/
+│   │   │   ├── lib.rs                # PrecisionMode, InferError, public encoder/GPU exports
+│   │   │   ├── pack.rs               # 64-byte-aligned Separated Q8_0 / F16 .safetensors packer & MmapWeights
+│   │   │   ├── arena.rs              # 4-slot ScratchArena pool (zero per-call heap churn)
+│   │   │   ├── tokenizer/            # Pure-Rust WordPieceTokenizer (BERT/BGE) & ClipBpeTokenizer (OpenAI CLIP)
+│   │   │   ├── kernels/              # AVX512_VNNI VPDPBUSD, AVX2+FMA, ARM64 NEON, scalar, flash_attention_cpu<32/64>
+│   │   │   ├── gpu/                  # Opt-in CubeCL 0.12 Vulkan UMA backend, llvmpipe guard & 4-CU DispatchPolicy
+│   │   │   └── models/               # BgeSmallEncoder (I1), ClipVitB32Encoder (I2), VlJepaPredictor (I4)
+│   │   └── benches/
+│   │       └── bge_bench.rs          # Criterion Separated Q8_0 SIMD benchmarks
 │   ├── cerebro/                      # Library — cognitive core (MIT)
 │   │   ├── src/
 │   │   │   ├── lib.rs
 │   │   │   ├── types.rs              # Enums + MemoryId/AgentId + VisibilityScope
 │   │   │   ├── config.rs             # Tunable cognitive constants + env config
-│   │   │   ├── cortex.rs             # CerebroCortex coordinator + RecallTrace + vision search
+│   │   │   ├── cortex.rs             # CerebroCortex coordinator + RecallTrace + 384d/512d vision search
 │   │   │   ├── bootstrap.rs          # Read-only ownership-prioritized cognitive_bootstrap
+│   │   │   ├── infer_hub.rs          # Offline $HF_HOME discovery + rustls-tls cache fetcher & atomic Q8 packer
 │   │   │   ├── llm.rs                # Unified LLM client (Gemini v1beta SSE, OpenAI-compat/ApexRouter, Anthropic, Ollama)
 │   │   │   ├── ingest.rs             # ingest_file pipeline (text/html/md/json/csv/pdf/image)
-│   │   │   ├── vision.rs             # Tiered VLM captioning + CLIP image/text embeddings
-│   │   │   ├── jepa/                 # Pure-Rust Micro-JEPA predictors (mlp, loss, codec, trajectory, cerebellum_mlp)
+│   │   │   ├── vision.rs             # Tiered VLM captioning + pure-Rust CLIP & 384d VL-JEPA embeddings
+│   │   │   ├── jepa/                 # Pure-Rust Micro-JEPA predictors (mlp, loss, sigreg, codec, trajectory, cerebellum_mlp)
 │   │   │   ├── topology/             # Pure-Rust directed flag complex, mod-2 (β0, β1) homology & cavity scanner (D17)
 │   │   │   ├── models/               # MemoryNode, StrengthState, AssociativeLink, Episode, Agent
 │   │   │   ├── activation/           # actr.rs, fsrs.rs, spreading.rs, l5.rs (apical-basal gating), mod.rs (recall_score)

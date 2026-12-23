@@ -1,5 +1,5 @@
 ---
-description: "Project operating charter for CerebroCortex-RS — locked decisions, 5-crate architecture, dual-brain ops map, verification gate, FORGE exo-brain loop, and self-evolutionary maintenance rules."
+description: "Project operating charter for CerebroCortex-RS — locked decisions, 6-crate architecture, dual-brain ops map, verification gate, FORGE exo-brain loop, and self-evolutionary maintenance rules."
 ---
 
 # GEMINI.md — CerebroCortex-RS Agent & Developer Guide

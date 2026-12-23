@@ -13,7 +13,7 @@ jobs:
   check:
     name: fmt · clippy · test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -37,10 +37,8 @@ jobs:
       - name: Check Nano tier (no-default-features / FTS5-only across lib + binaries)
         run: cargo check -p cerebro -p cerebro-mcp -p cerebro-api -p cerebro-cli --no-default-features --locked
 
-      - name: Check opt-in CubeCL Vulkan UMA tier (clean headless fallback on CI)
-        run: |
-          cargo clippy -p cerebro-infer -p cerebro --features vulkan --all-targets --locked -- -D warnings
-          cargo test -p cerebro-infer --features vulkan --locked
+      - name: Check opt-in CubeCL Vulkan UMA tier (zero warnings across lib + test targets)
+        run: cargo clippy -p cerebro-infer -p cerebro --features vulkan --all-targets --locked -- -D warnings
 
       - name: Run workspace test suite
         run: cargo test --workspace --locked

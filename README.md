@@ -9,10 +9,10 @@ ACT-R + FSRS forgetting math · Collins &amp; Loftus spreading activation · Pur
 
 <p>
 <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/core_license-MIT-blue"></a>
-<a href="Cargo.toml"><img alt="Rust Workspace" src="https://img.shields.io/badge/rust-5_crates-orange?logo=rust&logoColor=white"></a>
+<a href="Cargo.toml"><img alt="Rust Workspace" src="https://img.shields.io/badge/rust-6_crates-orange?logo=rust&logoColor=white"></a>
 <a href="https://github.com/buckster123/CerebroCortex-RS/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/buckster123/CerebroCortex-RS/ci.yml?label=ci"></a>
 <a href="#67-tool-mcp-surface"><img alt="MCP Tools" src="https://img.shields.io/badge/MCP_tools-67%2F67-22c55e"></a>
-<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-351_passing-22c55e"></a>
+<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-365_passing-22c55e"></a>
 <a href="https://buckster123.github.io/CerebroCortex-RS/"><img alt="Live Showcase" src="https://img.shields.io/badge/web_showcase-Lucida_Pages-3a7de0"></a>
 </p>
 
@@ -32,7 +32,7 @@ ACT-R + FSRS forgetting math · Collins &amp; Loftus spreading activation · Pur
 ---
 
 > [!NOTE]
-> **Zero-Bloat Cognitive Physics:** Every activation curve, 2-hop graph spread, multi-head Micro-JEPA predictor, and Layer-5 dendritic gating rule executes in **100% deterministic pure Rust** (`f32` slices over bundled SQLite WAL + `sqlite-vec` cosine ANN + FTS5 BM25 + `petgraph`) — zero Python runtime, zero PyTorch/CUDA/Candle. Idles at **~23 MB RSS** in Nano tier (`CEREBRO_EMBED_MODEL=""`) or **~275 MB RSS** with local `BAAI/bge-small-en-v1.5` (`384`-dim). Optional LLM synthesis targets **Google Gemini (`v1beta` SSE)** and OpenAI-compatible routers (`ApexRouter`) first, degrading cleanly offline when unconfigured.
+> **100% Pure-Rust Cognitive &amp; Inference Substrate (`D18`):** Every activation curve, 2-hop graph spread, multi-head Micro-JEPA predictor, Layer-5 dendritic gate, directed flag-complex cavity scanner, **and neural embedding encoder** (`BAAI/bge-small-en-v1.5`, OpenAI `CLIP ViT-B/32`, and `384d` `VL-JEPA`) executes in **100% pure MIT/Apache-2.0 Rust** (`crates/cerebro-infer` `Separated Q8_0` `mmap` + `AVX512_VNNI` / `AVX2` / `NEON` SIMD + opt-in `CubeCL` Vulkan UMA) — **zero C++ ONNX Runtime (`ort-sys`), zero `tokenizers` / `onig_sys`, zero `openssl-sys`, zero Python/PyTorch**. Stripped binaries weigh just **`11–13 MiB`** (`-66%` vs. ONNX), idling at **~23 MB RSS** in Nano tier (`CEREBRO_EMBED_MODEL=""`) or `mmap`-backed **`45.8 MiB`** packed `Q8_0` BGE weights.
 
 ## Why CerebroCortex-RS Exists
 
@@ -122,7 +122,7 @@ Add `cerebro-cortex` to `~/.gemini/config/mcp_config.json` (or your MCP client c
 }
 ```
 
-- **First write** downloads `BAAI/bge-small-en-v1.5` (~128 MB) once into `.fastembed_cache`. Set `CEREBRO_EMBED_MODEL=""` for instant ~23 MB keyword + spreading-activation Nano mode.
+- **First write** discovers local `$HF_HOME` weights or downloads `BAAI/bge-small-en-v1.5` over `rustls-tls` and atomically packs a 64-byte-aligned `model.q8.safetensors` (`45.8 MiB`) into `~/.cache/cerebro-models/`. Set `CEREBRO_EMBED_MODEL=""` for instant ~23 MB keyword + spreading-activation Nano mode.
 - **Launch the Lucida Web Observatory:**
   ```bash
   CEREBRO_DATA_DIR=/path/to/brain-data ./target/release/cerebro-api
@@ -136,15 +136,16 @@ Add `cerebro-cortex` to `~/.gemini/config/mcp_config.json` (or your MCP client c
 
 ## Architecture &amp; Surfaces
 
-Five workspace crates + embedded `ui-web/` sharing a single SQLite WAL file (`PRAGMA data_version` keeps `petgraph` and `jepa_models` synchronized across concurrent processes):
+Six workspace crates + embedded `ui-web/` sharing a single SQLite WAL file (`PRAGMA data_version` keeps `petgraph` and `jepa_models` synchronized across concurrent processes):
 
 | Surface | Binary / Path | Role |
 | :--- | :--- | :--- |
-| **MCP Server** | `cerebro-mcp` (`crates/cerebro-mcp`) | 67-tool newline-delimited JSON-RPC 2.0 (`"2024-11-05"`) stdio server for `agy`, Gemini CLI, and [`ApexOS-RS`](https://github.com/buckster123/ApexOS-RS) `agentd` |
-| **REST + Lucida Web** | `cerebro-api` (`crates/cerebro-api` + `ui-web/`) | `axum` 0.8 HTTP/SSE server (`127.0.0.1:8765`) + embedded 5-lens Canvas2D observatory (`Atlas`, `Thought`, `Dream`, `Health`, `Live`) |
-| **Terminal CLI** | `cerebro` (`crates/cerebro-cli`) | `clap` CLI (`remember`, `recall`, `stats`, `dream`, `procedure`, `session`, `agents`, `backfill`) |
+| **MCP Server** | `cerebro-mcp` (`crates/cerebro-mcp`) | 67-tool newline-delimited JSON-RPC 2.0 (`"2024-11-05"`) stdio server (`13 MiB` stripped) for `agy`, Gemini CLI, and [`ApexOS-RS`](https://github.com/buckster123/ApexOS-RS) `agentd` |
+| **REST + Lucida Web** | `cerebro-api` (`crates/cerebro-api` + `ui-web/`) | `axum` 0.8 HTTP/SSE server (`127.0.0.1:8765`, `11 MiB` stripped) + embedded 5-lens Canvas2D observatory (`Atlas`, `Thought`, `Dream`, `Health`, `Live`) |
+| **Terminal CLI** | `cerebro` (`crates/cerebro-cli`) | `clap` CLI (`12 MiB` stripped — `remember`, `recall`, `stats`, `dream`, `procedure`, `session`, `agents`, `backfill`) |
 | **Native Observatory** | `cerebro-ui` (`ui-slint/`) | Isolated desktop Slint mirror of Lucida (never linked by MIT core crates) |
-| **Cognitive Core** | `cerebro` (`crates/cerebro`) | 100% MIT library — ACT-R/FSRS/spreading/L5 math, 9 engines, pure-Rust `jepa/`, SQLite/`vec0`/`petgraph`, `llm.rs`, `vision`, `ingest` |
+| **Cognitive Core** | `cerebro` (`crates/cerebro`) | 100% MIT library — ACT-R/FSRS/spreading/L5 math, 9 engines, pure-Rust `jepa/` (+ Epps–Pulley `SIGReg`), `topology/`, SQLite/`vec0`/`petgraph`, `infer_hub`, `llm.rs`, `vision`, `ingest` |
+| **Inference Substrate** | `cerebro-infer` (`crates/cerebro-infer`) | 100% MIT zero-C++ neural encoder runtime (`Separated Q8_0` `mmap`, `WordPiece` &amp; `CLIP-BPE`, `AVX512_VNNI`/`AVX2`/`NEON`, opt-in `CubeCL` Vulkan UMA, `BgeSmallEncoder`, `ClipVitB32Encoder`, `384d` `VlJepaPredictor`) |
 
 ```mermaid
 flowchart TB
@@ -187,7 +188,7 @@ flowchart TB
 
 ### 1. Encoding (`remember`) — Predictive Surprise &amp; One-Shot BTSP
 1. **Thalamus, Amygdala &amp; Temporal:** Validates bounds (`10 B – 64 KiB`), deduplicates exact matches, scores emotional valence/arousal, and extracts concepts &amp; bigrams.
-2. **Lock-Free 384-d Embedding &amp; Trajectory Surprise (`J3`):** Embeds via `fastembed` outside the storage lock, evaluates prediction error against the caller's $W=4$ working trajectory (`associative_v1`), and modulates auto-salience via standardized surprise $z$.
+2. **Lock-Free 384-d Embedding &amp; Trajectory Surprise (`J3`, `D18`):** Embeds via pure-Rust `cerebro-infer` (`Separated Q8_0` `AVX512_VNNI` / `AVX2` / `NEON`) outside the storage lock, evaluates prediction error against the caller's $W=4$ working trajectory (`associative_v1`), and modulates auto-salience via standardized surprise $z$.
 3. **Behavioral Time-Scale Synaptic Plasticity (`L3`):** When an auto-salience write hits both high surprise ($z \ge 2.5$) and high arousal ($\ge 0.65$), a trial-1 **BTSP plateau potential** promotes the memory straight to `LongTerm` with `3.5×` FSRS stability (`[7.0, 365.0]` days, `metadata.l5_plasticity = "btsp_plateau"`).
 
 ### 2. Retrieval (`recall`) — Dual-Channel Phantom Hop &amp; Apical-Basal Coincidence
@@ -258,12 +259,15 @@ We track how the pure-Rust Micro-JEPA predictors and Layer-5 plasticity rules be
 
 | Benchmark / Footprint | Hardware | Result | Notes |
 | :--- | :--- | :--- | :--- |
+| `BgeSmallEncoder` (`Q8_0`, `seq=32`, 12L BERT) | Ryzen AI 5 340 (Zen 5 `AVX512_VNNI`, 1 thread) | **`12.24 ms`** | **`0.999846` median ONNX parity** (`1.000000` in `F32`; `45.78 MiB` `.q8.safetensors`) |
+| `ClipVitB32Encoder` (`Q8_0` vision + `[50×768]` patches) | Ryzen AI 5 340 (Zen 5 `AVX512_VNNI`, 1 thread) | **`65.65 ms`** | **`0.99981` `512d` &amp; `0.99900` patch parity** (`184.1 MiB` dual-tower `mmap`) |
+| `CubeCL` Vulkan UMA (`Q8_0` / `F32` / E2E transformer) | AMD Radeon 840M (`RADV KRACKAN1`, `20 GiB` UMA) | **`cos = 1.000000`** | Opt-in `--features vulkan`, `llvmpipe`-guarded `4-CU` `DispatchPolicy` |
 | `associative_v1` forward (`384 → 512 → 3×384`) | Ryzen AI 5 340 (CPU, 1 thread) | **`736.6 µs`** | Criterion `jepa_predict_384x512x3` (`$0` API, zero GPU) |
 | `cerebellum_v1` forward (`768 → 128 → 1`) | Ryzen AI 5 340 (CPU, 1 thread) | **`57.9 µs`** | Criterion `cerebellum_predict_768x128x1` |
 | `associative_v1` 1-epoch train (`64` pairs, `384`-d) | Ryzen AI 5 340 (CPU, 1 thread) | **`76.7 ms`** | InfoNCE + Boltzmann Soft-WTA + AdamW |
 | Full `dream_run` SWS JEPA pass (`1,024` pairs, `48` steps) | Ryzen AI 5 340 (CPU) | **`3.57 s`** | Includes 128-pair $(\mu_e, \sigma_e^2)$ calibration + `CJEP` SQLite save |
-| Nano Tier idle footprint (`CEREBRO_EMBED_MODEL=""`) | ARM64 Pi Zero 2W / Pi 5 / x86_64 | **`~23 MB RSS`** | FTS5 BM25 + 2-hop spreading activation (`~26 ms` recall) |
-| Standard Tier idle footprint (`bge-small-en-v1.5`) | ARM64 Pi 5 / x86_64 | **`~275 MB RSS`** | `vec0` 384-d cosine ANN + Micro-JEPA + Layer-5 (`~26 ms` recall) |
+| Stripped binary size (`cerebro-mcp` / `cerebro-api`) | Linux `x86_64` (`LTO=thin`, zero ONNX/OpenSSL) | **`13 MiB` / `11 MiB`** | **`-66%` to `-69%`** vs. legacy `38 MiB` `ort-sys` build |
+| Nano Tier idle footprint (`CEREBRO_EMBED_MODEL=""`) | ARM64 Pi Zero 2W / Pi 5 / x86_64 | **`~23 MB RSS`** | FTS5 BM25 + 2-hop spreading + flag-complex topology |
 
 ### Rolling Colony Brain Field Log (`FORGE` Workstation Brain)
 
@@ -307,8 +311,10 @@ All **67 tools** ship fully implemented over newline-delimited JSON-RPC 2.0 (`"2
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `CEREBRO_DATA_DIR` | `~/.cerebro-cortex/` | Directory containing `cerebro.db` |
-| `CEREBRO_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | `fastembed` 384-d model (`""` = ~23 MB FTS5 Nano tier) |
-| `FASTEMBED_CACHE_DIR` | `.fastembed_cache` | Local ONNX model cache directory |
+| `CEREBRO_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | `cerebro-infer` 384-d model (`""` = ~23 MB FTS5 Nano tier) |
+| `CEREBRO_MODEL_DIR` | `~/.cache/cerebro-models/` | Local `.q8.safetensors` model cache (also honors legacy `FASTEMBED_CACHE_DIR` &amp; `$HF_HOME`) |
+| `CEREBRO_INFER_PRECISION` / `_DEVICE` | `q8_0` / `auto` | `q8_0` \| `f16` \| `f32` precision; `auto` \| `cpu` \| `vulkan_force` (`--features vulkan`) |
+| `CEREBRO_VISION_MODE` | `auto` | `auto` \| `vl_jepa` (`384d` BGE target space) \| `clip` (`512d` OpenAI CLIP dual-tower) |
 | `GEMINI_API_KEY` / `GOOGLE_API_KEY` | — | Primary Google Gemini `v1beta` SSE provider for Dream LLM phases |
 | `CEREBRO_LLM_PROVIDER` / `_URL` / `_MODEL` | `auto` | `gemini` \| `openai` (`ApexRouter` `:8888`) \| `ollama` \| `anthropic` \| `off` |
 | `CEREBRO_VISION_BACKEND` / `_URL` / `_MODEL` | `auto` | Tiered VLM captioning (`ollama` local/LAN → cloud fallback) + 512-d CLIP |
@@ -335,13 +341,14 @@ cargo test --workspace --locked
 
 | Suite | Passing Tests | What It Gates |
 | :--- | :---: | :--- |
-| `cerebro` (unit) | **175** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading frontier, Layer-5 apical math, Micro-JEPA finite-diff grad checks &amp; multi-head branching, `u128` flag-complex $(\beta_0, \beta_1)$ mod-2 homology &amp; cavity scanner, 9 engines, LLM SSE parser, ingest, vision |
+| `cerebro-infer` | **12** | 64-byte `mmap` `.q8.safetensors` alignment, `WordPiece` &amp; `CLIP-BPE` Unicode/Norwegian parity, `AVX512_VNNI`/`AVX2`/`NEON`/`Scalar` Q8 GEMM, 100-memory `BgeSmallEncoder` ONNX parity, `ClipVitB32Encoder`, `4-CU` Vulkan UMA `DispatchPolicy` &amp; Radeon 840M parity, `64`-aligned `VlJepaPredictor` |
+| `cerebro` (unit) | **177** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading frontier, Layer-5 apical math, Micro-JEPA &amp; 17-point Epps–Pulley `SIGReg` finite-diff grad checks, `u128` flag-complex $(\beta_0, \beta_1)$ mod-2 homology &amp; cavity scanner, 9 engines, LLM SSE parser, ingest, vision |
 | `cerebro` (integration) | **98** | Cosine `vec0` migration, scope &amp; write-ownership isolation, `J1`–`J4` Micro-JEPA, `L1`–`L4` apical recall/LTP/BTSP/RPE/IT-PT routing, `T0`–`T3` cavity `Schematic` cones, opposite-pole REM chords, waking simplicial recall &amp; simplex-shielded pruning |
 | `cerebro-mcp` | **55** | `agy` `server/discover` + `initialize` handshake, byte-safe 32 MiB framing, all 67 tool contracts, caller-alias strictness, panic isolation, audit trail |
 | `cerebro-api` | **10** | Loopback/CSRF/token security guards, PCA 2D layout, `/stats` top-level `jepa`, `l5` &amp; `topology` telemetry, SSE &amp; recall filtering |
 | `cerebro-cli` | **3** | Subcommand argument parsing &amp; non-destructive soft-delete / session / procedure CLI contracts |
 | `ui-slint` (`cerebro-ui`) | **10** | UTF-16 FNV-1a star placement parity with `ui-web/`, star/edge ranking, 2-hop trace preparation |
-| **Workspace Total** | **351** | Enforced on every PR via GitHub Actions CI |
+| **Workspace Total** | **365** | Enforced on every PR via GitHub Actions CI |
 
 ---
 
@@ -351,11 +358,11 @@ cargo test --workspace --locked
 | :--- | :--- |
 | [**Live Web Showcase (`GitHub Pages`)**](https://buckster123.github.io/CerebroCortex-RS/) | Interactive Lucida night-sky architecture explorer &amp; live telemetry board (`site/`) |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Deep cognitive math, 13-table SQLite schema, 8-phase Dream reference &amp; 67-tool map |
-| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural &amp; licensing decisions (`D1`–`D17`) |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural &amp; licensing decisions (`D1`–`D18`) |
 | [`docs/UI-DESIGN.md`](docs/UI-DESIGN.md) | Lucida 5-lens Canvas2D web &amp; native Slint observatory specification |
 | [`docs/jepa/GROUNDING_MAP.md`](docs/jepa/GROUNDING_MAP.md) | Micro-JEPA `CJEP` binary codec, 8-slot `TransitionCondition` &amp; numerical guards |
-| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering invariants across MCP, `sqlite-vec`, JEPA, L5, Topology &amp; UI |
-| [`BACKLOG.md`](BACKLOG.md) | Shipped slice execution ledger (`S0..S2d`, `J0..J4`, `L0..L4`, `T0..T3`) |
+| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering invariants across MCP, `sqlite-vec`, JEPA, L5, Topology, Inference &amp; UI |
+| [`BACKLOG.md`](BACKLOG.md) | Shipped slice execution ledger (`S0..S2d`, `J0..J4`, `L0..L4`, `T0..T3`, `I0..I4`) |
 
 ## Colony Ecosystem
 
@@ -366,4 +373,4 @@ cargo test --workspace --locked
 
 ## License
 
-Core crates (`cerebro`, `cerebro-mcp`, `cerebro-api`, `cerebro-cli`) and `ui-web/` are MIT-licensed — see [`LICENSE`](LICENSE). The optional isolated native desktop observatory [`ui-slint/`](ui-slint/README.md) (`cerebro-ui`) is subject to Slint's desktop licensing terms and is never linked by core crates (`CHARTER.md` `D8`).
+Core crates (`cerebro-infer`, `cerebro`, `cerebro-mcp`, `cerebro-api`, `cerebro-cli`) and `ui-web/` are MIT-licensed — see [`LICENSE`](LICENSE). The optional isolated native desktop observatory [`ui-slint/`](ui-slint/README.md) (`cerebro-ui`) is subject to Slint's desktop licensing terms and is never linked by core crates (`CHARTER.md` `D8`).
