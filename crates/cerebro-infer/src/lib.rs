@@ -8,6 +8,7 @@
 //!   and const-generic online-softmax `flash_attention_cpu<HEAD_DIM>`.
 
 pub mod arena;
+pub mod gpu;
 pub mod kernels;
 pub mod models;
 pub mod pack;
@@ -16,6 +17,11 @@ pub mod tokenizer;
 use std::fmt;
 
 pub use arena::{ArenaLease, ArenaPool, QuantizedInput, ScratchArena};
+pub use gpu::{
+    active_dispatch_policy, active_gpu_adapter, has_hardware_vulkan_gpu,
+    is_software_rasterizer_name, set_dispatch_policy_override, ComputeTarget, DispatchPolicy,
+    GpuAdapterSummary, WorkloadKind,
+};
 pub use kernels::{active_simd_backend, SimdBackend};
 pub use models::{
     preprocess_clip_patches, BertConfig, BgeSmallEncoder, ClipConfig, ClipTextConfig,

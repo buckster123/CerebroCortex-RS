@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 
 use crate::{
     arena::QuantizedInput,
+    gpu::{try_gpu_matmul_f32, try_gpu_matmul_q8, WorkloadKind},
     pack::{F16MatrixView, F32MatrixView, LinearWeightView, Q8MatrixView, Q8_BLOCK_SIZE},
 };
 
@@ -188,7 +189,7 @@ pub fn matmul_q8_with_backend(
     }
 }
 
-/// Execute `out [M, N] = q_in [M, K] @ weight [N, K]^T + bias` using the active runtime SIMD backend.
+/// Execute `out [M, N] = q_in [M, K] @ weight [N, K]^T + bias` using the active runtime SIMD/Vulkan policy.
 #[inline]
 pub fn matmul_q8(
     q_in: &QuantizedInput,
@@ -196,11 +197,51 @@ pub fn matmul_q8(
     bias: Option<&[f32]>,
     out: &mut [f32],
 ) {
+    matmul_q8_for(WorkloadKind::TextEmbed, q_in, weight, bias, out);
+}
+
+/// Workload-tagged `Separated Q8_0` GEMM consulting `DispatchPolicy` (`VulkanUma` vs `CpuSimd`).
+#[inline]
+pub fn matmul_q8_for(
+    workload: WorkloadKind,
+    q_in: &QuantizedInput,
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    if try_gpu_matmul_q8(workload, q_in, weight, bias, out) {
+        return;
+    }
     matmul_q8_with_backend(active_simd_backend(), q_in, weight, bias, out);
 }
 
 /// Unified linear projection helper supporting `Q8_0`, `F16`, and `F32` weights transparently.
+#[inline]
 pub fn linear_forward(
+    x: &[f32],
+    rows: usize,
+    in_dim: usize,
+    weight: LinearWeightView<'_>,
+    bias: Option<&[f32]>,
+    q_scratch: &mut QuantizedInput,
+    out: &mut [f32],
+) {
+    linear_forward_for(
+        WorkloadKind::TextEmbed,
+        x,
+        rows,
+        in_dim,
+        weight,
+        bias,
+        q_scratch,
+        out,
+    );
+}
+
+/// Workload-tagged linear projection consulting `DispatchPolicy` (`VulkanUma` vs `CpuSimd`).
+#[allow(clippy::too_many_arguments)]
+pub fn linear_forward_for(
+    workload: WorkloadKind,
     x: &[f32],
     rows: usize,
     in_dim: usize,
@@ -212,10 +253,15 @@ pub fn linear_forward(
     match weight {
         LinearWeightView::Q8(w) => {
             quantize_activations_q8(x, rows, in_dim, q_scratch);
-            matmul_q8(q_scratch, &w, bias, out);
+            matmul_q8_for(workload, q_scratch, &w, bias, out);
         }
         LinearWeightView::F16(w) => matmul_f16(x, rows, &w, bias, out),
-        LinearWeightView::F32(w) => matmul_f32(x, rows, &w, bias, out),
+        LinearWeightView::F32(w) => {
+            if try_gpu_matmul_f32(workload, x, rows, &w, bias, out) {
+                return;
+            }
+            matmul_f32(x, rows, &w, bias, out);
+        }
     }
 }
 
