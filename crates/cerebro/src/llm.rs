@@ -25,6 +25,10 @@ const DEFAULT_OLLAMA_MODEL: &str = "llama3.2";
 const GEMINI_IDLE_CHUNK_TIMEOUT: Duration = Duration::from_secs(180);
 /// Hard wall-clock ceiling for a single Gemini streaming call (`D6`).
 const GEMINI_TOTAL_CEILING: Duration = Duration::from_secs(900);
+/// Output token ceiling for Gemini `v1beta` (`thought` + visible JSON combined on `"thinking": true` models).
+const GEMINI_MAX_OUTPUT_TOKENS: u32 = 16_384;
+/// Output token ceiling for OpenAI-compatible and Anthropic completions.
+const STANDARD_MAX_OUTPUT_TOKENS: u32 = 4_096;
 /// Standard connect timeout across all HTTP LLM calls (`H-07`).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Request timeout for non-streaming OpenAI / Anthropic / Ollama calls (`H-07`).
@@ -201,7 +205,8 @@ impl LlmClient {
         let provider = resolve_provider(LlmEnvInputs {
             provider_hint: env_nonempty("CEREBRO_LLM_PROVIDER"),
             gemini_key: env_nonempty("GEMINI_API_KEY").or_else(|| env_nonempty("GOOGLE_API_KEY")),
-            gemini_model: env_nonempty("CEREBRO_GEMINI_MODEL"),
+            gemini_model: env_nonempty("CEREBRO_GEMINI_MODEL")
+                .or_else(|| env_nonempty("CEREBRO_LLM_MODEL")),
             gemini_base_url: env_nonempty("CEREBRO_GEMINI_BASE_URL"),
             openai_base_url: env_nonempty("CEREBRO_LLM_BASE_URL")
                 .or_else(|| env_nonempty("OPENAI_BASE_URL")),
@@ -275,7 +280,7 @@ impl LlmClient {
             }],
             "generationConfig": {
                 "temperature": 0.3,
-                "maxOutputTokens": 1024
+                "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS
             }
         });
 
@@ -354,7 +359,7 @@ impl LlmClient {
         let url = format!("{base_url}/chat/completions");
         let body = json!({
             "model": model,
-            "max_tokens": 1024,
+            "max_tokens": STANDARD_MAX_OUTPUT_TOKENS,
             "temperature": 0.3,
             "messages": [
                 { "role": "system", "content": system },
@@ -406,7 +411,7 @@ impl LlmClient {
     ) -> Result<String> {
         let body = json!({
             "model": model,
-            "max_tokens": 1024,
+            "max_tokens": STANDARD_MAX_OUTPUT_TOKENS,
             "system": system,
             "messages": [{ "role": "user", "content": prompt }]
         });

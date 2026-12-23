@@ -371,7 +371,7 @@ async fn describe_gemini(
         }],
         "generationConfig": {
             "temperature": 0.2,
-            "maxOutputTokens": 1024
+            "maxOutputTokens": 8192
         }
     });
 
@@ -441,7 +441,7 @@ async fn describe_openai(
     let data_uri = format!("data:{};base64,{}", image.media_type, image.b64);
     let body = json!({
         "model": cfg.openai_model,
-        "max_tokens": 1024,
+        "max_tokens": 4096,
         "messages": [{
             "role": "user",
             "content": [
@@ -537,7 +537,7 @@ async fn describe_anthropic(
         .build()?;
     let body = json!({
         "model": cfg.anthropic_model,
-        "max_tokens": 1024,
+        "max_tokens": 4096,
         "messages": [{
             "role": "user",
             "content": [
