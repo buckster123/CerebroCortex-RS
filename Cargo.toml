@@ -43,14 +43,13 @@ sqlite-vec  = "0.1"
 # Graph
 petgraph    = "0.6"
 # Pure-Rust inference substrate (`crates/cerebro-infer`, `D18`)
+cerebro-infer          = { path = "crates/cerebro-infer" }
 safetensors            = "0.8"
 memmap2                = "0.9"
 half                   = "2.7"
 bytemuck               = { version = "1.25", features = ["derive"] }
 unicode-normalization  = "0.1"
 image                  = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-# Embeddings (legacy ONNX — removed in Slice I2)
-fastembed   = "4"
 # Image payloads (describe_image / search_vision)
 base64      = "0.22"
 # PDF text extraction (ingest_file)

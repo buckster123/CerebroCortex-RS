@@ -6,15 +6,15 @@ use tokio::sync::Mutex;
 
 use crate::{storage::SqliteStore, types::MemoryId};
 
-/// Lock-free embedder handle (`CB-007` / `CB-019` / `M-18`).
+/// Lock-free embedder handle (`CB-007` / `CB-019` / `M-18` / `D18`).
 ///
-/// Wraps `fastembed::TextEmbedding` when the default `embeddings` Cargo feature
-/// is enabled, and degrades cleanly when compiled with `--no-default-features`
-/// for Nano / FTS5-only builds.
+/// Wraps pure-Rust `cerebro_infer::BgeSmallEncoder` when the default `embeddings`
+/// Cargo feature is enabled, and degrades cleanly when compiled with
+/// `--no-default-features` for Nano / FTS5-only builds.
 #[derive(Clone)]
 pub struct EmbedderHandle {
     #[cfg(feature = "embeddings")]
-    inner: Arc<fastembed::TextEmbedding>,
+    inner: cerebro_infer::BgeSmallEncoder,
 }
 
 impl EmbedderHandle {
@@ -22,11 +22,9 @@ impl EmbedderHandle {
     pub async fn embed_one(&self, text: String) -> Result<Vec<f32>> {
         #[cfg(feature = "embeddings")]
         {
-            let inner = Arc::clone(&self.inner);
-            tokio::task::spawn_blocking(move || {
-                inner.embed(vec![text], None).map(|mut v| v.remove(0))
-            })
-            .await?
+            let inner = self.inner.clone();
+            tokio::task::spawn_blocking(move || inner.embed_one(&text).map_err(anyhow::Error::from))
+                .await?
         }
         #[cfg(not(feature = "embeddings"))]
         {
@@ -39,8 +37,11 @@ impl EmbedderHandle {
     pub async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
         #[cfg(feature = "embeddings")]
         {
-            let inner = Arc::clone(&self.inner);
-            tokio::task::spawn_blocking(move || inner.embed(texts, None)).await?
+            let inner = self.inner.clone();
+            tokio::task::spawn_blocking(move || {
+                inner.embed_batch(&texts).map_err(anyhow::Error::from)
+            })
+            .await?
         }
         #[cfg(not(feature = "embeddings"))]
         {
@@ -56,10 +57,10 @@ impl EmbedderHandle {
 /// If that fails (extension missing on system), vec_available stays false and
 /// every search falls through to the FTS5 path automatically.
 ///
-/// Embeddings: fastembed BAAI/bge-small-en-v1.5 — 384-dim f32.
-/// fastembed is initialized lazily; if the model cannot be loaded (no net on first
-/// run, ONNX runtime error, or `--no-default-features`), embedder stays None and
-/// FTS5 is the sole search path.
+/// Embeddings: pure-Rust `cerebro-infer` `BAAI/bge-small-en-v1.5` (`D18`) — 384-dim f32.
+/// Initialized lazily via `infer_hub`; if the model cannot be loaded (offline first
+/// run without cached weights, or `--no-default-features`), `embedder` stays `None`
+/// and FTS5 is the sole search path (`D4`).
 pub struct VectorStore {
     conn: Arc<Mutex<rusqlite::Connection>>,
     embedder: Option<EmbedderHandle>,
@@ -71,26 +72,24 @@ impl VectorStore {
         let conn = sqlite.shared_conn();
         let vec_available = sqlite.vec_available;
 
-        // Initialize fastembed unless embed_model is empty (skipped in tests)
-        // or the crate was built without the `embeddings` feature (`M-18`).
+        // Initialize `cerebro-infer` BGE-small unless `embed_model` is empty (skipped in tests)
+        // or the crate was built without the `embeddings` feature (`D4` / `D18`).
         #[cfg(feature = "embeddings")]
         let embedder = if embed_model.is_empty() {
             None
         } else {
-            let model_str = embed_model.to_string();
-            match tokio::task::spawn_blocking(move || init_fastembed(&model_str)).await {
-                Ok(Ok(model)) => {
-                    tracing::info!("fastembed model loaded: {embed_model}");
-                    Some(EmbedderHandle {
-                        inner: Arc::new(model),
-                    })
-                }
-                Ok(Err(e)) => {
-                    tracing::warn!("fastembed init failed ({e}) — embedding disabled, FTS5 only");
-                    None
+            match crate::infer_hub::load_bge_small_encoder(embed_model).await {
+                Ok(inner) => {
+                    tracing::info!(
+                        "cerebro-infer BGE model loaded: {embed_model} (simd={:?})",
+                        cerebro_infer::active_simd_backend()
+                    );
+                    Some(EmbedderHandle { inner })
                 }
                 Err(e) => {
-                    tracing::warn!("fastembed spawn_blocking failed ({e}) — FTS5 only");
+                    tracing::warn!(
+                        "cerebro-infer init failed ({e}) — embedding disabled, FTS5 only"
+                    );
                     None
                 }
             }
@@ -500,26 +499,6 @@ fn upsert_memory_vector(
         params![blob, memory_id.0],
     )?;
     Ok(())
-}
-
-#[cfg(feature = "embeddings")]
-fn init_fastembed(model_name: &str) -> Result<fastembed::TextEmbedding> {
-    use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
-    // Only bge-small is wired through (384-dim — what the vector store assumes). An
-    // unrecognized model name must NOT disable embeddings: that degraded cerebro to
-    // FTS5-only *silently* and cost a long debugging hunt. Fall back to bge-small and
-    // warn loudly instead — memory search keeps working.
-    let model = match model_name {
-        "BAAI/bge-small-en-v1.5" => EmbeddingModel::BGESmallENV15,
-        other => {
-            tracing::warn!(
-                "unsupported embed model '{other}' — falling back to BAAI/bge-small-en-v1.5 \
-                 (embeddings stay enabled; set CEREBRO_EMBED_MODEL=BAAI/bge-small-en-v1.5 to silence)"
-            );
-            EmbeddingModel::BGESmallENV15
-        }
-    };
-    TextEmbedding::try_new(InitOptions::new(model))
 }
 
 #[cfg(test)]

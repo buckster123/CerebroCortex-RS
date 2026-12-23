@@ -3,6 +3,7 @@ pub mod bootstrap;
 pub mod config;
 pub mod cortex;
 pub mod engines;
+pub mod infer_hub;
 pub mod ingest;
 pub mod jepa;
 pub mod llm;

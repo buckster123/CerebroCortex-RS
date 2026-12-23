@@ -580,70 +580,70 @@ async fn describe_anthropic(
     })
 }
 
-// ── CLIP visual embeddings (search_vision) ──────────────────────────────────
-// The recall half of the vision loop: CLIP's image + text towers map both into
-// ONE shared 512-dim space (fastembed `ClipVitB32`), so a text query can rank
-// stored images by visual content (text→image), and an image query finds similar
-// images (image→image). Both towers lazy-load on first use (no cost until the
-// agent actually does visual recall) and cache to fastembed's default dir. A load
-// failure (offline first run, ONNX error) degrades to None — the Cortex then falls
-// back to caption/FTS recall, never errors. Whether to use CLIP at all is the
-// Cortex's call (tier-gated on text-embeddings being enabled); this module just
-// supplies the vectors.
+// ── CLIP visual embeddings (`search_vision` & `VL-JEPA` patch export) ───────
+// Pure-Rust `cerebro_infer::ClipVitB32Encoder` (`D18`) maps both images and text
+// into ONE shared 512-dim space inside a single `~151 MiB` `Separated Q8_0` `mmap`
+// (replacing two separate `fastembed`/ONNX Runtime sessions). Lazy-loads on first
+// visual recall or image ingest; degrades cleanly to `None` when offline + uncached (`D4`).
 
 #[cfg(feature = "embeddings")]
-use std::sync::{Arc, OnceLock};
+static CLIP_ENCODER: tokio::sync::OnceCell<Option<cerebro_infer::ClipVitB32Encoder>> =
+    tokio::sync::OnceCell::const_new();
 
 #[cfg(feature = "embeddings")]
-static CLIP_IMAGE: OnceLock<Option<Arc<fastembed::ImageEmbedding>>> = OnceLock::new();
-#[cfg(feature = "embeddings")]
-static CLIP_TEXT: OnceLock<Option<Arc<fastembed::TextEmbedding>>> = OnceLock::new();
-
-#[cfg(feature = "embeddings")]
-fn clip_image_model() -> Option<Arc<fastembed::ImageEmbedding>> {
-    CLIP_IMAGE.get_or_init(|| {
-        use fastembed::{ImageEmbedding, ImageEmbeddingModel, ImageInitOptions};
-        match ImageEmbedding::try_new(ImageInitOptions::new(ImageEmbeddingModel::ClipVitB32)) {
-            Ok(m)  => { tracing::info!("CLIP image tower loaded (ClipVitB32, 512-dim)"); Some(Arc::new(m)) }
-            Err(e) => { tracing::warn!("CLIP image tower load failed ({e}) — visual recall degrades to caption/FTS"); None }
-        }
-    }).clone()
-}
-
-#[cfg(feature = "embeddings")]
-fn clip_text_model() -> Option<Arc<fastembed::TextEmbedding>> {
-    CLIP_TEXT
-        .get_or_init(|| {
-            use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
-            match TextEmbedding::try_new(InitOptions::new(EmbeddingModel::ClipVitB32)) {
-                Ok(m) => {
-                    tracing::info!("CLIP text tower loaded (clip-ViT-B-32-text, 512-dim)");
-                    Some(Arc::new(m))
+async fn clip_encoder() -> Option<cerebro_infer::ClipVitB32Encoder> {
+    CLIP_ENCODER
+        .get_or_init(|| async {
+            match crate::infer_hub::load_clip_vit_b32_encoder().await {
+                Ok(enc) => {
+                    tracing::info!(
+                        "cerebro-infer CLIP dual-tower loaded (clip-vit-base-patch32, 512-dim, simd={:?})",
+                        cerebro_infer::active_simd_backend()
+                    );
+                    Some(enc)
                 }
                 Err(e) => {
                     tracing::warn!(
-                        "CLIP text tower load failed ({e}) — text→image recall unavailable"
+                        "cerebro-infer CLIP load failed ({e}) — visual recall degrades to caption/FTS"
                     );
                     None
                 }
             }
         })
+        .await
         .clone()
 }
 
 /// Embed raw image bytes into the CLIP image space (512-dim). `Err` if the tower
-/// can't load (offline / ONNX error / `--no-default-features`) — caller decides the fallback.
+/// can't load (offline / uncached / `--no-default-features`) — caller decides the fallback.
 pub async fn clip_embed_image(bytes: Vec<u8>) -> Result<Vec<f32>> {
     #[cfg(feature = "embeddings")]
     {
+        let model = clip_encoder()
+            .await
+            .ok_or_else(|| anyhow!("CLIP image tower unavailable"))?;
+        tokio::task::spawn_blocking(move || model.encode_image(&bytes).map_err(anyhow::Error::from))
+            .await?
+    }
+    #[cfg(not(feature = "embeddings"))]
+    {
+        let _ = bytes;
+        Err(anyhow!("compiled without `embeddings` feature"))
+    }
+}
+
+/// Embed raw image bytes into BOTH the `512d` CLIP vector AND `[50 * 768]` pre-pool
+/// spatial patch tokens for `I4` `VL-JEPA`.
+pub async fn clip_embed_image_with_patches(bytes: Vec<u8>) -> Result<(Vec<f32>, Vec<f32>)> {
+    #[cfg(feature = "embeddings")]
+    {
+        let model = clip_encoder()
+            .await
+            .ok_or_else(|| anyhow!("CLIP image tower unavailable"))?;
         tokio::task::spawn_blocking(move || {
-            let model =
-                clip_image_model().ok_or_else(|| anyhow!("CLIP image tower unavailable"))?;
-            let mut out = model.embed_bytes(&[bytes.as_slice()], None)?;
-            if out.is_empty() {
-                return Err(anyhow!("CLIP image embed produced no vector"));
-            }
-            Ok(out.remove(0))
+            model
+                .encode_image_with_patches(&bytes)
+                .map_err(anyhow::Error::from)
         })
         .await?
     }
@@ -658,15 +658,11 @@ pub async fn clip_embed_image(bytes: Vec<u8>) -> Result<Vec<f32>> {
 pub async fn clip_embed_text(text: String) -> Result<Vec<f32>> {
     #[cfg(feature = "embeddings")]
     {
-        tokio::task::spawn_blocking(move || {
-            let model = clip_text_model().ok_or_else(|| anyhow!("CLIP text tower unavailable"))?;
-            let mut out = model.embed(vec![text], None)?;
-            if out.is_empty() {
-                return Err(anyhow!("CLIP text embed produced no vector"));
-            }
-            Ok(out.remove(0))
-        })
-        .await?
+        let model = clip_encoder()
+            .await
+            .ok_or_else(|| anyhow!("CLIP text tower unavailable"))?;
+        tokio::task::spawn_blocking(move || model.encode_text(&text).map_err(anyhow::Error::from))
+            .await?
     }
     #[cfg(not(feature = "embeddings"))]
     {

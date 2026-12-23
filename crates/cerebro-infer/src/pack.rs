@@ -201,6 +201,18 @@ impl MmapWeights {
         candidates.iter().copied().find(|k| self.contains(k))
     }
 
+    /// Return `(rows, cols)` of a 2D embedding lookup table.
+    pub fn embedding_shape(&self, name: &str) -> Result<(usize, usize)> {
+        let (meta, _) = self.raw_slice(name)?;
+        if meta.shape.len() != 2 {
+            return Err(InferError::ShapeMismatch(format!(
+                "{name}: expected 2D embedding table, got {:?}",
+                meta.shape
+            )));
+        }
+        Ok((meta.shape[0], meta.shape[1]))
+    }
+
     fn raw_slice(&self, name: &str) -> Result<(&TensorMeta, &[u8])> {
         let meta = self
             .tensors
