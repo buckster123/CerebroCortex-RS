@@ -12,6 +12,7 @@ path = "src/main.rs"
 [features]
 default    = ["embeddings"]
 embeddings = ["cerebro/embeddings"]
+vulkan     = ["embeddings", "cerebro/vulkan"]
 
 [dependencies]
 cerebro          = { path = "../cerebro", default-features = false }

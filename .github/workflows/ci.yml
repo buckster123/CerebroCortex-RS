@@ -37,5 +37,10 @@ jobs:
       - name: Check Nano tier (no-default-features / FTS5-only across lib + binaries)
         run: cargo check -p cerebro -p cerebro-mcp -p cerebro-api -p cerebro-cli --no-default-features --locked
 
+      - name: Check opt-in CubeCL Vulkan UMA tier (clean headless fallback on CI)
+        run: |
+          cargo clippy -p cerebro-infer -p cerebro --features vulkan --all-targets --locked -- -D warnings
+          cargo test -p cerebro-infer --features vulkan --locked
+
       - name: Run workspace test suite
         run: cargo test --workspace --locked

@@ -9,6 +9,7 @@ repository.workspace = true
 
 [features]
 default = []
+vulkan  = ["dep:cubecl", "dep:cubecl-runtime", "dep:cubecl-wgpu", "dep:cubek-matmul"]
 
 [dependencies]
 safetensors.workspace           = true
@@ -19,6 +20,10 @@ unicode-normalization.workspace = true
 image.workspace                 = true
 serde.workspace                 = true
 serde_json.workspace            = true
+cubecl                          = { workspace = true, optional = true }
+cubecl-runtime                  = { workspace = true, optional = true }
+cubecl-wgpu                     = { workspace = true, optional = true }
+cubek-matmul                    = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace  = true

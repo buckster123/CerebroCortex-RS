@@ -19,9 +19,10 @@ use serde::Deserialize;
 
 use crate::{
     arena::{ArenaPool, QuantizedInput, ScratchArena},
+    gpu::WorkloadKind,
     kernels::{
-        flash_attention_cpu, l2_normalize_inplace, layer_norm, linear_forward, matmul_q8,
-        quantize_activations_q8, quick_gelu_inplace,
+        flash_attention_cpu, l2_normalize_inplace, layer_norm, linear_forward, linear_forward_for,
+        matmul_q8_for, quantize_activations_q8, quick_gelu_inplace,
     },
     pack::{LinearWeightView, MmapWeights},
     tokenizer::ClipBpeTokenizer,
@@ -440,7 +441,8 @@ impl ClipVitB32Encoder {
         let patch_w = inner
             .weights
             .linear_weight(&[inner.vis_patch_key.as_str()])?;
-        linear_forward(
+        linear_forward_for(
+            WorkloadKind::VisionViT,
             &patch_cols,
             num_patches,
             patch_in_dim,
@@ -482,6 +484,7 @@ impl ClipVitB32Encoder {
 
         // 5. `12` non-causal Pre-LN QuickGELU ViT blocks.
         run_pre_ln_stack(
+            WorkloadKind::VisionViT,
             &inner.weights,
             &inner.vis_layers,
             seq_len,
@@ -587,6 +590,7 @@ impl ClipVitB32Encoder {
 
         // 2. `12` causal Pre-LN QuickGELU blocks (`causal = true`).
         run_pre_ln_stack(
+            WorkloadKind::TextEmbed,
             &inner.weights,
             &inner.txt_layers,
             seq_len,
@@ -687,6 +691,7 @@ pub fn preprocess_clip_patches(
 
 #[allow(clippy::too_many_arguments)]
 fn run_pre_ln_stack(
+    workload: WorkloadKind,
     weights: &MmapWeights,
     layers: &[PreLnBlockKeys],
     seq_len: usize,
@@ -718,11 +723,12 @@ fn run_pre_ln_stack(
             (q_w, k_w, v_w)
         {
             quantize_activations_q8(hidden_b, seq_len, h, q_in);
-            matmul_q8(q_in, &qw, Some(&layer.q_bias), q_slice);
-            matmul_q8(q_in, &kw, Some(&layer.k_bias), k_slice);
-            matmul_q8(q_in, &vw, Some(&layer.v_bias), v_slice);
+            matmul_q8_for(workload, q_in, &qw, Some(&layer.q_bias), q_slice);
+            matmul_q8_for(workload, q_in, &kw, Some(&layer.k_bias), k_slice);
+            matmul_q8_for(workload, q_in, &vw, Some(&layer.v_bias), v_slice);
         } else {
-            linear_forward(
+            linear_forward_for(
+                workload,
                 hidden_b,
                 seq_len,
                 h,
@@ -731,7 +737,8 @@ fn run_pre_ln_stack(
                 q_in,
                 q_slice,
             );
-            linear_forward(
+            linear_forward_for(
+                workload,
                 hidden_b,
                 seq_len,
                 h,
@@ -740,7 +747,8 @@ fn run_pre_ln_stack(
                 q_in,
                 k_slice,
             );
-            linear_forward(
+            linear_forward_for(
+                workload,
                 hidden_b,
                 seq_len,
                 h,
@@ -762,7 +770,8 @@ fn run_pre_ln_stack(
         }
 
         let out_w = weights.linear_weight(&[layer.out_key.as_str()])?;
-        linear_forward(
+        linear_forward_for(
+            workload,
             attn_out,
             seq_len,
             h,
@@ -777,7 +786,8 @@ fn run_pre_ln_stack(
 
         layer_norm(hidden_a, h, &layer.ln2_w, &layer.ln2_b, eps, hidden_b);
         let fc1_w = weights.linear_weight(&[layer.fc1_key.as_str()])?;
-        linear_forward(
+        linear_forward_for(
+            workload,
             hidden_b,
             seq_len,
             h,
@@ -789,7 +799,8 @@ fn run_pre_ln_stack(
         quick_gelu_inplace(mlp_buf);
 
         let fc2_w = weights.linear_weight(&[layer.fc2_key.as_str()])?;
-        linear_forward(
+        linear_forward_for(
+            workload,
             mlp_buf,
             seq_len,
             inter,
