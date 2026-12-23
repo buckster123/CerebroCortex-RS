@@ -1,5 +1,9 @@
-//! Pure-Rust Transformer & Multimodal Encoders (`I1`, `I2`, `I4`).
+//! Pure-Rust encoder & predictor architectures (`I1`, `I2`, `I4`).
 
 pub mod bert;
+pub mod clip;
 
 pub use bert::{BertConfig, BgeSmallEncoder};
+pub use clip::{
+    preprocess_clip_patches, ClipConfig, ClipTextConfig, ClipVisionConfig, ClipVitB32Encoder,
+};

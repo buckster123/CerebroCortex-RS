@@ -1,0 +1,319 @@
+//! Pure-Rust model cache, offline `$HF_HOME` snapshot discovery, and atomic `.q8.safetensors`
+//! first-boot packer (`CHARTER.md` `D18`, Slice `I2`, `MSG-019` #5 & `MSG-020` #3).
+//!
+//! Zero OpenSSL, zero `hf-hub`, zero C++ runtime:
+//! 1. Resolves cache root from `CEREBRO_MODEL_DIR` -> `FASTEMBED_CACHE_DIR` -> `~/.cache/cerebro-models`.
+//! 2. Checks local `$HF_HOME` / `~/.cache/huggingface/hub` (including `0_CLIPModel/`) and `.fastembed_cache`
+//!    snapshots first so airgapped / LAN nodes boot completely offline when weights are present.
+//! 3. Fetches any missing `.safetensors` / `tokenizer.json` over HTTPS via `reqwest` (`rustls-tls`)
+//!    with atomic `.part` -> `rename` writes, then packs 64-byte-aligned `model.q8.safetensors` once
+//!    on `spawn_blocking` and memory-maps it via `MmapWeights`.
+
+#![cfg(feature = "embeddings")]
+
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{anyhow, Context, Result};
+use cerebro_infer::{
+    pack_safetensors_file_to_q8, BertConfig, BgeSmallEncoder, ClipBpeTokenizer, ClipConfig,
+    ClipVitB32Encoder, MmapWeights, PrecisionMode, WordPieceTokenizer,
+};
+
+const HF_BGE_BASE: &str = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main";
+const HF_CLIP_BASE: &str = "https://huggingface.co/openai/clip-vit-base-patch32/resolve/main";
+
+/// Resolve the local model cache root (`CEREBRO_MODEL_DIR` -> `FASTEMBED_CACHE_DIR` -> `~/.cache/cerebro-models`).
+pub fn model_cache_root() -> PathBuf {
+    for var in ["CEREBRO_MODEL_DIR", "FASTEMBED_CACHE_DIR"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    dirs_next::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("cerebro-models")
+}
+
+/// Load (and if needed, discover/download + atomically Q8-pack) `BAAI/bge-small-en-v1.5`.
+pub async fn load_bge_small_encoder(requested_model: &str) -> Result<BgeSmallEncoder> {
+    if requested_model != "BAAI/bge-small-en-v1.5" {
+        tracing::warn!(
+            "unsupported embed model '{requested_model}' — falling back to BAAI/bge-small-en-v1.5 \
+             (set CEREBRO_EMBED_MODEL=BAAI/bge-small-en-v1.5 to silence)"
+        );
+    }
+
+    let model_dir = model_cache_root().join("bge-small-en-v1.5");
+    std::fs::create_dir_all(&model_dir)
+        .with_context(|| format!("creating model cache dir {}", model_dir.display()))?;
+
+    let local_candidates = discover_bge_local_dirs(&model_dir);
+
+    // 1. Ensure `tokenizer.json` (or `vocab.txt`).
+    let tok_dest = model_dir.join("tokenizer.json");
+    let vocab_dest = model_dir.join("vocab.txt");
+    let tok_source = find_file_in_dirs(&local_candidates, "tokenizer.json");
+    let vocab_source = find_file_in_dirs(&local_candidates, "vocab.txt");
+    if tok_source.is_none() && vocab_source.is_none() {
+        download_file_atomic(&format!("{HF_BGE_BASE}/tokenizer.json"), &tok_dest).await?;
+    }
+
+    // 2. Ensure `config.json` (optional; falls back to `BertConfig::bge_small_en_v1_5()`).
+    let cfg_source = find_file_in_dirs(&local_candidates, "config.json");
+
+    // 3. Ensure weights (`model.q8.safetensors` for default `Q8_0`, or raw `model.safetensors`).
+    let precision = PrecisionMode::from_env();
+    let q8_dest = model_dir.join("model.q8.safetensors");
+    let raw_dest = model_dir.join("model.safetensors");
+
+    let weights_path = if precision == PrecisionMode::Q8_0 && q8_dest.is_file() {
+        q8_dest
+    } else {
+        let raw_source = match find_file_in_dirs(&local_candidates, "model.safetensors") {
+            Some(local) => local,
+            None => {
+                download_file_atomic(&format!("{HF_BGE_BASE}/model.safetensors"), &raw_dest)
+                    .await?;
+                raw_dest.clone()
+            }
+        };
+        if precision == PrecisionMode::Q8_0 {
+            let src_for_pack = raw_source.clone();
+            let dst_for_pack = q8_dest.clone();
+            tokio::task::spawn_blocking(move || {
+                pack_safetensors_file_to_q8(&src_for_pack, &dst_for_pack)
+            })
+            .await
+            .context("BGE Q8 packer join failed")?
+            .context("packing BGE model.q8.safetensors")?;
+            // Remove transient raw download if we fetched it into `model_dir` (keep external `$HF_HOME` untouched!).
+            if raw_source == raw_dest && raw_dest.is_file() {
+                let _ = std::fs::remove_file(&raw_dest);
+            }
+            q8_dest
+        } else {
+            raw_source
+        }
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let cfg = match cfg_source {
+            Some(p) => BertConfig::from_json_bytes(&std::fs::read(p)?)
+                .unwrap_or_else(|_| BertConfig::bge_small_en_v1_5()),
+            None => BertConfig::bge_small_en_v1_5(),
+        };
+        let tokenizer = if let Some(tp) =
+            tok_source.or_else(|| tok_dest.is_file().then_some(tok_dest))
+        {
+            WordPieceTokenizer::from_tokenizer_json_bytes(&std::fs::read(tp)?, 512)?
+        } else if let Some(vp) = vocab_source.or_else(|| vocab_dest.is_file().then_some(vocab_dest))
+        {
+            WordPieceTokenizer::from_vocab_txt_str(&std::fs::read_to_string(vp)?, 512)?
+        } else {
+            return Err(anyhow!("BGE tokenizer missing after cache check"));
+        };
+        let weights = MmapWeights::open(&weights_path)?;
+        Ok(BgeSmallEncoder::new(weights, tokenizer, cfg)?)
+    })
+    .await
+    .context("BGE encoder init join failed")?
+}
+
+/// Load (and if needed, discover/download + atomically Q8-pack) `openai/clip-vit-base-patch32`.
+pub async fn load_clip_vit_b32_encoder() -> Result<ClipVitB32Encoder> {
+    let model_dir = model_cache_root().join("clip-vit-base-patch32");
+    std::fs::create_dir_all(&model_dir)
+        .with_context(|| format!("creating CLIP cache dir {}", model_dir.display()))?;
+
+    let local_candidates = discover_clip_local_dirs(&model_dir);
+
+    // 1. Ensure `tokenizer.json` (or `vocab.json` + `merges.txt`).
+    let tok_dest = model_dir.join("tokenizer.json");
+    let tok_source = find_file_in_dirs(&local_candidates, "tokenizer.json");
+    let vocab_merges = find_file_in_dirs(&local_candidates, "vocab.json")
+        .zip(find_file_in_dirs(&local_candidates, "merges.txt"));
+    if tok_source.is_none() && vocab_merges.is_none() {
+        download_file_atomic(&format!("{HF_CLIP_BASE}/tokenizer.json"), &tok_dest).await?;
+    }
+
+    let cfg_source = find_file_in_dirs(&local_candidates, "config.json");
+
+    // 2. Ensure `model.q8.safetensors` (~158 MiB) or raw `model.safetensors`.
+    let precision = PrecisionMode::from_env();
+    let q8_dest = model_dir.join("model.q8.safetensors");
+    let raw_dest = model_dir.join("model.safetensors");
+
+    let weights_path = if precision == PrecisionMode::Q8_0 && q8_dest.is_file() {
+        q8_dest
+    } else {
+        let raw_source = match find_file_in_dirs(&local_candidates, "model.safetensors") {
+            Some(local) => local,
+            None => {
+                download_file_atomic(&format!("{HF_CLIP_BASE}/model.safetensors"), &raw_dest)
+                    .await?;
+                raw_dest.clone()
+            }
+        };
+        if precision == PrecisionMode::Q8_0 {
+            let src_for_pack = raw_source.clone();
+            let dst_for_pack = q8_dest.clone();
+            tokio::task::spawn_blocking(move || {
+                pack_safetensors_file_to_q8(&src_for_pack, &dst_for_pack)
+            })
+            .await
+            .context("CLIP Q8 packer join failed")?
+            .context("packing CLIP model.q8.safetensors")?;
+            if raw_source == raw_dest && raw_dest.is_file() {
+                let _ = std::fs::remove_file(&raw_dest);
+            }
+            q8_dest
+        } else {
+            raw_source
+        }
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let cfg = match cfg_source {
+            Some(p) => ClipConfig::from_json_bytes(&std::fs::read(p)?)
+                .unwrap_or_else(|_| ClipConfig::vit_b32_default()),
+            None => ClipConfig::vit_b32_default(),
+        };
+        let tokenizer =
+            if let Some(tp) = tok_source.or_else(|| tok_dest.is_file().then_some(tok_dest)) {
+                ClipBpeTokenizer::from_tokenizer_json_bytes(&std::fs::read(tp)?)?
+            } else if let Some((vp, mp)) = vocab_merges {
+                ClipBpeTokenizer::from_vocab_and_merges(
+                    &std::fs::read(vp)?,
+                    &std::fs::read_to_string(mp)?,
+                )?
+            } else {
+                return Err(anyhow!("CLIP tokenizer missing after cache check"));
+            };
+        let weights = MmapWeights::open(&weights_path)?;
+        Ok(ClipVitB32Encoder::new(weights, tokenizer, cfg)?)
+    })
+    .await
+    .context("CLIP encoder init join failed")?
+}
+
+fn hf_hub_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(hf_home) = std::env::var("HF_HOME") {
+        let trimmed = hf_home.trim();
+        if !trimmed.is_empty() {
+            roots.push(PathBuf::from(trimmed).join("hub"));
+        }
+    }
+    if let Some(home) = dirs_next::home_dir() {
+        roots.push(home.join(".cache/huggingface/hub"));
+    }
+    roots
+}
+
+fn collect_hf_snapshots(repo_folder: &str, subdir: Option<&str>, out: &mut Vec<PathBuf>) {
+    for hub in hf_hub_roots() {
+        let snaps = hub.join(repo_folder).join("snapshots");
+        if let Ok(entries) = std::fs::read_dir(snaps) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    match subdir {
+                        Some(sub) => {
+                            let sp = p.join(sub);
+                            if sp.is_dir() {
+                                out.push(sp);
+                            }
+                            out.push(p);
+                        }
+                        None => out.push(p),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn discover_bge_local_dirs(primary: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![primary.to_path_buf()];
+    collect_hf_snapshots("models--BAAI--bge-small-en-v1.5", None, &mut dirs);
+    // Check legacy `.fastembed_cache` for already-cached `tokenizer.json` / `config.json`.
+    let fe_snaps = PathBuf::from(".fastembed_cache/models--Xenova--bge-small-en-v1.5/snapshots");
+    if let Ok(entries) = std::fs::read_dir(fe_snaps) {
+        for e in entries.flatten() {
+            if e.path().is_dir() {
+                dirs.push(e.path());
+            }
+        }
+    }
+    dirs
+}
+
+fn discover_clip_local_dirs(primary: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![primary.to_path_buf()];
+    collect_hf_snapshots("models--openai--clip-vit-base-patch32", None, &mut dirs);
+    collect_hf_snapshots(
+        "models--sentence-transformers--clip-ViT-B-32",
+        Some("0_CLIPModel"),
+        &mut dirs,
+    );
+    dirs
+}
+
+fn find_file_in_dirs(dirs: &[PathBuf], filename: &str) -> Option<PathBuf> {
+    for d in dirs {
+        let cand = d.join(filename);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+async fn download_file_atomic(url: &str, dest: &Path) -> Result<()> {
+    if dest.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    tracing::info!("downloading model asset {url} -> {}", dest.display());
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(600))
+        .user_agent("cerebro-cortex-rs/0.1")
+        .build()
+        .context("building rustls HTTP client")?;
+
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("GET {url}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(anyhow!("download failed ({status}) for {url}"));
+    }
+
+    let tmp = dest.with_extension(format!("part.{}", std::process::id()));
+    let mut file = std::fs::File::create(&tmp)
+        .with_context(|| format!("creating temp file {}", tmp.display()))?;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .with_context(|| format!("reading response stream from {url}"))?
+    {
+        file.write_all(&chunk)?;
+    }
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, dest)
+        .with_context(|| format!("renaming {} -> {}", tmp.display(), dest.display()))?;
+    Ok(())
+}

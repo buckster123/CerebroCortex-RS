@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 default    = ["embeddings"]
-embeddings = ["dep:fastembed"]
+embeddings = ["dep:cerebro-infer"]
 
 [dependencies]
 tokio.workspace     = true
@@ -18,7 +18,7 @@ serde_json.workspace = true
 rusqlite.workspace  = true
 sqlite-vec.workspace = true
 petgraph.workspace  = true
-fastembed           = { workspace = true, optional = true }
+cerebro-infer       = { workspace = true, optional = true }
 reqwest.workspace   = true
 base64.workspace    = true
 lopdf.workspace     = true
