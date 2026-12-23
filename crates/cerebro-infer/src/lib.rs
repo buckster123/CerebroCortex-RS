@@ -9,6 +9,7 @@
 
 pub mod arena;
 pub mod kernels;
+pub mod models;
 pub mod pack;
 pub mod tokenizer;
 
@@ -16,6 +17,7 @@ use std::fmt;
 
 pub use arena::{ArenaLease, ArenaPool, QuantizedInput, ScratchArena};
 pub use kernels::{active_simd_backend, SimdBackend};
+pub use models::{BertConfig, BgeSmallEncoder};
 pub use pack::{
     pack_safetensors_bytes_to_q8, pack_safetensors_file_to_q8, F16MatrixView, F32MatrixView,
     LinearWeightView, MmapWeights, Q8MatrixView, Q8_BLOCK_SIZE,

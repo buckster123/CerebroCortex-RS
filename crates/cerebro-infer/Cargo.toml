@@ -23,3 +23,7 @@ serde_json.workspace            = true
 [dev-dependencies]
 tempfile.workspace  = true
 criterion.workspace = true
+
+[[bench]]
+name    = "bge_bench"
+harness = false

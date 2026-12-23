@@ -65,6 +65,17 @@ pub fn quantize_activations_q8(x: &[f32], rows: usize, cols: usize, out: &mut Qu
     assert_eq!(cols % Q8_BLOCK_SIZE, 0);
     out.resize(rows, cols);
 
+    #[cfg(target_arch = "x86_64")]
+    if x86_avx2::is_supported() {
+        // SAFETY: `x86_avx2::is_supported()` verified `avx2` + `fma` (which implies `sse4.1` `VROUNDPS`).
+        unsafe { quantize_activations_q8_avx2(x, out) };
+        return;
+    }
+
+    quantize_activations_q8_scalar(x, out);
+}
+
+fn quantize_activations_q8_scalar(x: &[f32], out: &mut QuantizedInput) {
     for (blk_idx, blk) in x.as_chunks::<Q8_BLOCK_SIZE>().0.iter().enumerate() {
         let mut max_abs = 0.0f32;
         for &v in blk {
@@ -85,6 +96,64 @@ pub fn quantize_activations_q8(x: &[f32], rows: usize, cols: usize, out: &mut Qu
             dst_i8[j] = q;
             dst_u8[j] = (q as u8) ^ 0x80;
         }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn quantize_activations_q8_avx2(x: &[f32], out: &mut QuantizedInput) {
+    use core::arch::x86_64::*;
+    let abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFF_FFFF));
+    let min_v = _mm256_set1_ps(-127.0);
+    let max_v = _mm256_set1_ps(127.0);
+    let xor_bias = _mm256_set1_epi8(-128);
+
+    for (blk_idx, blk) in x.as_chunks::<Q8_BLOCK_SIZE>().0.iter().enumerate() {
+        let p = blk.as_ptr();
+        let v0 = _mm256_loadu_ps(p);
+        let v1 = _mm256_loadu_ps(p.add(8));
+        let v2 = _mm256_loadu_ps(p.add(16));
+        let v3 = _mm256_loadu_ps(p.add(24));
+
+        let m01 = _mm256_max_ps(_mm256_and_ps(v0, abs_mask), _mm256_and_ps(v1, abs_mask));
+        let m23 = _mm256_max_ps(_mm256_and_ps(v2, abs_mask), _mm256_and_ps(v3, abs_mask));
+        let m = _mm256_max_ps(m01, m23);
+        let m128 = _mm_max_ps(_mm256_castps256_ps128(m), _mm256_extractf128_ps::<1>(m));
+        let m64 = _mm_max_ps(m128, _mm_movehl_ps(m128, m128));
+        let m32 = _mm_max_ss(m64, _mm_shuffle_ps::<0x55>(m64, m64));
+        let max_abs = _mm_cvtss_f32(m32);
+
+        let scale = if max_abs > 0.0 { max_abs / 127.0 } else { 0.0 };
+        let inv = if scale > 0.0 { 1.0 / scale } else { 0.0 };
+        *out.scales.get_unchecked_mut(blk_idx) = scale;
+
+        let inv_v = _mm256_set1_ps(inv);
+        let q0 = _mm256_cvtps_epi32(_mm256_min_ps(
+            _mm256_max_ps(_mm256_mul_ps(v0, inv_v), min_v),
+            max_v,
+        ));
+        let q1 = _mm256_cvtps_epi32(_mm256_min_ps(
+            _mm256_max_ps(_mm256_mul_ps(v1, inv_v), min_v),
+            max_v,
+        ));
+        let q2 = _mm256_cvtps_epi32(_mm256_min_ps(
+            _mm256_max_ps(_mm256_mul_ps(v2, inv_v), min_v),
+            max_v,
+        ));
+        let q3 = _mm256_cvtps_epi32(_mm256_min_ps(
+            _mm256_max_ps(_mm256_mul_ps(v3, inv_v), min_v),
+            max_v,
+        ));
+
+        // Note: `_mm256_packs_epi32` interleaves 128-bit lanes, so permute `i16`/`i8` back into linear `0..31` order!
+        let p01 = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packs_epi32(q0, q1));
+        let p23 = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packs_epi32(q2, q3));
+        let packed_i8 = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packs_epi16(p01, p23));
+        let packed_u8 = _mm256_xor_si256(packed_i8, xor_bias);
+
+        let base = blk_idx * Q8_BLOCK_SIZE;
+        _mm256_storeu_si256(out.x_i8.as_mut_ptr().add(base) as *mut __m256i, packed_i8);
+        _mm256_storeu_si256(out.x_u8.as_mut_ptr().add(base) as *mut __m256i, packed_u8);
     }
 }
 
@@ -223,6 +292,54 @@ pub fn flash_attention_cpu<const HEAD_DIM: usize>(
 
     let scale = 1.0f32 / (HEAD_DIM as f32).sqrt();
 
+    #[cfg(target_arch = "x86_64")]
+    if x86_avx2::is_supported() {
+        unsafe {
+            flash_attention_cpu_inner_avx2::<HEAD_DIM>(
+                q, k, v, seq_len, num_heads, active_len, causal, scale, out,
+            );
+        }
+        return;
+    }
+
+    flash_attention_cpu_inner::<HEAD_DIM>(
+        q, k, v, seq_len, num_heads, active_len, causal, scale, out,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn flash_attention_cpu_inner_avx2<const HEAD_DIM: usize>(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    seq_len: usize,
+    num_heads: usize,
+    active_len: usize,
+    causal: bool,
+    scale: f32,
+    out: &mut [f32],
+) {
+    flash_attention_cpu_inner::<HEAD_DIM>(
+        q, k, v, seq_len, num_heads, active_len, causal, scale, out,
+    );
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn flash_attention_cpu_inner<const HEAD_DIM: usize>(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    seq_len: usize,
+    num_heads: usize,
+    active_len: usize,
+    causal: bool,
+    scale: f32,
+    out: &mut [f32],
+) {
+    let hidden = num_heads * HEAD_DIM;
     for i in 0..active_len {
         let j_limit = if causal { i + 1 } else { active_len };
         let q_tok = &q[i * hidden..(i + 1) * hidden];
