@@ -1,0 +1,25 @@
+[package]
+name        = "cerebro-infer"
+description = "Pure-Rust SIMD & mmap inference substrate for CerebroCortex (Separated Q8_0, WordPiece/CLIP-BPE, opt-in Vulkan & VL-JEPA)"
+version.workspace = true
+authors.workspace = true
+edition     = "2021"
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+safetensors.workspace           = true
+memmap2.workspace               = true
+half.workspace                  = true
+bytemuck.workspace              = true
+unicode-normalization.workspace = true
+image.workspace                 = true
+serde.workspace                 = true
+serde_json.workspace            = true
+
+[dev-dependencies]
+tempfile.workspace  = true
+criterion.workspace = true
