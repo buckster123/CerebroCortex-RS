@@ -56,7 +56,19 @@
 | **`T0`** | `feat/topo-config-headers-and-flag-complex` | `TopoConfig` (`CEREBRO_TOPO_*`, Nano-tier enabled), single-scan `SqliteStore::load_topology_headers` (`is_session_note` SQL flag), pure-Rust `topology/{complex,cavities}` (`!Affective && !Contradicts` projection, canonical reciprocal tie-break, `u128` active solver + exact $\mathbb{F}_2$ $(\beta_0, \beta_1)$ homology, `u32` global scanner, dual-threshold target-wedge cavity detector with 1-motif-per-pole-pair dedup, and `CHARTER.md` `D17`). | ✅ Merged (#51) |
 | **`T1`** | `feat/topo-cavity-schemas-and-rem-chords` | Cavity-guided Dream Exec #3 Pass (c) `Schematic` source-cone synthesis (`S --DerivedFrom(0.7)--> B`, self-terminating `is_coned(B)`), Exec #8 opposite-pole REM chord closure (`MicroJepaPredictor` / `jaccard_out` Nano fallback), and Exec #2 `pattern_extraction` `DerivedFrom` cone links. | ✅ Merged (#52) |
 | **`T2`** | `feat/topo-waking-simplicial-recall` | Zero-I/O `u128` active-subgraph simplicial coherence gain $g_{\text{topo}}$ (positional sink `1.35`, source-apex `1.25`, interior `1.00`; strict `1.0` for $d_{\max} \le 1$; `WAKING_SEMANTIC_MIN_RAW_WEIGHT = 0.50` common-noun clique guard) in `recall_with_embedding` & `recall_readonly` + additive `RecallTrace.topology` (`J-S5`). | ✅ Merged (#53) |
-| **`T3`** | `feat/topo-simplicial-shielding-and-telemetry` | Simplex-shielded nascent-spine TTL (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded) + surgical `<= 0.40` stale maximal 1-simplex weed pruning (`D5` owner guard) in Exec #7, and `GraphStore`-generation-cached top-level `/stats.topology` across MCP `cortex_stats` & REST `GET /stats`. | ✅ Verified |
+| **`T3`** | `feat/topo-simplicial-shielding-and-telemetry` | Simplex-shielded nascent-spine TTL (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded) + surgical `<= 0.40` stale maximal 1-simplex weed pruning (`D5` owner guard) in Exec #7, and `GraphStore`-generation-cached top-level `/stats.topology` across MCP `cortex_stats` & REST `GET /stats`. | ✅ Merged (#54) |
+
+---
+
+## Phase F — Pure-Rust Inference Substrate, Vulkan UMA & `384d` `VL-JEPA` (`I0` – `I4`, `D18`)
+
+| Slice | Branch | Core Capability & Verified Safeguards | Status |
+| :--- | :--- | :--- | :---: |
+| **`I0`** | `feat/infer-core-simd-and-tokenizers` | New `crates/cerebro-infer` crate: 64-byte-aligned `.q8.safetensors` packer (`Separated Q8_0` + `i16` block sums & `F16` lookup tables, atomic `tmp -> rename`), 4-slot `ScratchArena` pool, pure-Rust `WordPieceTokenizer` & `ClipBpeTokenizer`, and runtime-dispatched SIMD kernels (`AVX512_VNNI` `VPDPBUSD`, `AVX2+FMA`, ARM64 `NEON` `SDOT`, scalar, online-softmax `flash_attention_cpu<32/64>`). | ✅ Verified |
+| **`I1`** | `feat/infer-bge-small-encoder` | Pure-Rust `BgeSmallEncoder` (`12L, 384d, head_dim=32`, `[CLS]` pool + L2 norm, skipping `pooler.dense`), verified against `BAAI/bge-small-en-v1.5` (`F32` `cosine >= 0.9999`, `Q8_0` `cosine >= 0.998`) + Criterion bench. | ⏳ Queued |
+| **`I2`** | `feat/infer-clip-hub-and-drop-fastembed` | Pure-Rust `ClipVitB32Encoder` (`[49, 3072]` patch-gather vision tower + `[50, 768]` patch export + 77-token causal EOS text tower), `rustls-tls` + local `$HF_HOME` cache packer (`hub.rs`), full `EmbedderHandle` + `vision.rs` cutover, and **complete removal of `fastembed` (`ort-sys`, `tokenizers`, `onig_sys`, `openssl-sys`)**. | ⏳ Queued |
+| **`I3`** | `feat/infer-cubecl-vulkan-uma` | Opt-in `vulkan` feature (`cubecl = "=0.12.0-pre.4"`, `cubek = "=0.4.0-pre.4"`), hardware GPU selector (explicitly rejecting `llvmpipe`), and `4-CU` Radeon 840M UMA `DispatchPolicy` routing batch/ViT/`VL-JEPA` workloads to Vulkan while keeping single short texts on Zen 5 `AVX512_VNNI`. | ⏳ Queued |
+| **`I4`** | `feat/infer-vl-jepa-and-sigreg` | `64`-aligned `VlJepaPredictor` (`50x768` ViT patches + `384d` query conditioning $\to$ `384d` BGE latent space), collapse-free pure-Rust Epps–Pulley `SIGReg` regularizer in Dream Exec #1, `scripts/train_vl_jepa.py`, and direct visual-to-`384d` ingestion (`CEREBRO_VISION_MODE`). | ⏳ Queued |
 
 ---
 

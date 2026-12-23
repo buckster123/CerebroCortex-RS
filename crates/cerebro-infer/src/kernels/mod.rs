@@ -1,0 +1,414 @@
+//! Runtime-dispatched CPU SIMD & online-softmax attention kernels (`I0.4`).
+//!
+//! Dispatches dynamically across:
+//! - `SimdBackend::Avx512Vnni` (`Zen 5` `VPDPBUSD` `1x4` register-blocked with Lo/Hi 256-bit block split),
+//! - `SimdBackend::Avx2Fma` (`_mm256_sign_epi8` + `_mm256_maddubs_epi16` overflow-free `1x4` GEMM),
+//! - `SimdBackend::ArmNeonDot` (`aarch64` `NEON` `vdotq_s32` / widening `vmull_s8`),
+//! - `SimdBackend::Scalar` (portable reference fallback, also used for bit-accuracy parity tests).
+
+pub mod arm_neon;
+pub mod scalar;
+pub mod x86_avx2;
+pub mod x86_avx512;
+
+use std::sync::OnceLock;
+
+use crate::{
+    arena::QuantizedInput,
+    pack::{F16MatrixView, F32MatrixView, LinearWeightView, Q8MatrixView, Q8_BLOCK_SIZE},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdBackend {
+    Avx512Vnni,
+    Avx2Fma,
+    ArmNeonDot,
+    Scalar,
+}
+
+pub fn active_simd_backend() -> SimdBackend {
+    static BACKEND: OnceLock<SimdBackend> = OnceLock::new();
+    *BACKEND.get_or_init(|| {
+        if let Ok(forced) = std::env::var("CEREBRO_INFER_SIMD") {
+            match forced.trim().to_ascii_lowercase().as_str() {
+                "scalar" => return SimdBackend::Scalar,
+                "avx2" if x86_avx2::is_supported() => return SimdBackend::Avx2Fma,
+                "avx512" | "avx512vnni" if x86_avx512::is_supported() => {
+                    return SimdBackend::Avx512Vnni;
+                }
+                _ => {}
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            if x86_avx512::is_supported() {
+                return SimdBackend::Avx512Vnni;
+            }
+            if x86_avx2::is_supported() {
+                return SimdBackend::Avx2Fma;
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            if arm_neon::is_supported() {
+                return SimdBackend::ArmNeonDot;
+            }
+        }
+        SimdBackend::Scalar
+    })
+}
+
+/// Dynamically quantize `[rows, cols]` `f32` activations per 32-element block (`sx[b]`, `MSG-019` #2)
+/// and populate both signed `x_i8` and `+128`-biased `x_u8 = (x_i8 as u8) ^ 0x80` (`MSG-020` #2).
+pub fn quantize_activations_q8(x: &[f32], rows: usize, cols: usize, out: &mut QuantizedInput) {
+    assert_eq!(x.len(), rows * cols);
+    assert_eq!(cols % Q8_BLOCK_SIZE, 0);
+    out.resize(rows, cols);
+
+    for (blk_idx, blk) in x.as_chunks::<Q8_BLOCK_SIZE>().0.iter().enumerate() {
+        let mut max_abs = 0.0f32;
+        for &v in blk {
+            let a = v.abs();
+            if a > max_abs {
+                max_abs = a;
+            }
+        }
+        let scale = if max_abs > 0.0 { max_abs / 127.0 } else { 0.0 };
+        let inv = if scale > 0.0 { 1.0 / scale } else { 0.0 };
+        out.scales[blk_idx] = scale;
+
+        let base = blk_idx * Q8_BLOCK_SIZE;
+        let dst_i8 = &mut out.x_i8[base..base + Q8_BLOCK_SIZE];
+        let dst_u8 = &mut out.x_u8[base..base + Q8_BLOCK_SIZE];
+        for j in 0..Q8_BLOCK_SIZE {
+            let q = (blk[j] * inv).round().clamp(-127.0, 127.0) as i8;
+            dst_i8[j] = q;
+            dst_u8[j] = (q as u8) ^ 0x80;
+        }
+    }
+}
+
+/// Execute `out [M, N] = q_in [M, K] @ weight [N, K]^T + bias` on a specific `SimdBackend`.
+pub fn matmul_q8_with_backend(
+    backend: SimdBackend,
+    q_in: &QuantizedInput,
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    assert_eq!(q_in.cols, weight.in_dim);
+    assert_eq!(out.len(), q_in.rows * weight.out_dim);
+    if let Some(b) = bias {
+        assert_eq!(b.len(), weight.out_dim);
+    }
+
+    match backend {
+        #[cfg(target_arch = "x86_64")]
+        SimdBackend::Avx512Vnni if x86_avx512::is_supported() => unsafe {
+            x86_avx512::matmul_q8_avx512_vnni(q_in, weight, bias, out);
+        },
+        #[cfg(target_arch = "x86_64")]
+        SimdBackend::Avx2Fma if x86_avx2::is_supported() => unsafe {
+            x86_avx2::matmul_q8_avx2(q_in, weight, bias, out);
+        },
+        #[cfg(target_arch = "aarch64")]
+        SimdBackend::ArmNeonDot if arm_neon::is_supported() => unsafe {
+            arm_neon::matmul_q8_neon(q_in, weight, bias, out);
+        },
+        _ => scalar::matmul_q8_scalar(q_in, weight, bias, out),
+    }
+}
+
+/// Execute `out [M, N] = q_in [M, K] @ weight [N, K]^T + bias` using the active runtime SIMD backend.
+#[inline]
+pub fn matmul_q8(
+    q_in: &QuantizedInput,
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    matmul_q8_with_backend(active_simd_backend(), q_in, weight, bias, out);
+}
+
+/// Unified linear projection helper supporting `Q8_0`, `F16`, and `F32` weights transparently.
+pub fn linear_forward(
+    x: &[f32],
+    rows: usize,
+    in_dim: usize,
+    weight: LinearWeightView<'_>,
+    bias: Option<&[f32]>,
+    q_scratch: &mut QuantizedInput,
+    out: &mut [f32],
+) {
+    match weight {
+        LinearWeightView::Q8(w) => {
+            quantize_activations_q8(x, rows, in_dim, q_scratch);
+            matmul_q8(q_scratch, &w, bias, out);
+        }
+        LinearWeightView::F16(w) => matmul_f16(x, rows, &w, bias, out),
+        LinearWeightView::F32(w) => matmul_f32(x, rows, &w, bias, out),
+    }
+}
+
+pub fn matmul_f16(
+    x: &[f32],
+    rows: usize,
+    weight: &F16MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    let (out_dim, in_dim) = (weight.rows, weight.cols);
+    assert_eq!(x.len(), rows * in_dim);
+    assert_eq!(out.len(), rows * out_dim);
+    for m in 0..rows {
+        let x_row = &x[m * in_dim..(m + 1) * in_dim];
+        let o_row = &mut out[m * out_dim..(m + 1) * out_dim];
+        for r in 0..out_dim {
+            let w_row = weight.row(r);
+            let mut acc = bias.map(|b| b[r]).unwrap_or(0.0);
+            for k in 0..in_dim {
+                acc += x_row[k] * w_row[k].to_f32();
+            }
+            o_row[r] = acc;
+        }
+    }
+}
+
+pub fn matmul_f32(
+    x: &[f32],
+    rows: usize,
+    weight: &F32MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    let (out_dim, in_dim) = (weight.rows, weight.cols);
+    assert_eq!(x.len(), rows * in_dim);
+    assert_eq!(out.len(), rows * out_dim);
+    #[cfg(target_arch = "x86_64")]
+    if x86_avx2::is_supported() {
+        unsafe {
+            x86_avx2::matmul_f32_avx2(x, rows, weight, bias, out);
+        }
+        return;
+    }
+    scalar::matmul_f32_scalar(x, rows, weight, bias, out);
+}
+
+/// Const-generic single-pass online-softmax multi-head attention (`I0.4`),
+/// instantiated for `HEAD_DIM = 32` (`BGE`) and `HEAD_DIM = 64` (`CLIP` & `VL-JEPA`).
+///
+/// Layout: `q`, `k`, `v`, and `out` are `[seq_len, num_heads * HEAD_DIM]`.
+/// Zero `[seq_len, seq_len]` score matrix allocation!
+#[allow(clippy::too_many_arguments)]
+pub fn flash_attention_cpu<const HEAD_DIM: usize>(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    seq_len: usize,
+    num_heads: usize,
+    valid_len: usize,
+    causal: bool,
+    out: &mut [f32],
+) {
+    let hidden = num_heads * HEAD_DIM;
+    assert_eq!(q.len(), seq_len * hidden);
+    assert_eq!(k.len(), seq_len * hidden);
+    assert_eq!(v.len(), seq_len * hidden);
+    assert_eq!(out.len(), seq_len * hidden);
+    let active_len = valid_len.min(seq_len);
+    if active_len == 0 {
+        out.fill(0.0);
+        return;
+    }
+
+    let scale = 1.0f32 / (HEAD_DIM as f32).sqrt();
+
+    for i in 0..active_len {
+        let j_limit = if causal { i + 1 } else { active_len };
+        let q_tok = &q[i * hidden..(i + 1) * hidden];
+        let o_tok = &mut out[i * hidden..(i + 1) * hidden];
+
+        for h in 0..num_heads {
+            let h_off = h * HEAD_DIM;
+            let q_h = &q_tok[h_off..h_off + HEAD_DIM];
+            let mut acc = [0.0f32; HEAD_DIM];
+            let mut m_i = f32::NEG_INFINITY;
+            let mut l_i = 0.0f32;
+
+            for j in 0..j_limit {
+                let k_h = &k[j * hidden + h_off..j * hidden + h_off + HEAD_DIM];
+                let v_h = &v[j * hidden + h_off..j * hidden + h_off + HEAD_DIM];
+
+                let mut dot = 0.0f32;
+                for d in 0..HEAD_DIM {
+                    dot += q_h[d] * k_h[d];
+                }
+                let score = dot * scale;
+
+                if score > m_i {
+                    let alpha = (m_i - score).exp();
+                    l_i = l_i * alpha + 1.0;
+                    for d in 0..HEAD_DIM {
+                        acc[d] = acc[d] * alpha + v_h[d];
+                    }
+                    m_i = score;
+                } else {
+                    let beta = (score - m_i).exp();
+                    l_i += beta;
+                    for d in 0..HEAD_DIM {
+                        acc[d] += beta * v_h[d];
+                    }
+                }
+            }
+
+            let inv_l = if l_i > 0.0 { 1.0 / l_i } else { 0.0 };
+            let o_h = &mut o_tok[h_off..h_off + HEAD_DIM];
+            for d in 0..HEAD_DIM {
+                o_h[d] = acc[d] * inv_l;
+            }
+        }
+    }
+
+    if active_len < seq_len {
+        out[active_len * hidden..].fill(0.0);
+    }
+}
+
+/// Row-wise LayerNorm (`y = (x - mean) / sqrt(var + eps) * weight + bias`).
+pub fn layer_norm(x: &[f32], dim: usize, weight: &[f32], bias: &[f32], eps: f32, out: &mut [f32]) {
+    assert_eq!(weight.len(), dim);
+    assert_eq!(bias.len(), dim);
+    assert_eq!(x.len(), out.len());
+    assert_eq!(x.len() % dim, 0);
+    let inv_dim = 1.0 / (dim as f32);
+
+    for (row_in, row_out) in x.chunks_exact(dim).zip(out.chunks_exact_mut(dim)) {
+        let mut sum = 0.0f32;
+        for &v in row_in {
+            sum += v;
+        }
+        let mean = sum * inv_dim;
+
+        let mut var_sum = 0.0f32;
+        for &v in row_in {
+            let d = v - mean;
+            var_sum += d * d;
+        }
+        let inv_std = 1.0 / (var_sum * inv_dim + eps).sqrt();
+
+        for i in 0..dim {
+            row_out[i] = (row_in[i] - mean) * inv_std * weight[i] + bias[i];
+        }
+    }
+}
+
+/// In-place residual + LayerNorm (`x = LayerNorm(x + residual)`).
+pub fn add_and_layer_norm_inplace(
+    x: &mut [f32],
+    residual: &[f32],
+    dim: usize,
+    weight: &[f32],
+    bias: &[f32],
+    eps: f32,
+) {
+    assert_eq!(x.len(), residual.len());
+    assert_eq!(weight.len(), dim);
+    assert_eq!(bias.len(), dim);
+    let inv_dim = 1.0 / (dim as f32);
+
+    for (row_x, row_r) in x.chunks_exact_mut(dim).zip(residual.chunks_exact(dim)) {
+        let mut sum = 0.0f32;
+        for i in 0..dim {
+            let v = row_x[i] + row_r[i];
+            row_x[i] = v;
+            sum += v;
+        }
+        let mean = sum * inv_dim;
+        let mut var_sum = 0.0f32;
+        for &v in row_x.iter() {
+            let d = v - mean;
+            var_sum += d * d;
+        }
+        let inv_std = 1.0 / (var_sum * inv_dim + eps).sqrt();
+        for i in 0..dim {
+            row_x[i] = (row_x[i] - mean) * inv_std * weight[i] + bias[i];
+        }
+    }
+}
+
+/// Row-wise RMSNorm (`y = x / sqrt(mean(x^2) + eps) * weight`, `I4` `VL-JEPA`).
+pub fn rms_norm(x: &[f32], dim: usize, weight: &[f32], eps: f32, out: &mut [f32]) {
+    assert_eq!(weight.len(), dim);
+    assert_eq!(x.len(), out.len());
+    assert_eq!(x.len() % dim, 0);
+    let inv_dim = 1.0 / (dim as f32);
+
+    for (row_in, row_out) in x.chunks_exact(dim).zip(out.chunks_exact_mut(dim)) {
+        let mut sq_sum = 0.0f32;
+        for &v in row_in {
+            sq_sum += v * v;
+        }
+        let inv_rms = 1.0 / (sq_sum * inv_dim + eps).sqrt();
+        for i in 0..dim {
+            row_out[i] = row_in[i] * inv_rms * weight[i];
+        }
+    }
+}
+
+/// High-precision `erf`-based exact `GELU` (`0.5 * x * (1 + erf(x / sqrt(2)))`, `< 1.5e-7` error).
+/// Matches PyTorch / ONNX `Gelu` on `BAAI/bge-small-en-v1.5`.
+#[inline]
+pub fn gelu_erf_scalar(x: f32) -> f32 {
+    const FRAC_1_SQRT_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    0.5 * x * (1.0 + erf_approx_f32(x * FRAC_1_SQRT_2))
+}
+
+#[inline]
+fn erf_approx_f32(x: f32) -> f32 {
+    // Abramowitz & Stegun 7.1.26 rational polynomial (`max |err| <= 1.5e-7`).
+    let sign = x.signum();
+    let a = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * a);
+    let poly = t
+        * (0.254_829_6
+            + t * (-0.284_496_74 + t * (1.421_413_7 + t * (-1.453_152 + t * 1.061_405_4))));
+    sign * (1.0 - poly * (-a * a).exp())
+}
+
+pub fn gelu_erf_inplace(buf: &mut [f32]) {
+    for v in buf.iter_mut() {
+        *v = gelu_erf_scalar(*v);
+    }
+}
+
+/// OpenAI CLIP `QuickGELU` (`x * sigmoid(1.702 * x)`).
+#[inline]
+pub fn quick_gelu_scalar(x: f32) -> f32 {
+    x / (1.0 + (-1.702 * x).exp())
+}
+
+pub fn quick_gelu_inplace(buf: &mut [f32]) {
+    for v in buf.iter_mut() {
+        *v = quick_gelu_scalar(*v);
+    }
+}
+
+/// Fused `SwiGLU` (`silu(gate) * up`, `I4` `VL-JEPA`).
+pub fn swiglu(gate: &[f32], up: &[f32], out: &mut [f32]) {
+    assert_eq!(gate.len(), up.len());
+    assert_eq!(gate.len(), out.len());
+    for i in 0..gate.len() {
+        let g = gate[i];
+        let silu = g / (1.0 + (-g).exp());
+        out[i] = silu * up[i];
+    }
+}
+
+/// L2-normalize `v` in place using `fastembed`'s exact `v / (norm + 1e-12)` denominator (`MSG-017` §1).
+pub fn l2_normalize_inplace(v: &mut [f32]) {
+    let norm = v.iter().map(|&x| x * x).sum::<f32>().sqrt();
+    let denom = norm + 1e-12;
+    for x in v.iter_mut() {
+        *x /= denom;
+    }
+}

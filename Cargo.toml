@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/cerebro-infer",
     "crates/cerebro",
     "crates/cerebro-mcp",
     "crates/cerebro-api",
@@ -9,6 +10,7 @@ members = [
 # Core MIT-licensed crates build by default; `ui-slint` (`cerebro-ui`) is built
 # explicitly (`-p ui-slint` or `--workspace`) to keep the Slint license boundary clean (D8).
 default-members = [
+    "crates/cerebro-infer",
     "crates/cerebro",
     "crates/cerebro-mcp",
     "crates/cerebro-api",
@@ -40,7 +42,14 @@ rusqlite    = { version = "0.31", features = ["bundled", "blob"] }
 sqlite-vec  = "0.1"
 # Graph
 petgraph    = "0.6"
-# Embeddings (ONNX, no GPU required)
+# Pure-Rust inference substrate (`crates/cerebro-infer`, `D18`)
+safetensors            = "0.8"
+memmap2                = "0.9"
+half                   = "2.7"
+bytemuck               = { version = "1.25", features = ["derive"] }
+unicode-normalization  = "0.1"
+image                  = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# Embeddings (legacy ONNX — removed in Slice I2)
 fastembed   = "4"
 # Image payloads (describe_image / search_vision)
 base64      = "0.22"
