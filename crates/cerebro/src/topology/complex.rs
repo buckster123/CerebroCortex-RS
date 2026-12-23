@@ -28,6 +28,13 @@ use crate::{
 /// single-tag coincidences while keeping $\ge 1$-concept `0.45` and $\ge 2$-tag `0.50` links).
 pub const STRONG_SKELETON_MIN_RAW_WEIGHT: f32 = 0.45;
 
+/// Minimum raw link weight for `Semantic` / `Contextual` links to enter the waking active
+/// flag complex (`T2`): excludes single-tag (`0.40`), single-concept (`0.45`), and un-matured
+/// nascent REM spines (`<= 0.35`) so common-noun keyword cliques never bias recall ranking,
+/// while admitting $\ge 2$-tag (`0.50+`), $\ge 2$-concept (`0.60+`), and waking-LTP-graduated
+/// REM spines (`0.30 + 0.22 = 0.52`).
+pub const WAKING_SEMANTIC_MIN_RAW_WEIGHT: f32 = 0.50;
+
 pub const ACTIVE_MAX_VERTICES: usize = 128;
 pub const ACTIVE_OPS_BUDGET: usize = 8_192;
 pub const GLOBAL_OPS_BUDGET: usize = 250_000;
@@ -295,6 +302,11 @@ pub fn analyze_active_subgraph(
             }
             let link = edge.weight();
             if !is_structural_link_type(link.link_type) {
+                continue;
+            }
+            if matches!(link.link_type, LinkType::Semantic | LinkType::Contextual)
+                && link.weight < WAKING_SEMANTIC_MIN_RAW_WEIGHT
+            {
                 continue;
             }
             let eff = effective_conductance(link, now);
