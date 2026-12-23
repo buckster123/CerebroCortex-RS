@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 
 use super::{
@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     models::MemoryNode,
-    types::{AgentId, MemoryId, Visibility, VisibilityScope},
+    types::{AgentId, MemoryId, MemoryLayer, MemoryType, Visibility, VisibilityScope},
 };
 
 const IN_CHUNK: usize = 500;
@@ -1080,6 +1080,88 @@ impl SqliteStore {
             }
         }
 
+        Ok(out)
+    }
+
+    /// Single-scan lightweight node headers for offline Dream & `/stats.topology`
+    /// directed flag complex analysis (`T0.2`, `MSG-011` Guard #1).
+    ///
+    /// Loads zero `content`, `embedding`, or `access_times` payloads while
+    /// enforcing fail-closed `VisibilityScope` filtering and computing
+    /// `is_session_note` directly in SQLite.
+    pub async fn load_topology_headers(
+        &self,
+        scope: &VisibilityScope,
+    ) -> Result<HashMap<MemoryId, crate::topology::NodeTopoHeader>> {
+        let (scope_sql, scope_params) = scope.sql_filter();
+        let sql = format!(
+            "SELECT id, memory_type, layer, salience, created_at, visibility, agent_id, \
+                    CASE WHEN json_valid(tags) THEN \
+                      EXISTS (SELECT 1 FROM json_each(tags) WHERE value = 'session_note') \
+                    ELSE 0 END \
+             FROM memories \
+             WHERE {scope_sql} AND deleted_at IS NULL"
+        );
+
+        let conn = self.conn.lock().await;
+        let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)? as f32,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, i64>(7)? != 0,
+            ))
+        })?;
+
+        let mut out = HashMap::new();
+        for row in rows {
+            let (id_s, mt_s, layer_s, sal, created_s, vis_s, agent_opt, is_sn) = row?;
+            let memory_type = match mt_s.as_str() {
+                "episodic" => MemoryType::Episodic,
+                "procedural" => MemoryType::Procedural,
+                "affective" => MemoryType::Affective,
+                "prospective" => MemoryType::Prospective,
+                "schematic" => MemoryType::Schematic,
+                _ => MemoryType::Semantic,
+            };
+            let layer = match layer_s.as_str() {
+                "sensory" => MemoryLayer::Sensory,
+                "long_term" => MemoryLayer::LongTerm,
+                "cortex" => MemoryLayer::Cortex,
+                _ => MemoryLayer::Working,
+            };
+            let visibility = match vis_s.as_str() {
+                "private" => Visibility::Private,
+                "thread" => Visibility::Thread,
+                _ => Visibility::Shared,
+            };
+            let created_at = DateTime::parse_from_rfc3339(&created_s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            let id = MemoryId(id_s);
+            out.insert(
+                id.clone(),
+                crate::topology::NodeTopoHeader {
+                    id,
+                    memory_type,
+                    layer,
+                    salience: sal.clamp(0.0, 1.0),
+                    created_at,
+                    visibility,
+                    agent_id: agent_opt.map(AgentId),
+                    is_session_note: is_sn,
+                },
+            );
+        }
         Ok(out)
     }
 }

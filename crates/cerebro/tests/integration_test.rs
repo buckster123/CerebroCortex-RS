@@ -5954,3 +5954,175 @@ mod l5_l4_it_pt_routing_and_telemetry {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Gate T0: Scoped Topology Headers, Directed Flag Complex & Source-Cone Contraction
+// ---------------------------------------------------------------------------
+mod topo_t0_headers_and_cavities {
+    use cerebro::config::{Config, JepaConfig, L5Config, TopoConfig};
+    use cerebro::cortex::CerebroCortex;
+    use cerebro::models::AssociativeLink;
+    use cerebro::topology::{
+        detect_unconed_cavities, select_disjoint_cavities, CavityKind, StructuralDigraph,
+        GLOBAL_OPS_BUDGET,
+    };
+    use cerebro::types::{AgentId, LinkType, MemoryType, Visibility, VisibilityScope};
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn t0_scoped_headers_detect_diamond_and_schematic_cone_contracts_it() {
+        let dir = TempDir::new().unwrap();
+        let cortex = CerebroCortex::new_with_jepa_l5_and_topo(
+            Config {
+                db_path: dir.path().join("topo_t0.db"),
+                anthropic_key: None,
+                embed_model: "".into(), // Nano-tier FTS5-only mode!
+            },
+            JepaConfig::default(),
+            L5Config::default(),
+            TopoConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        let forge = VisibilityScope::for_agent(AgentId("FORGE".into()));
+        let hadron = VisibilityScope::for_agent(AgentId("HADRON".into()));
+
+        // Store 4 completely disjoint-vocabulary memories so `auto_link_locked` creates
+        // zero accidental concept chords between `a1<->a2` or `b1<->b2`.
+        let b1 = cortex
+            .remember(
+                "alpha11 quartz crystal monolith",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let b2 = cortex
+            .remember(
+                "beta22 velvet lantern harbor",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let a1 = cortex
+            .remember(
+                "gamma33 cobalt turbine relay",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.80),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let a2 = cortex
+            .remember(
+                "delta44 saffron compass prism",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.80),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        // Also store a HADRON `Private` node linking into `{b1, b2}` — must NOT leak into FORGE's scoped headers!
+        let foreign_priv = cortex
+            .remember_with_visibility(
+                "epsilon55 obsidian vault cipher",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.95),
+                hadron.clone(),
+                Some(Visibility::Private),
+            )
+            .await
+            .unwrap();
+        // And a `session_note` memory — SQL header scan must flag `is_session_note = true` and skip it as a pole!
+        let sn = cortex
+            .remember(
+                "zeta66 crimson ledger journal",
+                Some(MemoryType::Episodic),
+                Some(vec!["session_note".into()]),
+                Some(0.95),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        for (src, tgt) in [
+            (&a1.id, &b1.id),
+            (&a1.id, &b2.id),
+            (&a2.id, &b1.id),
+            (&a2.id, &b2.id),
+            (&foreign_priv.id, &b1.id),
+            (&foreign_priv.id, &b2.id),
+            (&sn.id, &b1.id),
+            (&sn.id, &b2.id),
+        ] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.80),
+                )
+                .await
+                .unwrap();
+        }
+
+        // 1. Verify scoped `load_topology_headers` excludes HADRON's private node and marks `sn.is_session_note = true`.
+        let (cavities_before, report_before) = {
+            let storage = cortex.storage.read().await;
+            let headers = storage.sqlite.load_topology_headers(&forge).await.unwrap();
+            assert!(!headers.contains_key(&foreign_priv.id));
+            assert!(headers[&sn.id].is_session_note);
+            assert!(!headers[&a1.id].is_session_note);
+
+            let dg = StructuralDigraph::build(&storage.graph, &headers, Utc::now(), true);
+            let rep = dg.scan_global_simplices(GLOBAL_OPS_BUDGET);
+            let cavs = detect_unconed_cavities(&dg);
+            (cavs, rep)
+        };
+        assert_eq!(report_before.simplex_counts[0], 5);
+        assert_eq!(cavities_before.len(), 1);
+        assert_eq!(cavities_before[0].kind, CavityKind::Diamond1D);
+        assert_eq!(select_disjoint_cavities(&cavities_before, 3).len(), 1);
+
+        // 2. Mint a `Schematic` cone via `SchemaEngine::create_schema` (`S --DerivedFrom--> {a1, a2, b1, b2}`):
+        //    must contract the diamond cavity to ZERO unconed cavities immediately!
+        cortex
+            .neocortex
+            .create_schema(
+                &cortex,
+                "Unified subsystem invariant spanning gamma33 and delta44 over alpha11/beta22",
+                vec![
+                    a1.id.0.clone(),
+                    a2.id.0.clone(),
+                    b1.id.0.clone(),
+                    b2.id.0.clone(),
+                ],
+                vec!["cavity_closed".into()],
+                0.88,
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        let cavities_after = {
+            let storage = cortex.storage.read().await;
+            let headers = storage.sqlite.load_topology_headers(&forge).await.unwrap();
+            let dg = StructuralDigraph::build(&storage.graph, &headers, Utc::now(), true);
+            detect_unconed_cavities(&dg)
+        };
+        assert!(
+            cavities_after.is_empty(),
+            "Schematic source-cone must self-terminate cavity detection, got {cavities_after:?}"
+        );
+    }
+}

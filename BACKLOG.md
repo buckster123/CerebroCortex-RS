@@ -45,7 +45,18 @@
 | **`L1`** | `feat/l5-waking-apical-basal-recall` | Scoped apical tuft context bundle ($A_{\text{traj}}$ cold/mature blend + $A_{\text{goal}}$ open `Prospective` embeddings), unclamped monotonic sort $S_{\text{base}} \cdot g_{\text{L5}}$ $\rightarrow$ `[0.0, 1.0]` wire clamp, and additive `RecallTrace.apical_bursts` (`J-S5`). | ✅ Merged (#44) |
 | **`L2`** | `feat/l5-two-stage-spines-and-adaptive-rem` | Zero-DDL `AssociativeLink::is_nascent_spine()`, post-`top-k` 2-hop-assist waking spine-head LTP + BFS-splash protection + `l5_spine_ltp` audit provenance, `GraphStore` swap-safe edge helpers, 7-day nascent-spine turnover in Dream Exec #7 `pruning`, and adaptive hyper-associative 3-hop REM ($\eta_{\text{rem}}$) + unvisited-tail budget fallback in Exec #8 `rem_recombination`. | ✅ Merged (#45) |
 | **`L3`** | `feat/l5-btsp-plateau-and-procedural-rpe` | Trial-1 BTSP plateau switch (`LongTerm` + `3.5x` FSRS stability when `surprise_z >= 2.5` & `arousal >= 0.65`, respecting explicit caller `salience`) and signed `cerebellum_v1` procedural RPE ($\delta_{\text{rpe}}$ breakthrough boost & incumbent `l5_rpe_alert` lapse). | ✅ Merged (#46) |
-| **`L4`** | `feat/l5-it-pt-bootstrap-routing-and-telemetry` | Transparent trajectory peek in `find_relevant_procedures` (`D3`), ~30%–80% reserved PT Action-Directive budget (`H-13` `0.62` foreign cosine floor) vs. IT World Context + additive `"l5_routing"` in `cognitive_bootstrap`, and top-level `/stats.l5` telemetry (`J-S5`). | ✅ Verified |
+| **`L4`** | `feat/l5-it-pt-bootstrap-routing-and-telemetry` | Transparent trajectory peek in `find_relevant_procedures` (`D3`), ~30%–80% reserved PT Action-Directive budget (`H-13` `0.62` foreign cosine floor) vs. IT World Context + additive `"l5_routing"` in `cognitive_bootstrap`, and top-level `/stats.l5` telemetry (`J-S5`). | ✅ Merged (#47) |
+
+---
+
+## Phase E — Directed Simplicial & Cavity Topology (`T0` – `T3`, `D17`)
+
+| Slice | Branch | Core Capability & Verified Safeguards | Status |
+| :--- | :--- | :--- | :---: |
+| **`T0`** | `feat/topo-config-headers-and-flag-complex` | `TopoConfig` (`CEREBRO_TOPO_*`, Nano-tier enabled), single-scan `SqliteStore::load_topology_headers` (`is_session_note` SQL flag), pure-Rust `topology/{complex,cavities}` (`!Affective && !Contradicts` projection, canonical reciprocal tie-break, `u128` active solver + exact $\mathbb{F}_2$ $(\beta_0, \beta_1)$ homology, `u32` global scanner, dual-threshold target-wedge cavity detector with 1-motif-per-pole-pair dedup, and `CHARTER.md` `D17`). | ✅ Verified |
+| **`T1`** | `feat/topo-cavity-schemas-and-rem-chords` | Cavity-guided Dream Exec #3 Pass (c) `Schematic` source-cone synthesis (`S --DerivedFrom(0.7)--> B`, self-terminating `is_coned(B)`), Exec #8 opposite-pole REM chord closure (`MicroJepaPredictor` / `jaccard_out` Nano fallback), and Exec #2 `pattern_extraction` `DerivedFrom` cone links. | ⏳ Queued |
+| **`T2`** | `feat/topo-waking-simplicial-recall` | Zero-I/O `u128` active-subgraph simplicial coherence gain $g_{\text{topo}}$ (positional sink `1.35`, source-apex `1.25`, interior `1.00`; strict `1.0` for $d_{\max} \le 1$) in `recall_with_embedding` & `recall_readonly` + additive `RecallTrace.topology` (`J-S5`). | ⏳ Queued |
+| **`T3`** | `feat/topo-simplicial-shielding-and-telemetry` | Simplex-shielded nascent-spine TTL (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded) + surgical `<= 0.40` stale maximal 1-simplex weed pruning (`D5` owner guard) in Exec #7, and `GraphStore`-generation-cached top-level `/stats.topology` across MCP `cortex_stats` & REST `GET /stats`. | ⏳ Queued |
 
 ---
 

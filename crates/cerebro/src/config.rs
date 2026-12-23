@@ -269,3 +269,87 @@ impl L5Config {
         }
     }
 }
+
+/// Directed Simplicial & Cavity Topology configuration (`T0..T3`, `D17`).
+///
+/// Pure-Rust link-graph topology operates with zero embedding/ONNX requirement,
+/// so `enabled` defaults to `true` even in `CEREBRO_EMBED_MODEL=""` Nano tier (`D4`).
+#[derive(Debug, Clone)]
+pub struct TopoConfig {
+    pub enabled: bool,
+    pub gain: f32,
+    pub max_cavity_schemas: usize,
+    pub max_1simplex_ttl_days: f32,
+    pub max_1simplex_max_weight: f32,
+}
+
+impl Default for TopoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            gain: 0.15,
+            max_cavity_schemas: 3,
+            max_1simplex_ttl_days: 30.0,
+            max_1simplex_max_weight: 0.40,
+        }
+    }
+}
+
+impl TopoConfig {
+    pub fn from_env() -> Self {
+        let parse_bool = |key: &str, default: bool| -> bool {
+            match env::var(key).ok().as_deref().map(str::trim) {
+                Some(v)
+                    if v.eq_ignore_ascii_case("0")
+                        || v.eq_ignore_ascii_case("false")
+                        || v.eq_ignore_ascii_case("off")
+                        || v.eq_ignore_ascii_case("no") =>
+                {
+                    false
+                }
+                Some(v)
+                    if v.eq_ignore_ascii_case("1")
+                        || v.eq_ignore_ascii_case("true")
+                        || v.eq_ignore_ascii_case("on")
+                        || v.eq_ignore_ascii_case("yes") =>
+                {
+                    true
+                }
+                _ => default,
+            }
+        };
+        let parse_f32 = |key: &str, default: f32, lo: f32, hi: f32| -> f32 {
+            env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(default)
+                .clamp(lo, hi)
+        };
+        let parse_usize = |key: &str, default: usize, lo: usize, hi: usize| -> usize {
+            env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(default)
+                .clamp(lo, hi)
+        };
+
+        Self {
+            enabled: parse_bool("CEREBRO_TOPO_ENABLED", true),
+            gain: parse_f32("CEREBRO_TOPO_GAIN", 0.15, 0.0, 0.50),
+            max_cavity_schemas: parse_usize("CEREBRO_TOPO_MAX_CAVITY_SCHEMAS", 3, 0, 10),
+            max_1simplex_ttl_days: parse_f32(
+                "CEREBRO_TOPO_MAX_1SIMPLEX_TTL_DAYS",
+                30.0,
+                1.0,
+                365.0,
+            ),
+            max_1simplex_max_weight: parse_f32(
+                "CEREBRO_TOPO_MAX_1SIMPLEX_MAX_WEIGHT",
+                0.40,
+                0.05,
+                0.90,
+            ),
+        }
+    }
+}

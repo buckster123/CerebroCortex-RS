@@ -73,6 +73,8 @@ pub struct CerebroCortex {
     pub jepa_config: crate::config::JepaConfig,
     /// Layer-5 pyramidal cortical integration configuration (`L0..L4`, `D16`).
     pub l5_config: crate::config::L5Config,
+    /// Directed simplicial & cavity topology configuration (`T0..T3`, `D17`).
+    pub topo_config: crate::config::TopoConfig,
     /// Lock-free Micro-JEPA model snapshot (`PF-07` — nanosecond `Arc::clone`, never held across `.await`).
     pub jepa: std::sync::RwLock<Arc<crate::jepa::JepaRegistry>>,
     /// Per-agent $W=4$ working trajectory ring buffer for predictive-coding surprise & lookahead (`J3`, `J-M5`).
@@ -93,7 +95,8 @@ impl CerebroCortex {
     pub async fn new(config: Config) -> Result<Self> {
         let jepa_config = crate::config::JepaConfig::from_env(&config.embed_model);
         let l5_config = crate::config::L5Config::from_env(&config.embed_model);
-        Self::new_with_jepa_and_l5(config, jepa_config, l5_config).await
+        let topo_config = crate::config::TopoConfig::from_env();
+        Self::new_with_jepa_l5_and_topo(config, jepa_config, l5_config, topo_config).await
     }
 
     pub async fn new_with_jepa(
@@ -104,13 +107,34 @@ impl CerebroCortex {
             enabled: jepa_config.enabled,
             ..crate::config::L5Config::default()
         };
-        Self::new_with_jepa_and_l5(config, jepa_config, l5_config).await
+        Self::new_with_jepa_l5_and_topo(
+            config,
+            jepa_config,
+            l5_config,
+            crate::config::TopoConfig::default(),
+        )
+        .await
     }
 
     pub async fn new_with_jepa_and_l5(
         config: Config,
         jepa_config: crate::config::JepaConfig,
         l5_config: crate::config::L5Config,
+    ) -> Result<Self> {
+        Self::new_with_jepa_l5_and_topo(
+            config,
+            jepa_config,
+            l5_config,
+            crate::config::TopoConfig::default(),
+        )
+        .await
+    }
+
+    pub async fn new_with_jepa_l5_and_topo(
+        config: Config,
+        jepa_config: crate::config::JepaConfig,
+        l5_config: crate::config::L5Config,
+        topo_config: crate::config::TopoConfig,
     ) -> Result<Self> {
         let vision_embed = vision_embed_enabled(&config);
         let storage = StorageCoordinator::new(&config).await?;
@@ -120,6 +144,7 @@ impl CerebroCortex {
             vision_embed,
             jepa_config,
             l5_config,
+            topo_config,
             jepa: std::sync::RwLock::new(Arc::new(initial_jepa)),
             trajectory: std::sync::Mutex::new(crate::jepa::TrajectoryBuffer::new()),
             thalamus: GatingEngine::new(),

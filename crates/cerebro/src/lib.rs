@@ -8,6 +8,7 @@ pub mod jepa;
 pub mod llm;
 pub mod models;
 pub mod storage;
+pub mod topology;
 pub mod types;
 pub mod vision;
 
