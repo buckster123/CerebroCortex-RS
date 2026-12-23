@@ -25,7 +25,7 @@ pub use gpu::{
 pub use kernels::{active_simd_backend, SimdBackend};
 pub use models::{
     preprocess_clip_patches, BertConfig, BgeSmallEncoder, ClipConfig, ClipTextConfig,
-    ClipVisionConfig, ClipVitB32Encoder,
+    ClipVisionConfig, ClipVitB32Encoder, VlJepaConfig, VlJepaOutput, VlJepaPredictor,
 };
 pub use pack::{
     pack_safetensors_bytes_to_q8, pack_safetensors_file_to_q8, F16MatrixView, F32MatrixView,

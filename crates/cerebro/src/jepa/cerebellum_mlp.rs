@@ -362,10 +362,18 @@ impl VisionBridgePredictor {
         raw
     }
 
-    /// Mean cosine distance `1 - cos(project(s_text), s_clip)` with `J-M3` clamped L2 Jacobian.
-    pub fn loss_and_grads(
+    /// Mean cosine distance `1 - cos(project(s_text), s_clip)` + optional collapse-free
+    /// Epps–Pulley `SIGReg` regularizer on pre-norm latents (`Slice I4`, `D18`).
+    pub fn loss_and_grads(&self, batch: &[(Vec<f32>, Vec<f32>)], grads: Option<&mut [f32]>) -> f32 {
+        self.loss_and_grads_with_sigreg(batch, 0.0, 0, 0, grads)
+    }
+
+    pub fn loss_and_grads_with_sigreg(
         &self,
         batch: &[(Vec<f32>, Vec<f32>)],
+        sigreg_lambda: f32,
+        sigreg_slices: usize,
+        sigreg_seed: u64,
         mut grads: Option<&mut [f32]>,
     ) -> f32 {
         if batch.is_empty() {
@@ -378,12 +386,13 @@ impl VisionBridgePredictor {
         let w_len = self.out_dim * self.in_dim;
         let inv_b = 1.0 / (batch.len() as f32);
         let mut total_loss = 0.0f32;
-        let mut raw = vec![0.0f32; self.out_dim];
+        let mut raw_batch: Vec<Vec<f32>> = Vec::with_capacity(batch.len());
         let mut yhat = vec![0.0f32; self.out_dim];
 
         for (sx, sy) in batch {
             let w = &self.params[0..w_len];
             let b = &self.params[w_len..w_len + self.out_dim];
+            let mut raw = vec![0.0f32; self.out_dim];
             for o in 0..self.out_dim {
                 let row = &w[o * self.in_dim..(o + 1) * self.in_dim];
                 let mut sum = b[o];
@@ -401,15 +410,34 @@ impl VisionBridgePredictor {
             }
             total_loss += (1.0 - dot_sy) * inv_b;
 
-            // J-M3: emit exact zero gradient when ||raw||_2 <= 1e-6.
+            // J-M3: emit exact zero cosine gradient when ||raw||_2 <= 1e-6.
             if norm > 1e-6 {
                 if let Some(ref mut g) = grads {
-                    // d_loss / d_yhat = -inv_b * sy
-                    // d_loss / d_raw = (d_yhat - yhat * (yhat . d_yhat)) / norm
-                    //                = (-inv_b / norm) * (sy - yhat * dot_sy)
                     let scale = -inv_b / norm;
                     for o in 0..self.out_dim {
                         let d_raw = scale * (sy[o] - yhat[o] * dot_sy);
+                        g[w_len + o] += d_raw;
+                        let g_row = &mut g[o * self.in_dim..(o + 1) * self.in_dim];
+                        for (gw, &xv) in g_row.iter_mut().zip(sx.iter()) {
+                            *gw += d_raw * xv;
+                        }
+                    }
+                }
+            }
+            raw_batch.push(raw);
+        }
+
+        if sigreg_lambda > 0.0 && sigreg_slices > 0 {
+            let (sig_loss, sig_grads) = crate::jepa::sigreg::sigreg_epps_pulley_loss(
+                &raw_batch,
+                sigreg_slices,
+                sigreg_seed,
+            );
+            total_loss += sigreg_lambda * sig_loss;
+            if let Some(ref mut g) = grads {
+                for ((sx, _), d_sig) in batch.iter().zip(sig_grads.iter()) {
+                    for o in 0..self.out_dim {
+                        let d_raw = sigreg_lambda * d_sig[o];
                         g[w_len + o] += d_raw;
                         let g_row = &mut g[o * self.in_dim..(o + 1) * self.in_dim];
                         for (gw, &xv) in g_row.iter_mut().zip(sx.iter()) {
@@ -483,15 +511,22 @@ pub fn train_vision_bridge_epochs(
 
     let mut steps = 0u64;
     let mut last_loss = 0.0f32;
-    for _ in 0..epochs {
+    for ep in 0..epochs {
         indices.shuffle(&mut rng);
-        for chunk in indices.chunks(eff_bs) {
+        for (ci, chunk) in indices.chunks(eff_bs).enumerate() {
             if chunk.len() < 4 {
                 continue;
             }
             let batch: Vec<(Vec<f32>, Vec<f32>)> =
                 chunk.iter().map(|&i| pairs[i].clone()).collect();
-            let loss = bridge.loss_and_grads(&batch, Some(&mut grads));
+            let step_seed = seed.wrapping_add((ep as u64) * 131).wrapping_add(ci as u64);
+            let loss = bridge.loss_and_grads_with_sigreg(
+                &batch,
+                crate::jepa::sigreg::DEFAULT_SIGREG_LAMBDA,
+                crate::jepa::sigreg::DEFAULT_SIGREG_SLICES,
+                step_seed,
+                Some(&mut grads),
+            );
             if !loss.is_finite() || !grads.iter().all(|g| g.is_finite()) {
                 continue;
             }
@@ -615,5 +650,22 @@ mod tests {
         let blob = bridge.to_cjep_bytes();
         let restored = VisionBridgePredictor::from_cjep_bytes(&blob).unwrap();
         assert_eq!(restored.params, bridge.params);
+
+        // Also verify finite-difference gradients with `SIGReg` enabled (`I4`)!
+        let mut sig_grads = vec![0.0f32; bridge.param_count()];
+        bridge.loss_and_grads_with_sigreg(&batch, 0.25, 32, 9001, Some(&mut sig_grads));
+        for (idx, &ag) in sig_grads.iter().enumerate() {
+            let orig = bridge.params[idx];
+            bridge.params[idx] = orig + eps;
+            let lp = bridge.loss_and_grads_with_sigreg(&batch, 0.25, 32, 9001, None);
+            bridge.params[idx] = orig - eps;
+            let lm = bridge.loss_and_grads_with_sigreg(&batch, 0.25, 32, 9001, None);
+            bridge.params[idx] = orig;
+            let num = (lp - lm) / (2.0 * eps);
+            assert!(
+                (ag - num).abs() < 2e-3,
+                "vision_bridge+SIGReg grad mismatch at {idx}: ana={ag} num={num}"
+            );
+        }
     }
 }

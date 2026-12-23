@@ -580,15 +580,68 @@ async fn describe_anthropic(
     })
 }
 
-// ── CLIP visual embeddings (`search_vision` & `VL-JEPA` patch export) ───────
-// Pure-Rust `cerebro_infer::ClipVitB32Encoder` (`D18`) maps both images and text
-// into ONE shared 512-dim space inside a single `~151 MiB` `Separated Q8_0` `mmap`
-// (replacing two separate `fastembed`/ONNX Runtime sessions). Lazy-loads on first
-// visual recall or image ingest; degrades cleanly to `None` when offline + uncached (`D4`).
+/// Visual embedding target space selector (`CEREBRO_VISION_MODE`, Slice `I4`, `D18`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisionEmbedMode {
+    /// Prefer `384d` `VL-JEPA` when `vl-jepa-bge384-v1` is installed locally; else `512d` `CLIP`.
+    Auto,
+    /// Require `384d` `VL-JEPA` direct BGE semantic space projection.
+    VlJepa,
+    /// Classic `512d` OpenAI CLIP dual-tower space.
+    Clip,
+}
+
+impl VisionEmbedMode {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "vl_jepa" | "vljepa" | "vl-jepa" | "bge384" => Self::VlJepa,
+            "clip" | "clip512" => Self::Clip,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn from_env() -> Self {
+        env_trimmed("CEREBRO_VISION_MODE")
+            .map(|s| Self::parse(&s))
+            .unwrap_or(Self::Auto)
+    }
+}
+
+// ── CLIP & `384d` `VL-JEPA` visual embeddings (`search_vision` & `index_image`) ─
+// Pure-Rust `cerebro_infer::ClipVitB32Encoder` + optional `VlJepaPredictor` (`D18`).
 
 #[cfg(feature = "embeddings")]
 static CLIP_ENCODER: tokio::sync::OnceCell<Option<cerebro_infer::ClipVitB32Encoder>> =
     tokio::sync::OnceCell::const_new();
+
+#[cfg(feature = "embeddings")]
+static VL_JEPA_PREDICTOR: tokio::sync::OnceCell<Option<cerebro_infer::VlJepaPredictor>> =
+    tokio::sync::OnceCell::const_new();
+
+#[cfg(feature = "embeddings")]
+async fn vl_jepa_predictor() -> Option<cerebro_infer::VlJepaPredictor> {
+    VL_JEPA_PREDICTOR
+        .get_or_init(|| async {
+            match crate::infer_hub::load_optional_vl_jepa_predictor().await {
+                Ok(Some(pred)) => {
+                    tracing::info!(
+                        "cerebro-infer VL-JEPA loaded (384d BGE target space, simd={:?})",
+                        cerebro_infer::active_simd_backend()
+                    );
+                    Some(pred)
+                }
+                Ok(None) => None,
+                Err(e) => {
+                    tracing::warn!(
+                        "cerebro-infer VL-JEPA load failed ({e}) — falling back to CLIP"
+                    );
+                    None
+                }
+            }
+        })
+        .await
+        .clone()
+}
 
 #[cfg(feature = "embeddings")]
 async fn clip_encoder() -> Option<cerebro_infer::ClipVitB32Encoder> {
@@ -654,6 +707,68 @@ pub async fn clip_embed_image_with_patches(bytes: Vec<u8>) -> Result<(Vec<f32>, 
     }
 }
 
+/// Embed raw image bytes according to `CEREBRO_VISION_MODE` (`auto` | `vl_jepa` | `clip`):
+/// returns a **`384d` BGE vector** when `VL-JEPA` is active, or a **`512d` CLIP vector** otherwise.
+pub async fn embed_image_for_memory(bytes: Vec<u8>) -> Result<Vec<f32>> {
+    #[cfg(feature = "embeddings")]
+    {
+        match VisionEmbedMode::from_env() {
+            VisionEmbedMode::Clip => clip_embed_image(bytes).await,
+            VisionEmbedMode::VlJepa => {
+                let clip = clip_encoder()
+                    .await
+                    .ok_or_else(|| anyhow!("CLIP ViT patch stem unavailable for VL-JEPA"))?;
+                let vl = vl_jepa_predictor().await.ok_or_else(|| {
+                    anyhow!(
+                        "VL-JEPA checkpoint not installed (CEREBRO_VISION_MODE=vl_jepa; \
+                         place model.safetensors in ~/.cache/cerebro-models/vl-jepa-bge384-v1/)"
+                    )
+                })?;
+                tokio::task::spawn_blocking(move || {
+                    vl.encode_image_to_bge384(&clip, &bytes, None)
+                        .map(|o| o.embedding)
+                        .map_err(anyhow::Error::from)
+                })
+                .await?
+            }
+            VisionEmbedMode::Auto => {
+                if let Some(vl) = vl_jepa_predictor().await {
+                    if let Some(clip) = clip_encoder().await {
+                        return tokio::task::spawn_blocking(move || {
+                            vl.encode_image_to_bge384(&clip, &bytes, None)
+                                .map(|o| o.embedding)
+                                .map_err(anyhow::Error::from)
+                        })
+                        .await?;
+                    }
+                }
+                clip_embed_image(bytes).await
+            }
+        }
+    }
+    #[cfg(not(feature = "embeddings"))]
+    {
+        let _ = bytes;
+        Err(anyhow!("compiled without `embeddings` feature"))
+    }
+}
+
+/// Returns `true` when `384d` `VL-JEPA` is active (`CEREBRO_VISION_MODE=vl_jepa`, or `auto` with loaded checkpoint).
+pub async fn is_vl_jepa_active() -> bool {
+    #[cfg(feature = "embeddings")]
+    {
+        match VisionEmbedMode::from_env() {
+            VisionEmbedMode::Clip => false,
+            VisionEmbedMode::VlJepa => true,
+            VisionEmbedMode::Auto => vl_jepa_predictor().await.is_some(),
+        }
+    }
+    #[cfg(not(feature = "embeddings"))]
+    {
+        false
+    }
+}
+
 /// Embed a text query into the CLIP text space (512-dim, shared with images).
 pub async fn clip_embed_text(text: String) -> Result<Vec<f32>> {
     #[cfg(feature = "embeddings")]
@@ -689,6 +804,10 @@ mod tests {
         assert_eq!(VisionBackend::parse("disabled"), VisionBackend::Off);
         assert_eq!(VisionBackend::parse("whatever"), VisionBackend::Auto);
         assert_eq!(VisionBackend::parse(""), VisionBackend::Auto);
+        assert_eq!(VisionEmbedMode::parse("vl_jepa"), VisionEmbedMode::VlJepa);
+        assert_eq!(VisionEmbedMode::parse("VL-JEPA"), VisionEmbedMode::VlJepa);
+        assert_eq!(VisionEmbedMode::parse("clip"), VisionEmbedMode::Clip);
+        assert_eq!(VisionEmbedMode::parse("auto"), VisionEmbedMode::Auto);
     }
 
     #[test]

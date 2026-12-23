@@ -20,7 +20,8 @@ use std::{
 use anyhow::{anyhow, Context, Result};
 use cerebro_infer::{
     pack_safetensors_file_to_q8, BertConfig, BgeSmallEncoder, ClipBpeTokenizer, ClipConfig,
-    ClipVitB32Encoder, MmapWeights, PrecisionMode, WordPieceTokenizer,
+    ClipVitB32Encoder, MmapWeights, PrecisionMode, VlJepaConfig, VlJepaPredictor,
+    WordPieceTokenizer,
 };
 
 const HF_BGE_BASE: &str = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main";
@@ -201,6 +202,72 @@ pub async fn load_clip_vit_b32_encoder() -> Result<ClipVitB32Encoder> {
     })
     .await
     .context("CLIP encoder init join failed")?
+}
+
+/// Discover and load an optional local `VlJepaPredictor` (`384d` BGE target space, Slice `I4`).
+///
+/// Looks for `CEREBRO_VL_JEPA_PATH` first, then `<cache_root>/vl-jepa-bge384-v1/model.q8.safetensors`
+/// (or `model.safetensors`), or `<cache_root>/vl_jepa_bge384_v1.safetensors`. Returns `Ok(None)`
+/// cleanly when no `VL-JEPA` checkpoint is installed on this node.
+pub async fn load_optional_vl_jepa_predictor() -> Result<Option<VlJepaPredictor>> {
+    let root = model_cache_root();
+    let subdir = root.join("vl-jepa-bge384-v1");
+
+    let explicit = std::env::var("CEREBRO_VL_JEPA_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let precision = PrecisionMode::from_env();
+    let q8_cand = subdir.join("model.q8.safetensors");
+    let raw_cands = [
+        subdir.join("model.safetensors"),
+        root.join("vl_jepa_bge384_v1.safetensors"),
+    ];
+
+    let resolved_weights = if let Some(exp) = explicit {
+        if !exp.is_file() {
+            return Err(anyhow!(
+                "CEREBRO_VL_JEPA_PATH does not exist: {}",
+                exp.display()
+            ));
+        }
+        exp
+    } else if precision == PrecisionMode::Q8_0 && q8_cand.is_file() {
+        q8_cand
+    } else if let Some(raw_src) = raw_cands.into_iter().find(|p| p.is_file()) {
+        if precision == PrecisionMode::Q8_0 {
+            std::fs::create_dir_all(&subdir)?;
+            let src_cl = raw_src.clone();
+            let dst_cl = q8_cand.clone();
+            tokio::task::spawn_blocking(move || pack_safetensors_file_to_q8(&src_cl, &dst_cl))
+                .await
+                .context("VL-JEPA Q8 packer join failed")?
+                .context("packing VL-JEPA model.q8.safetensors")?;
+            q8_cand
+        } else {
+            raw_src
+        }
+    } else {
+        return Ok(None);
+    };
+
+    let cfg_cand = subdir.join("config.json");
+    let predictor = tokio::task::spawn_blocking(move || -> Result<VlJepaPredictor> {
+        let cfg = if cfg_cand.is_file() {
+            VlJepaConfig::from_json_bytes(&std::fs::read(&cfg_cand)?)
+                .unwrap_or_else(|_| VlJepaConfig::bge384_v1())
+        } else {
+            VlJepaConfig::bge384_v1()
+        };
+        let weights = MmapWeights::open(&resolved_weights)?;
+        Ok(VlJepaPredictor::new(weights, cfg)?)
+    })
+    .await
+    .context("VL-JEPA predictor init join failed")??;
+
+    Ok(Some(predictor))
 }
 
 fn hf_hub_roots() -> Vec<PathBuf> {

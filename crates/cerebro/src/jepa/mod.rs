@@ -2,6 +2,7 @@ pub mod cerebellum_mlp;
 pub mod codec;
 pub mod loss;
 pub mod mlp;
+pub mod sigreg;
 pub mod trajectory;
 
 use std::sync::Arc;
@@ -16,6 +17,7 @@ pub use loss::{
     compute_batch_loss_and_grads, train_epochs, LossConfig, TrainBurstSummary, TrainSample,
 };
 pub use mlp::{AdamW, ForwardCache, MicroJepaPredictor, ARCH_VERSION_ASSOCIATIVE};
+pub use sigreg::{sigreg_epps_pulley_loss, DEFAULT_SIGREG_LAMBDA, DEFAULT_SIGREG_SLICES};
 pub use trajectory::{
     compute_surprise_z, TrajectoryBuffer, SURPRISE_VAR_FLOOR, TRAJECTORY_MAX_AGE_SECS,
     TRAJECTORY_MIN_CTX_NORM, TRAJECTORY_TAU_SECS, TRAJECTORY_WINDOW,
