@@ -1215,6 +1215,9 @@ function phaseEffects(p) {
   add(p.procedures_demoted, 'demoted');
   add(p.memories_pruned, 'pruned');
   add(p.spines_pruned, 'spines pruned');
+  add(p.maximal_1simplices_pruned, '1-simplices pruned');
+  add(p.cavity_schemas_formed, 'cavity schemas');
+  add(p.cavity_chords_minted, 'cavity chords');
   add(p.episodes_consolidated, 'episodes');
   add(p.jepa_steps, 'JEPA steps');
   add(p.offline_rem_bridges, 'JEPA REM');

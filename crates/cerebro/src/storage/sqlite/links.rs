@@ -152,6 +152,21 @@ impl SqliteStore {
         Ok(count > 0)
     }
 
+    /// True if any structural link (`link_type NOT IN ('affective', 'contradicts')`)
+    /// already connects `a` and `b` in either direction (`T1.2`).
+    pub async fn has_structural_link_between(&self, a: &MemoryId, b: &MemoryId) -> Result<bool> {
+        let conn = self.conn.lock().await;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM links \
+             WHERE link_type NOT IN ('affective', 'contradicts') \
+               AND ((source_id = ?1 AND target_id = ?2) \
+                 OR (source_id = ?2 AND target_id = ?1))",
+            params![a.0, b.0],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     /// Persist post-`top-k` waking edge LTP graduations and non-nascent traversals
     /// atomically, recording `audit_log` `action = "l5_spine_ltp"` provenance rows
     /// whenever a nascent REM spine matures (`L2`, `MSG-003` #3, `MSG-004` Guard #4).

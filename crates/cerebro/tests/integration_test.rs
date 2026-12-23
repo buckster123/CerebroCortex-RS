@@ -6126,3 +6126,381 @@ mod topo_t0_headers_and_cavities {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Gate T1: Cavity-Guided Schema Synthesis, Self-Terminating Cones & Offline REM Chords
+// ---------------------------------------------------------------------------
+mod topo_t1_cavity_schemas_and_rem_chords {
+    use std::sync::Arc;
+
+    use cerebro::config::{Config, JepaConfig, L5Config, TopoConfig};
+    use cerebro::cortex::CerebroCortex;
+    use cerebro::engines::DreamEngine;
+    use cerebro::llm::LlmProvider;
+    use cerebro::models::AssociativeLink;
+    use cerebro::storage::ListFilter;
+    use cerebro::types::{AgentId, LinkType, MemoryType, VisibilityScope};
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Tiny local loopback OpenAI-compatible mock server (`$0` spend, zero external network)
+    /// returning deterministic JSON responses based on the Dream prompt template.
+    async fn spawn_mock_dream_llm() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = Vec::with_capacity(8192);
+                    let mut chunk = [0u8; 4096];
+                    // Read until HTTP headers + full Content-Length body arrive.
+                    loop {
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let s = String::from_utf8_lossy(&buf);
+                        if let Some(hdr_end) = s.find("\r\n\r\n") {
+                            let body_start = hdr_end + 4;
+                            let content_len = s[..hdr_end]
+                                .lines()
+                                .find_map(|line| {
+                                    let (k, v) = line.split_once(':')?;
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= body_start + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+
+                    let content_json = if req.contains("Return a JSON array of extracted patterns")
+                    {
+                        r#"[{\"content\":\"Verify socket readiness before swapping active release daemons\",\"source_indices\":[0,1],\"tags\":[\"ops-cluster\"]}]"#
+                    } else if req.contains("boundary of an unclosed conceptual cavity") {
+                        r#"{\"content\":\"Parallel subsystem relays sharing dual foundational anchors converge via an explicit unifying schema cone\",\"tags\":[\"topology\",\"unifier\"]}"#
+                    } else if req.contains("Is there a meaningful connection between these") {
+                        r#"{\"connected\":false,\"link_type\":\"semantic\",\"reason\":\"none\",\"weight\":0.0}"#
+                    } else {
+                        r#"{\"content\":\"General synthesized principle\",\"tags\":[\"general\"]}"#
+                    };
+
+                    let body = format!(
+                        "{{\"choices\":[{{\"message\":{{\"content\":\"{content_json}\"}}}}]}}"
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn t1_offline_nano_rem_mints_opposite_pole_cavity_chord_as_nascent_spine() {
+        let dir = TempDir::new().unwrap();
+        let cortex = Arc::new(
+            CerebroCortex::new_with_jepa_l5_and_topo(
+                Config {
+                    db_path: dir.path().join("topo_t1_rem.db"),
+                    anthropic_key: None,
+                    embed_model: "".into(), // Pure Nano tier (zero embeddings, zero JEPA, zero LLM!)
+                },
+                JepaConfig::default(),
+                L5Config {
+                    enabled: true,
+                    ..L5Config::default()
+                },
+                TopoConfig::default(),
+            )
+            .await
+            .unwrap(),
+        );
+        let forge = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        let b1 = cortex
+            .remember(
+                "alpha11 quartz crystal monolith",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let b2 = cortex
+            .remember(
+                "beta22 velvet lantern harbor",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let a_older = cortex
+            .remember(
+                "gamma33 cobalt turbine relay",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.80),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let a_newer = cortex
+            .remember(
+                "delta44 saffron compass prism",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.82),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+
+        for (src, tgt) in [
+            (&a_older.id, &b1.id),
+            (&a_older.id, &b2.id),
+            (&a_newer.id, &b1.id),
+            (&a_newer.id, &b2.id),
+        ] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.80),
+                )
+                .await
+                .unwrap();
+        }
+
+        // Cycle 1 (`max_llm_calls = 0`): Exec #3 is skipped, so Exec #8 closes the unconed diamond
+        // offline via `jaccard_out = 1.0`, minting nascent spine `a_newer -> a_older`!
+        let report1 = cortex
+            .dream
+            .run_cycle(forge.clone(), Arc::clone(&cortex), 0)
+            .await
+            .unwrap();
+        let rem1 = report1
+            .phases
+            .iter()
+            .find(|p| p.phase == "rem_recombination")
+            .unwrap();
+        assert_eq!(rem1.cavity_chords_minted, 1, "got {rem1:?}");
+        assert_eq!(rem1.offline_rem_bridges, 1);
+
+        let links_from_newer = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_links_from(&a_newer.id)
+            .await
+            .unwrap();
+        let chord = links_from_newer
+            .iter()
+            .find(|l| l.target_id == a_older.id && l.link_type == LinkType::Semantic)
+            .expect("must orient Semantic cavity chord newer -> older");
+        assert!(
+            chord.is_nascent_spine(),
+            "offline cavity chord must enter as a nascent spine: {chord:?}"
+        );
+
+        // Cycle 2 (`max_llm_calls = 0`): `a_newer -> a_older` triangulates the diamond, so 0 duplicate chords mint!
+        let report2 = cortex
+            .dream
+            .run_cycle(forge, Arc::clone(&cortex), 0)
+            .await
+            .unwrap();
+        let rem2 = report2
+            .phases
+            .iter()
+            .find(|p| p.phase == "rem_recombination")
+            .unwrap();
+        assert_eq!(rem2.cavity_chords_minted, 0);
+    }
+
+    #[tokio::test]
+    async fn t1_cavity_schema_synthesis_wires_source_cone_and_self_terminates_next_cycle() {
+        let dir = TempDir::new().unwrap();
+        let base_url = spawn_mock_dream_llm().await;
+        let cortex = Arc::new(
+            CerebroCortex::new_with_jepa_l5_and_topo(
+                Config {
+                    db_path: dir.path().join("topo_t1_llm.db"),
+                    anthropic_key: None,
+                    embed_model: "".into(),
+                },
+                JepaConfig::default(),
+                L5Config::default(),
+                TopoConfig::default(),
+            )
+            .await
+            .unwrap(),
+        );
+        let dream = DreamEngine::with_provider(LlmProvider::OpenAiCompat {
+            base_url,
+            api_key: None,
+            model: "mock-dream".into(),
+        });
+        let forge = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // Seed 3 same-tag memories to ALSO exercise Exec #2 `pattern_extraction` `DerivedFrom` cone links (`T1.3`),
+        // PLUS a clean 4-node diamond `{a1, a2} -> {b1, b2}` (with ZERO `episodes`!) to exercise Exec #3 Pass (c)!
+        for txt in [
+            "opsitem11 check port release before binary swap",
+            "opsitem22 inspect journal tail during reload",
+            "opsitem33 confirm health probe after restart",
+        ] {
+            cortex
+                .remember(
+                    txt,
+                    Some(MemoryType::Episodic),
+                    Some(vec!["ops-cluster".into()]),
+                    Some(0.75),
+                    forge.clone(),
+                )
+                .await
+                .unwrap();
+        }
+
+        let b1 = cortex
+            .remember(
+                "alpha11 quartz crystal monolith",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let b2 = cortex
+            .remember(
+                "beta22 velvet lantern harbor",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.85),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let a1 = cortex
+            .remember(
+                "gamma33 cobalt turbine relay",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.80),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        let a2 = cortex
+            .remember(
+                "delta44 saffron compass prism",
+                Some(MemoryType::Episodic),
+                None,
+                Some(0.82),
+                forge.clone(),
+            )
+            .await
+            .unwrap();
+        for (src, tgt) in [
+            (&a1.id, &b1.id),
+            (&a1.id, &b2.id),
+            (&a2.id, &b1.id),
+            (&a2.id, &b2.id),
+        ] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.80),
+                )
+                .await
+                .unwrap();
+        }
+
+        // Cycle 1: Exec #2 extracts 1 procedure with 2 `DerivedFrom` cone links (`source_indices: [0, 1]`),
+        // and Exec #3 Pass (c) synthesizes 1 `Schematic` cavity cone (`cavity_schemas_formed == 1`) with 4 `DerivedFrom` links!
+        let rep1 = dream
+            .run_cycle(forge.clone(), Arc::clone(&cortex), 10)
+            .await
+            .unwrap();
+        let p2 = rep1
+            .phases
+            .iter()
+            .find(|p| p.phase == "pattern_extraction")
+            .unwrap();
+        assert_eq!(p2.procedures_extracted, 1);
+        assert_eq!(
+            p2.links_created, 2,
+            "Exec #2 must wire DerivedFrom cone links to source_indices: {p2:?}"
+        );
+
+        let p3 = rep1
+            .phases
+            .iter()
+            .find(|p| p.phase == "schema_formation")
+            .unwrap();
+        assert_eq!(p3.cavity_schemas_formed, 1, "got {p3:?}");
+        assert_eq!(p3.schemas_extracted, 1);
+        assert_eq!(p3.links_created, 4);
+
+        let schemas = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(
+                &forge,
+                &ListFilter {
+                    memory_type: Some(MemoryType::Schematic),
+                    limit: 10,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(schemas.len(), 1);
+        assert!(schemas[0].tags.iter().any(|t| t == "cavity_closed"));
+        assert_eq!(schemas[0].metadata["cavity_dim"], 1);
+        let sources = cortex
+            .neocortex
+            .get_schema_sources(&cortex, &schemas[0].id.0, &forge)
+            .await
+            .unwrap();
+        assert_eq!(sources.len(), 4);
+
+        // Cycle 2: `S --DerivedFrom--> {a1, a2, b1, b2}` makes `is_coned(B) == true`,
+        // so Pass (c) makes ZERO LLM calls and forms ZERO duplicate cavity schemas!
+        let rep2 = dream
+            .run_cycle(forge, Arc::clone(&cortex), 10)
+            .await
+            .unwrap();
+        let p3_second = rep2
+            .phases
+            .iter()
+            .find(|p| p.phase == "schema_formation")
+            .unwrap();
+        assert_eq!(
+            p3_second.cavity_schemas_formed, 0,
+            "Schematic source-cone must self-terminate Pass (c) on subsequent cycles: {p3_second:?}"
+        );
+        assert_eq!(p3_second.llm_calls, 0);
+    }
+}
