@@ -360,22 +360,22 @@ impl MmapWeights {
             Dtype::F16 => {
                 let start = row_idx * dim * 2;
                 let row_bytes = &bytes[start..start + dim * 2];
-                for (i, chunk) in row_bytes.chunks_exact(2).enumerate() {
-                    dst[i] = f16::from_le_bytes([chunk[0], chunk[1]]).to_f32();
+                for (i, &chunk) in row_bytes.as_chunks::<2>().0.iter().enumerate() {
+                    dst[i] = f16::from_le_bytes(chunk).to_f32();
                 }
             }
             Dtype::F32 => {
                 let start = row_idx * dim * 4;
                 let row_bytes = &bytes[start..start + dim * 4];
-                for (i, chunk) in row_bytes.chunks_exact(4).enumerate() {
-                    dst[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                for (i, &chunk) in row_bytes.as_chunks::<4>().0.iter().enumerate() {
+                    dst[i] = f32::from_le_bytes(chunk);
                 }
             }
             Dtype::BF16 => {
                 let start = row_idx * dim * 2;
                 let row_bytes = &bytes[start..start + dim * 2];
-                for (i, chunk) in row_bytes.chunks_exact(2).enumerate() {
-                    dst[i] = bf16::from_le_bytes([chunk[0], chunk[1]]).to_f32();
+                for (i, &chunk) in row_bytes.as_chunks::<2>().0.iter().enumerate() {
+                    dst[i] = bf16::from_le_bytes(chunk).to_f32();
                 }
             }
             other => {
@@ -391,16 +391,25 @@ impl MmapWeights {
 fn decode_to_f32_vec(dtype: Dtype, bytes: &[u8], name: &str) -> Result<Vec<f32>> {
     match dtype {
         Dtype::F32 => Ok(bytes
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .collect()),
         Dtype::F16 => Ok(bytes
-            .chunks_exact(2)
-            .map(|c| f16::from_le_bytes([c[0], c[1]]).to_f32())
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(|c| f16::from_le_bytes(c).to_f32())
             .collect()),
         Dtype::BF16 => Ok(bytes
-            .chunks_exact(2)
-            .map(|c| bf16::from_le_bytes([c[0], c[1]]).to_f32())
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(|c| bf16::from_le_bytes(c).to_f32())
             .collect()),
         other => Err(InferError::ShapeMismatch(format!(
             "{name}: cannot decode dtype {other:?} to f32"
@@ -430,7 +439,7 @@ pub fn quantize_matrix_q8_0(
     let mut scales = Vec::with_capacity(total_blocks);
     let mut sums = Vec::with_capacity(total_blocks);
 
-    for (blk_idx, block) in weights.chunks_exact(Q8_BLOCK_SIZE).enumerate() {
+    for (blk_idx, block) in weights.as_chunks::<Q8_BLOCK_SIZE>().0.iter().enumerate() {
         let mut max_abs = 0.0f32;
         for &v in block {
             let a = v.abs();

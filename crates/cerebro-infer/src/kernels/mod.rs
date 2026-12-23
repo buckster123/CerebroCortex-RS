@@ -65,7 +65,7 @@ pub fn quantize_activations_q8(x: &[f32], rows: usize, cols: usize, out: &mut Qu
     assert_eq!(cols % Q8_BLOCK_SIZE, 0);
     out.resize(rows, cols);
 
-    for (blk_idx, blk) in x.chunks_exact(Q8_BLOCK_SIZE).enumerate() {
+    for (blk_idx, blk) in x.as_chunks::<Q8_BLOCK_SIZE>().0.iter().enumerate() {
         let mut max_abs = 0.0f32;
         for &v in blk {
             let a = v.abs();
