@@ -128,6 +128,13 @@ const REFINE_FITNESS_CEILING: f32 = 0.5;
 // weak straggler (that's refinement's job). ~3 clean successes clears it.
 const MERGE_FITNESS_FLOOR: f32 = 0.4;
 
+/// Per-item prompt character budget for ≤10-item Dream clusters (`pattern_extraction`,
+/// `schema_formation` episodes/skills/cavities) so full multi-sentence memories & procedures
+/// are never clipped mid-sentence on modern 128K–1M context models.
+const DREAM_CLUSTER_ITEM_MAX_CHARS: usize = 1_600;
+/// Per-item prompt character budget for 1- to 2-item Dream prompts (`refine`, `merge`, `rem`).
+const DREAM_PAIR_ITEM_MAX_CHARS: usize = 3_200;
+
 const SYSTEM_DREAM: &str =
     "You are the Dream Engine of CerebroCortex, a brain-analogous AI memory system. \
      You process memories during consolidation, extracting patterns, creating schemas, \
@@ -675,7 +682,11 @@ impl DreamEngine {
                 .enumerate()
                 .map(|(i, &idx)| {
                     let content = &memories[idx].content;
-                    format!("[{}] {}", i, truncate_chars(content, 200))
+                    format!(
+                        "[{}] {}",
+                        i,
+                        truncate_chars(content, DREAM_CLUSTER_ITEM_MAX_CHARS)
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -921,7 +932,11 @@ impl DreamEngine {
                 .enumerate()
                 .map(|(i, n)| {
                     let content = &n.content;
-                    format!("[{}] {}", i, truncate_chars(content, 200))
+                    format!(
+                        "[{}] {}",
+                        i,
+                        truncate_chars(content, DREAM_CLUSTER_ITEM_MAX_CHARS)
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -1080,7 +1095,11 @@ impl DreamEngine {
                 .take(10)
                 .enumerate()
                 .map(|(i, &idx)| {
-                    format!("[{}] {}", i, truncate_chars(&successful[idx].content, 200))
+                    format!(
+                        "[{}] {}",
+                        i,
+                        truncate_chars(&successful[idx].content, DREAM_CLUSTER_ITEM_MAX_CHARS)
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -1233,7 +1252,13 @@ impl DreamEngine {
                 .iter()
                 .take(10)
                 .enumerate()
-                .map(|(i, n)| format!("[{}] {}", i, truncate_chars(&n.content, 200)))
+                .map(|(i, n)| {
+                    format!(
+                        "[{}] {}",
+                        i,
+                        truncate_chars(&n.content, DREAM_CLUSTER_ITEM_MAX_CHARS)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
 
@@ -1519,8 +1544,10 @@ impl DreamEngine {
             }
             let parent = &procedures[idx];
 
-            let prompt = PROMPT_REFINE_PROCEDURE
-                .replace("{procedure}", truncate_chars(&parent.content, 400));
+            let prompt = PROMPT_REFINE_PROCEDURE.replace(
+                "{procedure}",
+                truncate_chars(&parent.content, DREAM_PAIR_ITEM_MAX_CHARS),
+            );
             let resp = match self.llm.complete(SYSTEM_DREAM, &prompt).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -1621,8 +1648,14 @@ impl DreamEngine {
             let (pa, pb) = (&procedures[a], &procedures[b]);
 
             let prompt = PROMPT_MERGE_PROCEDURES
-                .replace("{procedure_a}", truncate_chars(&pa.content, 300))
-                .replace("{procedure_b}", truncate_chars(&pb.content, 300));
+                .replace(
+                    "{procedure_a}",
+                    truncate_chars(&pa.content, DREAM_PAIR_ITEM_MAX_CHARS),
+                )
+                .replace(
+                    "{procedure_b}",
+                    truncate_chars(&pb.content, DREAM_PAIR_ITEM_MAX_CHARS),
+                );
             let resp = match self.llm.complete(SYSTEM_DREAM, &prompt).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -2228,8 +2261,14 @@ impl DreamEngine {
             }
 
             let prompt = PROMPT_REM_CONNECT
-                .replace("{memory_a}", truncate_chars(&node_a.content, 300))
-                .replace("{memory_b}", truncate_chars(&node_b.content, 300));
+                .replace(
+                    "{memory_a}",
+                    truncate_chars(&node_a.content, DREAM_PAIR_ITEM_MAX_CHARS),
+                )
+                .replace(
+                    "{memory_b}",
+                    truncate_chars(&node_b.content, DREAM_PAIR_ITEM_MAX_CHARS),
+                );
 
             evaluated_pairs.insert(canonical_pair_key(&node_a.id.0, &node_b.id.0));
             match self.llm.complete(SYSTEM_DREAM, &prompt).await {
