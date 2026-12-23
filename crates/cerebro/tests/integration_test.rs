@@ -6504,3 +6504,382 @@ mod topo_t1_cavity_schemas_and_rem_chords {
         assert_eq!(p3_second.llm_calls, 0);
     }
 }
+
+// ===========================================================================
+// Gate T2 — Waking Active-Subgraph Simplicial Coherence Recall (`D17`)
+// ===========================================================================
+mod topo_t2_waking_simplicial_recall {
+    use cerebro::{
+        config::{Config, JepaConfig, L5Config, TopoConfig},
+        models::AssociativeLink,
+        types::{AgentId, LinkType, MemoryType, Visibility, VisibilityScope},
+        CerebroCortex,
+    };
+
+    #[tokio::test]
+    async fn t2_converged_3simplex_sink_outranks_equal_basal_1d_star_in_nano_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("t2_nano.db");
+
+        let mk_cfg = || Config {
+            db_path: db_path.clone(),
+            embed_model: String::new(),
+            anthropic_key: None,
+        };
+        let jepa_off = JepaConfig {
+            enabled: false,
+            ..JepaConfig::default()
+        };
+        let l5_off = L5Config {
+            enabled: false,
+            ..L5Config::default()
+        };
+
+        let cortex = CerebroCortex::new_with_jepa_l5_and_topo(
+            mk_cfg(),
+            jepa_off.clone(),
+            l5_off.clone(),
+            TopoConfig::default(),
+        )
+        .await
+        .unwrap();
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // All 9 memories use strictly disjoint synthetic tokens so `auto_link_locked`
+        // adds zero ambient semantic/concept edges; only `q_seed` matches `"zzqseed99"`.
+        let q_seed = cortex
+            .remember(
+                "zzqseed99 origin00",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.60),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+
+        // Subgraph A: 1D 3-spoke star `(s1, s2, s3) -> star_1d` (`max_dim == 1 => g_topo == 1.0`),
+        // given slightly HIGHER salience (`0.72` vs `0.70`) so it wins when `TopoConfig.enabled == false`.
+        let star_1d = cortex
+            .remember(
+                "alpha101 quartz",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.72),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let s1 = cortex
+            .remember(
+                "beta102 lantern",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.50),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let s2 = cortex
+            .remember(
+                "gamma103 turbine",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.50),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let s3 = cortex
+            .remember(
+                "delta104 compass",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.50),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+
+        // Subgraph B: converged directed 3-simplex `(v0 -> v1 -> v2 -> sink_3d)` (`max_dim == 3 => g_topo > 1.06`),
+        // given slightly LOWER salience (`0.70`).
+        let sink_3d = cortex
+            .remember(
+                "epsilon201 prism",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let v0 = cortex
+            .remember(
+                "zeta202 basalt",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.50),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let v1 = cortex
+            .remember(
+                "eta203 cobalt",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.50),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let v2 = cortex
+            .remember(
+                "theta204 zircon",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.50),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+
+        let edges = [
+            // Equal Hop-1 bridges from `q_seed` into `star_1d` and `sink_3d`
+            (&q_seed.id, &star_1d.id),
+            (&q_seed.id, &sink_3d.id),
+            // 1D 3-spoke star into `star_1d` (zero triangles)
+            (&s1.id, &star_1d.id),
+            (&s2.id, &star_1d.id),
+            (&s3.id, &star_1d.id),
+            // Directed 3-simplex (6 transitive edges) converging on `sink_3d`
+            (&v0.id, &v1.id),
+            (&v0.id, &v2.id),
+            (&v0.id, &sink_3d.id),
+            (&v1.id, &v2.id),
+            (&v1.id, &sink_3d.id),
+            (&v2.id, &sink_3d.id),
+        ];
+        for (src, tgt) in edges {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.80),
+                )
+                .await
+                .unwrap();
+        }
+
+        // 1. Read-only control first with `TopoConfig.enabled == false`: `star_1d` (salience 0.72) outranks `sink_3d` (0.70).
+        let cortex_topo_off = CerebroCortex::new_with_jepa_l5_and_topo(
+            mk_cfg(),
+            jepa_off,
+            l5_off,
+            TopoConfig {
+                enabled: false,
+                ..TopoConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let ro_off = cortex_topo_off
+            .recall_readonly("zzqseed99", 5, scope.clone())
+            .await
+            .unwrap();
+        let pos_star_off = ro_off
+            .iter()
+            .position(|(n, _, _)| n.id == star_1d.id)
+            .unwrap();
+        let pos_sink_off = ro_off
+            .iter()
+            .position(|(n, _, _)| n.id == sink_3d.id)
+            .unwrap();
+        assert!(
+            pos_star_off < pos_sink_off,
+            "with topology disabled, higher-salience 1D star must outrank 3-simplex sink: {ro_off:?}"
+        );
+
+        // 2. With `TopoConfig.enabled == true` (Nano tier default), `recall_readonly` and `recall_traced`
+        //    promote `sink_3d` strictly ahead of `star_1d` and populate `RecallTrace.topology`!
+        let ro_on = cortex
+            .recall_readonly("zzqseed99", 5, scope.clone())
+            .await
+            .unwrap();
+        let pos_star_ro = ro_on
+            .iter()
+            .position(|(n, _, _)| n.id == star_1d.id)
+            .unwrap();
+        let pos_sink_ro = ro_on
+            .iter()
+            .position(|(n, _, _)| n.id == sink_3d.id)
+            .unwrap();
+        assert!(
+            pos_sink_ro < pos_star_ro,
+            "recall_readonly must promote converged 3-simplex sink over 1D star"
+        );
+
+        let (hits_on, trace_on) = cortex
+            .recall_traced("zzqseed99", 5, scope.clone())
+            .await
+            .unwrap();
+        let pos_star_on = hits_on
+            .iter()
+            .position(|(n, _)| n.id == star_1d.id)
+            .unwrap();
+        let pos_sink_on = hits_on
+            .iter()
+            .position(|(n, _)| n.id == sink_3d.id)
+            .unwrap();
+        assert!(
+            pos_sink_on < pos_star_on,
+            "recall_traced must promote converged 3-simplex sink over 1D star: {hits_on:?}"
+        );
+        for (_, sc) in &hits_on {
+            assert!((0.0..=1.0).contains(sc), "wire score clamped: {sc}");
+        }
+
+        let topo = trace_on
+            .topology
+            .expect("RecallTrace.topology must be populated when enabled");
+        assert_eq!(topo.active_nodes, 9);
+        assert_eq!(topo.active_edges, 11);
+        assert_eq!(topo.simplex_counts, [9, 11, 4, 1, 0, 0]);
+        assert_eq!(topo.max_dim, 3);
+        assert_eq!(topo.euler_char, 1);
+        assert_eq!(topo.betti_0, 1);
+        assert_eq!(topo.betti_1, 0);
+        assert!(
+            topo.simplex_boosts
+                .iter()
+                .any(|(id, g)| *id == sink_3d.id && *g > 1.05),
+            "simplex_boosts must log sink_3d boost > 1.05, got {:?}",
+            topo.simplex_boosts
+        );
+        assert!(
+            topo.simplex_boosts.iter().all(|(id, _)| *id != star_1d.id),
+            "1D star node must keep g_topo == 1.0 and stay out of simplex_boosts"
+        );
+
+        // And `recall_traced` with `TopoConfig.enabled == false` omits `trace.topology` (`None`).
+        let (_, trace_off) = cortex_topo_off
+            .recall_traced("zzqseed99", 5, scope)
+            .await
+            .unwrap();
+        assert!(trace_off.topology.is_none());
+    }
+
+    #[tokio::test]
+    async fn t2_private_foreign_vertex_never_completes_phantom_simplex() {
+        let dir = tempfile::tempdir().unwrap();
+        let cortex = CerebroCortex::new_with_jepa_l5_and_topo(
+            Config {
+                db_path: dir.path().join("t2_priv.db"),
+                embed_model: String::new(),
+                anthropic_key: None,
+            },
+            JepaConfig {
+                enabled: false,
+                ..JepaConfig::default()
+            },
+            L5Config {
+                enabled: false,
+                ..L5Config::default()
+            },
+            TopoConfig::default(),
+        )
+        .await
+        .unwrap();
+        let alice = VisibilityScope::for_agent(AgentId("ALICE".into()));
+        let bob = VisibilityScope::for_agent(AgentId("BOB".into()));
+
+        let q_seed = cortex
+            .remember(
+                "zzprivq88 anchor01",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.75),
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+        let u_node = cortex
+            .remember(
+                "spoke202 quartz",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+        let v_node = cortex
+            .remember(
+                "spoke303 cobalt",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.70),
+                bob.clone(),
+            )
+            .await
+            .unwrap();
+
+        // Visible 1D chain `q_seed -> u_node -> v_node` (zero visible triangles!).
+        for (src, tgt) in [(&q_seed.id, &u_node.id), (&u_node.id, &v_node.id)] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.85),
+                )
+                .await
+                .unwrap();
+        }
+
+        // Alice inserts a Private memory bridging `{q_seed, u_node, alice_priv, v_node}` into triangles!
+        let alice_priv = cortex
+            .remember_with_visibility(
+                "secret404 zircon",
+                Some(MemoryType::Semantic),
+                None,
+                Some(0.80),
+                alice.clone(),
+                Some(Visibility::Private),
+            )
+            .await
+            .unwrap();
+
+        // Close `(q_seed -> u_node -> alice_priv)` and `(u_node -> alice_priv -> v_node)` triangles via Alice's private vertex
+        for (src, tgt) in [
+            (&q_seed.id, &alice_priv.id),
+            (&u_node.id, &alice_priv.id),
+            (&alice_priv.id, &v_node.id),
+        ] {
+            cortex
+                .associate(
+                    src.clone(),
+                    tgt.clone(),
+                    AssociativeLink::new(src.clone(), tgt.clone(), LinkType::Causal, 0.85),
+                )
+                .await
+                .unwrap();
+        }
+
+        // Positive control: Alice can access her private vertex, so she observes triangles (`max_dim == 2`).
+        let (_, alice_trace) = cortex.recall_traced("zzprivq88", 5, alice).await.unwrap();
+        let alice_topo = alice_trace.topology.unwrap();
+        assert_eq!(alice_topo.active_nodes, 4);
+        assert_eq!(alice_topo.simplex_counts[2], 2);
+        assert_eq!(alice_topo.max_dim, 2);
+
+        // Isolation invariant (`D5`): Bob cannot access `alice_priv`, so it NEVER enters `active_vertices`
+        // and NEVER completes a phantom triangle or boosts `u_node` / `v_node`!
+        let (_, bob_trace) = cortex.recall_traced("zzprivq88", 5, bob).await.unwrap();
+        let bob_topo = bob_trace.topology.unwrap();
+        assert_eq!(bob_topo.active_nodes, 3);
+        assert_eq!(bob_topo.active_edges, 2);
+        assert_eq!(bob_topo.simplex_counts[2], 0);
+        assert_eq!(bob_topo.max_dim, 1);
+        assert!(bob_topo.simplex_boosts.is_empty());
+    }
+}

@@ -33,6 +33,9 @@ pub struct RecallTrace {
     /// (`g_l5 > 1.05`) applied to returned top-k memories (`L1`, `J-S5`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apical_bursts: Vec<(MemoryId, f32)>,
+    /// Additive active-subgraph directed simplicial & mod-2 homology summary (`T2`, `D17`, `J-S5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology: Option<crate::topology::ActiveTopologySummary>,
     pub events: Vec<RecallTraceEvent>,
     pub activated: Vec<(MemoryId, f32)>,
 }
@@ -840,6 +843,17 @@ impl CerebroCortex {
                     .collect()
             };
         let (activated, events) = spread_events(&storage.graph.graph, &seeds, &visible_nodes);
+        let mut topo_analysis = if self.topo_config.enabled {
+            let active_verts = collect_visible_active_vertices(&seeds, &activated, &visible_nodes);
+            Some(crate::topology::analyze_active_subgraph(
+                &storage.graph.graph,
+                &active_verts,
+                Utc::now(),
+                self.topo_config.gain,
+            ))
+        } else {
+            None
+        };
 
         // Wire-ready trace filtered strictly to `visible_nodes` (`H-11`, `J-S5`).
         // Note (`L2`, `MSG-003` #1): traversal stamping & waking spine-head LTP are deferred
@@ -890,6 +904,7 @@ impl CerebroCortex {
             seeds: trace_seeds,
             jepa_seeds: trace_jepa_seeds,
             apical_bursts: Vec::new(),
+            topology: None,
             events: trace_events,
             activated: assoc_map.iter().map(|(id, s)| (id.clone(), *s)).collect(),
         };
@@ -939,12 +954,18 @@ impl CerebroCortex {
         // 4. Bulk-load full nodes
         let nodes = storage.sqlite.get_memories_by_ids(&all_ids, &scope).await?;
 
-        // 5. Base prefrontal ranking + Layer-5 apical-basal coincidence amplification (`L1`, `D16`).
+        // 5. Base prefrontal ranking + Layer-5 apical-basal coincidence (`L1`, `D16`)
+        //    + waking simplicial coherence gain (`T2`, `D17`).
         let base_ranked = self
             .prefrontal
             .rank_results(&nodes, Some(&sims_map), Some(&assoc_map));
-        let (ranked_l5, bursts) =
-            self.apply_l5_apical_ranking(base_ranked, &sims_map, &emb_map, apical_tuft.as_ref());
+        let (ranked_l5, bursts) = self.apply_l5_apical_ranking(
+            base_ranked,
+            &sims_map,
+            &emb_map,
+            apical_tuft.as_ref(),
+            topo_analysis.as_ref().map(|a| &a.multipliers),
+        );
         let node_map: HashMap<MemoryId, MemoryNode> =
             nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
 
@@ -956,9 +977,18 @@ impl CerebroCortex {
                         trace.apical_bursts.push((id.clone(), g_l5));
                     }
                 }
+                if let Some(ref mut topo) = topo_analysis {
+                    if let Some(&g_topo) = topo.multipliers.get(&id) {
+                        if g_topo > 1.02 {
+                            let g_round = (g_topo * 1000.0).round() / 1000.0;
+                            topo.summary.simplex_boosts.push((id.clone(), g_round));
+                        }
+                    }
+                }
                 results.push((n.clone(), wire_score));
             }
         }
+        trace.topology = topo_analysis.map(|a| a.summary);
 
         // Reinforcement (ACT-R + FSRS) on returned top-k.
         let now = Utc::now();
@@ -1244,6 +1274,17 @@ impl CerebroCortex {
                     .collect()
             };
         let (activated, _events) = spread_events(&storage.graph.graph, &seeds, &visible_nodes);
+        let topo_analysis = if self.topo_config.enabled {
+            let active_verts = collect_visible_active_vertices(&seeds, &activated, &visible_nodes);
+            Some(crate::topology::analyze_active_subgraph(
+                &storage.graph.graph,
+                &active_verts,
+                Utc::now(),
+                self.topo_config.gain,
+            ))
+        } else {
+            None
+        };
         let is_vis = |idx: NodeIndex| visible_nodes.get(&idx).copied().unwrap_or(false);
 
         let mut sims_map: HashMap<MemoryId, f32> = candidates.into_iter().collect();
@@ -1310,8 +1351,13 @@ impl CerebroCortex {
         let base_ranked = self
             .prefrontal
             .rank_results(&nodes, Some(&sims_map), Some(&assoc_map));
-        let (ranked_l5, _bursts) =
-            self.apply_l5_apical_ranking(base_ranked, &sims_map, &emb_map, apical_tuft.as_ref());
+        let (ranked_l5, _bursts) = self.apply_l5_apical_ranking(
+            base_ranked,
+            &sims_map,
+            &emb_map,
+            apical_tuft.as_ref(),
+            topo_analysis.as_ref().map(|a| &a.multipliers),
+        );
         let node_map: HashMap<MemoryId, MemoryNode> =
             nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
 
@@ -1391,19 +1437,20 @@ impl CerebroCortex {
         }
     }
 
-    /// Multiply `base_ranked` scores by $g_{\text{L5}}(B_m, A_m)$, sort by the unclamped
-    /// product so tie-breaking stays strictly monotonic above `1.0`, and clamp emitted
-    /// wire scores to `[0.0, 1.0]` (`MSG-003` Refinement #2).
+    /// Multiply `base_ranked` scores by $g_{\text{L5}}(B_m, A_m) \cdot g_{\text{topo}}(m)$,
+    /// sort by the unclamped product so tie-breaking stays strictly monotonic above `1.0`,
+    /// and clamp emitted wire scores to `[0.0, 1.0]` (`MSG-003` Refinement #2, `T2`).
     fn apply_l5_apical_ranking(
         &self,
         base_ranked: Vec<(MemoryId, f32)>,
         sims_map: &HashMap<MemoryId, f32>,
         emb_map: &HashMap<MemoryId, Vec<f32>>,
         apical_tuft: Option<&crate::activation::ApicalTuftContext>,
+        topo_multipliers: Option<&HashMap<MemoryId, f32>>,
     ) -> (Vec<(MemoryId, f32)>, HashMap<MemoryId, f32>) {
-        let Some(tuft) = apical_tuft else {
+        if apical_tuft.is_none() && topo_multipliers.is_none() {
             return (base_ranked, HashMap::new());
-        };
+        }
         let gain = self.l5_config.apical_gain;
         let floor = self.l5_config.basal_floor;
         let mut bursts: HashMap<MemoryId, f32> = HashMap::new();
@@ -1411,19 +1458,27 @@ impl CerebroCortex {
             .into_iter()
             .enumerate()
             .map(|(orig_idx, (id, base_score))| {
-                let basal = sims_map.get(&id).copied().unwrap_or(0.0);
-                let g_l5 = emb_map
-                    .get(&id)
-                    .and_then(|raw| crate::jepa::l2_normalize_checked(raw))
-                    .map(|sm| {
-                        let apical = tuft.apical_signal(&sm);
-                        crate::activation::apical_burst_multiplier(basal, apical, gain, floor)
-                    })
+                let g_l5 = if let Some(tuft) = apical_tuft {
+                    let basal = sims_map.get(&id).copied().unwrap_or(0.0);
+                    let mult = emb_map
+                        .get(&id)
+                        .and_then(|raw| crate::jepa::l2_normalize_checked(raw))
+                        .map(|sm| {
+                            let apical = tuft.apical_signal(&sm);
+                            crate::activation::apical_burst_multiplier(basal, apical, gain, floor)
+                        })
+                        .unwrap_or(1.0);
+                    if mult > 1.0 {
+                        bursts.insert(id.clone(), mult);
+                    }
+                    mult
+                } else {
+                    1.0
+                };
+                let g_topo = topo_multipliers
+                    .and_then(|m| m.get(&id).copied())
                     .unwrap_or(1.0);
-                if g_l5 > 1.0 {
-                    bursts.insert(id.clone(), g_l5);
-                }
-                let raw_score = base_score * g_l5;
+                let raw_score = base_score * g_l5 * g_topo;
                 (orig_idx, id, raw_score, raw_score.clamp(0.0, 1.0))
             })
             .collect();
@@ -1819,4 +1874,31 @@ async fn load_jepa_registry_from_sqlite(
         }
     }
     reg
+}
+
+/// Union of scope-visible Hop-0 seeds and post-spread activated vertices (`T2`, `D5`),
+/// retaining `max(seed_sim, spread_act)` per `NodeIndex` with zero SQLite I/O.
+fn collect_visible_active_vertices(
+    seeds: &[(NodeIndex, f32)],
+    activated: &HashMap<NodeIndex, f32>,
+    visible_nodes: &HashMap<NodeIndex, bool>,
+) -> Vec<(NodeIndex, f32)> {
+    let mut map: HashMap<NodeIndex, f32> = HashMap::with_capacity(activated.len() + seeds.len());
+    for &(idx, sim) in seeds {
+        if visible_nodes.get(&idx).copied().unwrap_or(false) {
+            let e = map.entry(idx).or_insert(0.0);
+            if sim > *e {
+                *e = sim;
+            }
+        }
+    }
+    for (&idx, &act) in activated {
+        if visible_nodes.get(&idx).copied().unwrap_or(false) {
+            let e = map.entry(idx).or_insert(0.0);
+            if act > *e {
+                *e = act;
+            }
+        }
+    }
+    map.into_iter().collect()
 }

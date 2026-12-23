@@ -267,4 +267,47 @@ mod tests {
 
         assert_eq!(jaccard_out(&[], &[]), 0.0, "0/0 guard must return 0.0");
     }
+
+    #[test]
+    fn waking_active_subgraph_ignores_single_word_semantic_cliques_until_consolidated() {
+        let now = Utc::now();
+        let mut g = GraphStore::new();
+        let a = g.add_node(MemoryId("a".into()));
+        let b = g.add_node(MemoryId("b".into()));
+        let c = g.add_node(MemoryId("c".into()));
+
+        // 1-word `auto_link_locked` Semantic triangle (`w = 0.45 < 0.50`): excluded from waking simplices.
+        for (u, v) in [("a", "b"), ("b", "c"), ("a", "c")] {
+            g.add_edge(AssociativeLink::new(
+                MemoryId(u.into()),
+                MemoryId(v.into()),
+                LinkType::Semantic,
+                0.45,
+            ))
+            .unwrap();
+        }
+        let weak = analyze_active_subgraph(&g.graph, &[(a, 0.9), (b, 0.5), (c, 0.5)], now, 0.15);
+        assert_eq!(weak.summary.simplex_counts[2], 0);
+        assert!((weak.multipliers[&MemoryId("c".into())] - 1.0).abs() < 1e-6);
+
+        // Once links mature (>= 0.50, e.g. 2-concept overlap `0.60` or LTP-graduated REM spine `0.52`),
+        // the triangle forms and boosts sink `c` (`g_topo > 1.0`).
+        let mut g2 = GraphStore::new();
+        let a2 = g2.add_node(MemoryId("a".into()));
+        let b2 = g2.add_node(MemoryId("b".into()));
+        let c2 = g2.add_node(MemoryId("c".into()));
+        for (u, v) in [("a", "b"), ("b", "c"), ("a", "c")] {
+            g2.add_edge(AssociativeLink::new(
+                MemoryId(u.into()),
+                MemoryId(v.into()),
+                LinkType::Semantic,
+                0.52,
+            ))
+            .unwrap();
+        }
+        let strong =
+            analyze_active_subgraph(&g2.graph, &[(a2, 0.9), (b2, 0.5), (c2, 0.5)], now, 0.15);
+        assert_eq!(strong.summary.simplex_counts[2], 1);
+        assert!(strong.multipliers[&MemoryId("c".into())] > 1.005);
+    }
 }
