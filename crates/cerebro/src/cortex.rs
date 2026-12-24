@@ -1742,8 +1742,9 @@ impl CerebroCortex {
         Ok(hits)
     }
 
-    /// Project a 384-dim BGE text vector into 512-dim CLIP space via `vision_bridge_v1`
-    /// and rank stored `vision_embeddings` within `scope` (`PF-09`, `J4`).
+    /// Project a 384-dim BGE text vector into visual modality space (`512d` CLIP or
+    /// `1536d` `[CLS ; mean_patch]`) via `vision_bridge_v1` and rank stored `vision_embeddings`
+    /// within `scope` (`PF-09`, `J4`, `P0`, `D19`).
     pub async fn search_vision_with_text_embedding(
         &self,
         raw_text_emb: &[f32],
@@ -1756,13 +1757,13 @@ impl CerebroCortex {
         let Some(bridge_st) = self.jepa_snapshot().ready_vision_bridge(4) else {
             return Ok(vec![]);
         };
-        if raw_text_emb.len() != bridge_st.predictor.in_dim {
+        if raw_text_emb.len() != bridge_st.model.hub_dim() {
             return Ok(vec![]);
         }
         let Some(unit_text) = crate::jepa::l2_normalize_checked(raw_text_emb) else {
             return Ok(vec![]);
         };
-        let clip_query = bridge_st.predictor.project(&unit_text);
+        let clip_query = bridge_st.model.project_from_hub(&unit_text);
 
         let storage = self.storage.read().await;
         let (scope_sql, scope_params) = scope.sql_filter();
@@ -1789,6 +1790,20 @@ impl CerebroCortex {
             .collect();
         hits.truncate(k);
         Ok(hits)
+    }
+
+    /// Lock-free bidirectional forward projection `Vision -> Semantic Hub` (`384d`) via
+    /// the orthonormal `StiefelBridge` in `vision_bridge_v1` (`Slice P0`, `CHARTER.md` `D19`).
+    pub fn project_vision_to_hub(&self, raw_vision_emb: &[f32]) -> Option<Vec<f32>> {
+        if !self.jepa_config.enabled {
+            return None;
+        }
+        let bridge_st = self.jepa_snapshot().ready_vision_bridge(1)?;
+        if raw_vision_emb.len() != bridge_st.model.modality_dim() {
+            return None;
+        }
+        let unit_vis = crate::jepa::l2_normalize_checked(raw_vision_emb)?;
+        bridge_st.model.project_to_hub(&unit_vis)
     }
 
     /// Backfill vector embeddings for memories that have none (`M-02` lock-free).

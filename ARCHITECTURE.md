@@ -189,13 +189,13 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
   - `memories` — 20 columns (content, type, layer, salience, JSON `tags`, `agent_id`, `visibility`, `thread_id`, emotion fields, timestamps, `access_count`, JSON `access_times`, `fsrs_*`, JSON `metadata`, `embedding` BLOB, `deleted_at`)
   - `memories_fts` — external-content FTS5 virtual table kept in sync for live (`deleted_at IS NULL`) rows by triggers
   - `memory_vectors` — `sqlite-vec` (`vec0`) 384-dim ANN virtual table keyed by `memories.rowid`
-  - `vision_embeddings` — 512-dim CLIP image embeddings + `image_path`
+  - `vision_embeddings` — `512d` CLIP or `1536d` Platonic `[CLS ; mean_patch]` image embeddings + `image_path`
   - `links` — `(source_id, target_id, link_type)` PK with `weight`, `created_at`, `last_traversed`, `traversal_count`
   - `memory_versions` — pre-edit content/tags/salience/visibility snapshots for undo (`restore_version`)
   - `episodes` & `episode_steps` — sequential episodic trajectories
   - `agents` — registered colony agent profiles
   - `graph_layout` — cached 2D PCA coordinates (`[-1, 1]^2`) for Lucida
-  - `jepa_models` — `CJEP` little-endian weight blobs & rolling loss/surprise baselines (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1`)
+  - `jepa_models` — `CJEP` little-endian weight blobs & rolling loss/surprise baselines (`associative_v1`, `cerebellum_v1`, and `vision_bridge_v1` closed-form `StiefelBridge` `arch_version = 4` with `v3` backward compatibility)
   - `procedure_outcomes` — context-tagged procedural execution ledger (`(context_embedding, success)`) for `cerebellum_v1`
   - `dream_reports` — JSON-serialized per-cycle consolidation reports
   - `audit_log` — append-only mutation ledger (powers `query_audit` and Lucida's Live `/events` SSE stream)
@@ -207,7 +207,7 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
 
 | Exec # | Phase (`PhaseResult.phase`) | Type | Description |
 | :---: | :--- | :--- | :--- |
-| 1 | `sws_replay` | Algorithmic | Replay unconsolidated episodes (`episodes.consolidated` watermark), strengthen temporal links, train Micro-JEPA `associative_v1` (+ optional `vision_bridge_v1`), and calibrate surprise $(\mu_e, \sigma_e^2)$ |
+| 1 | `sws_replay` | Algorithmic | Replay unconsolidated episodes (`episodes.consolidated` watermark), strengthen temporal links, train Micro-JEPA `associative_v1`, fit closed-form Stiefel Procrustes + Sinkhorn OT `vision_bridge_v1` (`D19`), and calibrate surprise $(\mu_e, \sigma_e^2)$ |
 | 2 | `pattern_extraction` | LLM | Cluster topical memories $\rightarrow$ reusable `Procedural` memories (with semantic rediscovery reinforcement & `DerivedFrom` cone links) |
 | 3 | `schema_formation` | LLM | Abstract episodes $\rightarrow$ `Schematic` principles, distil proven procedure clusters $\rightarrow$ `skill` schemas, & synthesize `Schematic` source-cones over unconed topological cavities (`cavity_schemas_formed`) |
 | 4 | `variation` | LLM | Refine struggling procedures (`dream_mutated`) & merge strong same-niche pairs (`dream_merged`) |

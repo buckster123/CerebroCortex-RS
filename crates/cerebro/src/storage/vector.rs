@@ -193,20 +193,22 @@ impl VectorStore {
         scope_sql: &str,
         scope_params: &[String],
     ) -> Result<Vec<(MemoryId, f32, Option<String>)>> {
-        if k == 0 {
+        if k == 0 || query.is_empty() {
             return Ok(Vec::new());
         }
+        let expected_bytes = std::mem::size_of_val(query) as i64;
         let conn = self.conn.lock().await;
         let sql = format!(
             "SELECT ve.memory_id, ve.embedding, ve.image_path \
              FROM vision_embeddings ve \
              JOIN memories m ON m.id = ve.memory_id \
-             WHERE {scope_sql} AND m.deleted_at IS NULL"
+             WHERE {scope_sql} AND m.deleted_at IS NULL AND length(ve.embedding) = ?"
         );
-        let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+        let mut dp: Vec<&dyn rusqlite::ToSql> = scope_params
             .iter()
             .map(|s| s as &dyn rusqlite::ToSql)
             .collect();
+        dp.push(&expected_bytes);
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(dp.as_slice(), |row| {
             let id: String = row.get(0)?;

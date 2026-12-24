@@ -92,35 +92,79 @@ impl SqliteStore {
         Ok(map)
     }
 
-    /// Metadata-only summaries (no 5 MB `weights_blob` read) for telemetry / `/stats`.
+    /// Metadata-only summaries (reading at most the 32-byte `CJEP` header, never the full
+    /// multi-megabyte `weights_blob`) for telemetry / `/stats`.
     pub async fn list_jepa_model_summaries(&self) -> Result<Vec<Value>> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
-            "SELECT model_key, embed_model_id, embed_dim, arch_version, step_count, \
-                    ema_loss, ema_surprise, var_surprise, length(weights_blob), updated_at \
-             FROM jepa_models ORDER BY model_key ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(json!({
-                "model_key": r.get::<_, String>(0)?,
-                "embed_model_id": r.get::<_, String>(1)?,
-                "embed_dim": r.get::<_, i64>(2)?,
-                "arch_version": r.get::<_, i64>(3)?,
-                "step_count": r.get::<_, i64>(4)?,
-                "ema_loss": r.get::<_, f64>(5)?,
-                "ema_surprise": r.get::<_, f64>(6)?,
-                "var_surprise": r.get::<_, f64>(7)?,
-                "blob_bytes": r.get::<_, i64>(8)?,
-                "updated_at": r.get::<_, String>(9)?,
-            }))
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        query_jepa_model_summaries_sync(&conn)
     }
+}
 
+pub(super) fn query_jepa_model_summaries_sync(conn: &rusqlite::Connection) -> Result<Vec<Value>> {
+    use crate::jepa::{
+        ARCH_VERSION_STIEFEL_BRIDGE, CJEP_HEADER_BYTES, CJEP_MAGIC, STIEFEL_FLAG_CENTERED,
+        STIEFEL_FLAG_SINKHORN_REFINED,
+    };
+
+    let mut stmt = conn.prepare(
+        "SELECT model_key, embed_model_id, embed_dim, arch_version, step_count, \
+                ema_loss, ema_surprise, var_surprise, length(weights_blob), updated_at, \
+                substr(weights_blob, 1, 32) \
+         FROM jepa_models ORDER BY model_key ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let arch = r.get::<_, i64>(3)?;
+        let hdr: Vec<u8> = r.get(10)?;
+        let mut obj = json!({
+            "model_key": r.get::<_, String>(0)?,
+            "embed_model_id": r.get::<_, String>(1)?,
+            "embed_dim": r.get::<_, i64>(2)?,
+            "arch_version": arch,
+            "step_count": r.get::<_, i64>(4)?,
+            "ema_loss": r.get::<_, f64>(5)?,
+            "ema_surprise": r.get::<_, f64>(6)?,
+            "var_surprise": r.get::<_, f64>(7)?,
+            "blob_bytes": r.get::<_, i64>(8)?,
+            "updated_at": r.get::<_, String>(9)?,
+        });
+        if arch == ARCH_VERSION_STIEFEL_BRIDGE as i64
+            && hdr.len() >= CJEP_HEADER_BYTES
+            && hdr[0..4] == CJEP_MAGIC
+        {
+            let in_dim = u32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]);
+            let flags = u32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
+            let cos_raw = f32::from_bits(u32::from_le_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]));
+            let c = if cos_raw.is_finite() {
+                cos_raw.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            let c_pos = c.clamp(0.05, 1.0);
+            let sigma = ((1.0 / (c_pos * c_pos)) - 1.0).max(0.0).sqrt();
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("in_dim".into(), json!(in_dim));
+                map.insert(
+                    "centered".into(),
+                    json!((flags & STIEFEL_FLAG_CENTERED) != 0),
+                );
+                map.insert(
+                    "sinkhorn_refined".into(),
+                    json!((flags & STIEFEL_FLAG_SINKHORN_REFINED) != 0),
+                );
+                map.insert("heldout_cosine".into(), json!(c));
+                map.insert("matched_decoder_sigma".into(), json!(sigma));
+            }
+        }
+        Ok(obj)
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+impl SqliteStore {
     /// Record a context-tagged execution outcome in `procedure_outcomes` (`J4`, `J-S4`),
     /// bounding total retained rows to `10_000`.
     pub async fn record_procedure_outcome_sample(
@@ -305,6 +349,141 @@ impl SqliteStore {
             }
         }
         Ok(out)
+    }
+
+    /// Auto-detect the dominant paired visual embedding dimension in `scope` (preferring
+    /// `1536d` `[CLS ; mean_patch]` once `>= min_pairs` exist, falling back to `512d` CLIP
+    /// or the most populous valid dimension) and harvest up to `max_pairs` `(hub_vec, vision_vec)` pairs.
+    pub async fn harvest_vision_bridge_pairs_auto_dim(
+        &self,
+        scope: &crate::types::VisibilityScope,
+        text_dim: usize,
+        min_pairs: usize,
+        max_pairs: usize,
+    ) -> Result<Option<(usize, Vec<(Vec<f32>, Vec<f32>)>)>> {
+        if text_dim == 0 || max_pairs == 0 {
+            return Ok(None);
+        }
+        // Prefer richer 1536d Platonic `[CLS ; mean_patch]` features whenever enough pairs exist.
+        for preferred_dim in [1536usize, crate::jepa::CLIP_EMBEDDING_DIM, 384usize] {
+            let pairs = self
+                .harvest_vision_bridge_pairs(scope, text_dim, preferred_dim, max_pairs)
+                .await?;
+            if pairs.len() >= min_pairs {
+                return Ok(Some((preferred_dim, pairs)));
+            }
+        }
+
+        // General fallback for any custom encoder width stored in `vision_embeddings`.
+        let text_bytes = (text_dim * std::mem::size_of::<f32>()) as i64;
+        let (s_sql, s_params) = scope.sql_filter();
+        let s_sql_m = qualify_memories_scope(s_sql, "m");
+        let candidate_dim = {
+            let conn = self.conn.lock().await;
+            let sql = format!(
+                "SELECT length(ve.embedding), COUNT(*) AS cnt \
+                 FROM vision_embeddings ve \
+                 JOIN memories m ON m.id = ve.memory_id \
+                 WHERE m.deleted_at IS NULL \
+                   AND m.embedding IS NOT NULL AND length(m.embedding) = ? \
+                   AND length(ve.embedding) > 0 AND (length(ve.embedding) % 4) = 0 \
+                   AND {s_sql_m} \
+                 GROUP BY length(ve.embedding) \
+                 ORDER BY cnt DESC LIMIT 1"
+            );
+            let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&text_bytes];
+            for p in &s_params {
+                dp.push(p);
+            }
+            conn.query_row(&sql, dp.as_slice(), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()?
+        };
+
+        if let Some((v_bytes, cnt)) = candidate_dim {
+            if (cnt as usize) >= min_pairs && v_bytes > 0 {
+                let v_dim = (v_bytes as usize) / std::mem::size_of::<f32>();
+                let pairs = self
+                    .harvest_vision_bridge_pairs(scope, text_dim, v_dim, max_pairs)
+                    .await?;
+                if pairs.len() >= min_pairs {
+                    return Ok(Some((v_dim, pairs)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Harvest unpaired/global hub text embeddings (`text_dim`) and visual embeddings (`vision_dim`)
+    /// in `scope` for modality cone centering (`arXiv:2610.39302` Appendix C) and Sinkhorn OT refinement.
+    pub async fn harvest_unpaired_vision_clouds(
+        &self,
+        scope: &crate::types::VisibilityScope,
+        text_dim: usize,
+        vision_dim: usize,
+        max_samples: usize,
+    ) -> Result<(Vec<Vec<f32>>, Vec<Vec<f32>>)> {
+        use crate::{jepa::l2_normalize_checked, storage::vector::blob_to_vec};
+
+        if text_dim == 0 || vision_dim == 0 || max_samples == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let text_bytes = (text_dim * std::mem::size_of::<f32>()) as i64;
+        let vision_bytes = (vision_dim * std::mem::size_of::<f32>()) as i64;
+        let limit_i64 = max_samples as i64;
+        let (s_sql, s_params) = scope.sql_filter();
+        let s_sql_m = qualify_memories_scope(s_sql, "m");
+
+        let conn = self.conn.lock().await;
+
+        let text_sql = format!(
+            "SELECT m.embedding FROM memories m \
+             WHERE m.deleted_at IS NULL \
+               AND m.embedding IS NOT NULL AND length(m.embedding) = ? \
+               AND m.memory_type IN ('episodic', 'semantic', 'schematic') \
+               AND {s_sql_m} \
+             ORDER BY m.salience DESC, m.updated_at DESC LIMIT ?"
+        );
+        let mut t_dp: Vec<&dyn rusqlite::ToSql> = vec![&text_bytes];
+        for p in &s_params {
+            t_dp.push(p);
+        }
+        t_dp.push(&limit_i64);
+        let mut t_stmt = conn.prepare(&text_sql)?;
+        let t_rows = t_stmt.query_map(t_dp.as_slice(), |r| r.get::<_, Vec<u8>>(0))?;
+        let mut text_cloud = Vec::new();
+        for r in t_rows {
+            let v = blob_to_vec(&r?);
+            if let Some(u) = l2_normalize_checked(&v) {
+                text_cloud.push(u);
+            }
+        }
+
+        let vis_sql = format!(
+            "SELECT ve.embedding FROM vision_embeddings ve \
+             JOIN memories m ON m.id = ve.memory_id \
+             WHERE m.deleted_at IS NULL \
+               AND length(ve.embedding) = ? \
+               AND {s_sql_m} \
+             ORDER BY ve.created_at DESC LIMIT ?"
+        );
+        let mut v_dp: Vec<&dyn rusqlite::ToSql> = vec![&vision_bytes];
+        for p in &s_params {
+            v_dp.push(p);
+        }
+        v_dp.push(&limit_i64);
+        let mut v_stmt = conn.prepare(&vis_sql)?;
+        let v_rows = v_stmt.query_map(v_dp.as_slice(), |r| r.get::<_, Vec<u8>>(0))?;
+        let mut vision_cloud = Vec::new();
+        for r in v_rows {
+            let v = blob_to_vec(&r?);
+            if let Some(u) = l2_normalize_checked(&v) {
+                vision_cloud.push(u);
+            }
+        }
+
+        Ok((text_cloud, vision_cloud))
     }
 }
 

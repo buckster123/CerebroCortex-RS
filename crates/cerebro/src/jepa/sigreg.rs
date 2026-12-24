@@ -243,4 +243,55 @@ mod tests {
             "avg_var={avg_var} should approach unit variance"
         );
     }
+
+    #[test]
+    fn sigreg_scale_invariant_across_batch_sizes() {
+        // `arXiv:2610.39302` Table 14 guard (`RFC-PLATONIC-01` §1.1):
+        // Scaling batch size 16x (`B = 32` -> `B = 512`) on shifted non-isotropic N(0.4, 0.25 I_16)
+        // must NOT inflate SIGReg loss by 16x, and per-sample gradient RMS must scale as ~1/B.
+        let d = 16usize;
+        let sample_cloud = |b: usize, seed: u64| -> Vec<Vec<f32>> {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut out = Vec::with_capacity(b);
+            for _ in 0..b {
+                let mut row = vec![0.0f32; d];
+                let mut i = 0usize;
+                while i < d {
+                    let u1 = rng.gen_range(1e-7f32..1.0f32);
+                    let u2 = rng.gen_range(0.0f32..std::f32::consts::TAU);
+                    let r = (-2.0 * u1.ln()).sqrt();
+                    let (s, c) = u2.sin_cos();
+                    row[i] = 0.4 + 0.5 * r * c;
+                    if i + 1 < d {
+                        row[i + 1] = 0.4 + 0.5 * r * s;
+                    }
+                    i += 2;
+                }
+                out.push(row);
+            }
+            out
+        };
+
+        let cloud_32 = sample_cloud(32, 2026);
+        let cloud_512 = sample_cloud(512, 2027);
+        let (loss_32, grads_32) = sigreg_epps_pulley_loss(&cloud_32, 128, 777);
+        let (loss_512, grads_512) = sigreg_epps_pulley_loss(&cloud_512, 128, 777);
+
+        let loss_ratio = loss_512 / loss_32;
+        assert!(
+            (0.65..1.35).contains(&loss_ratio),
+            "SIGReg loss must remain O(1) across 16x batch scaling (got B=32: {loss_32:.4}, B=512: {loss_512:.4}, ratio={loss_ratio:.3})"
+        );
+
+        let rms = |g: &[Vec<f32>]| -> f32 {
+            let n = (g.len() * d) as f32;
+            let sq: f32 = g.iter().flat_map(|r| r.iter()).map(|x| x * x).sum();
+            (sq / n).sqrt()
+        };
+        let grad_ratio = rms(&grads_32) / rms(&grads_512);
+        assert!(
+            (11.0..21.0).contains(&grad_ratio),
+            "Per-sample SIGReg gradient RMS must scale as ~1/B (~16x across 32 vs 512, got {grad_ratio:.2}x)"
+        );
+    }
 }

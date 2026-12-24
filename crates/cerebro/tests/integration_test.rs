@@ -4473,11 +4473,51 @@ mod jepa_j4_cerebellum_vision_and_telemetry {
         let jepa_models = stats["jepa"]["models"]
             .as_array()
             .expect("top-level jepa.models array");
+        let vb_entry = jepa_models
+            .iter()
+            .find(|m| m["model_key"] == "vision_bridge_v1")
+            .expect("jepa.models must report vision_bridge_v1 metadata without weights_blob");
+        assert_eq!(
+            vb_entry["arch_version"],
+            cerebro::jepa::ARCH_VERSION_STIEFEL_BRIDGE,
+            "vision_bridge_v1 must train as closed-form StiefelBridge (arch_version = 4)"
+        );
+        assert!(vb_entry["heldout_cosine"].as_f64().is_some());
+        assert!(vb_entry["matched_decoder_sigma"].as_f64().is_some());
+
+        // Verify bidirectional Vision -> Hub projection (`512 -> 384`) on the exact same Stiefel matrix,
+        // and verify seamless backward-compatible load + Dream upgrade of a legacy `arch_version = 3` blob!
+        let hub_from_clip3 = cortex
+            .project_vision_to_hub(&axis(CLIP_EMBEDDING_DIM, 23))
+            .expect("StiefelBridge supports bidirectional Vision -> Hub projection");
+        let cos_hub3: f32 = hub_from_clip3
+            .iter()
+            .zip(query_text_384.iter())
+            .map(|(a, b)| a * b)
+            .sum();
         assert!(
-            jepa_models
-                .iter()
-                .any(|m| m["model_key"] == "vision_bridge_v1"),
-            "jepa.models must report vision_bridge_v1 metadata without weights_blob"
+            cos_hub3 > 0.99,
+            "bidirectional Stiefel Vision -> Hub must recover plate 3 hub vector (got cos={cos_hub3:.4})"
+        );
+
+        let legacy_v3 = cerebro::jepa::VisionBridgePredictor::new_default(99);
+        let legacy_rec = cerebro::jepa::JepaModelRecord {
+            model_key: cerebro::jepa::MODEL_KEY_VISION_BRIDGE.to_string(),
+            embed_model_id: cerebro::config::EMBED_MODEL.to_string(),
+            embed_dim: EMBEDDING_DIM,
+            arch_version: cerebro::jepa::ARCH_VERSION_VISION_BRIDGE,
+            step_count: 10,
+            ema_loss: 0.42,
+            ema_surprise: 0.0,
+            var_surprise: 0.0,
+            weights_blob: legacy_v3.to_cjep_bytes(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        let loaded_legacy = cerebro::jepa::VisionBridgeJepaState::from_record(&legacy_rec)
+            .expect("VisionBridgeJepaState must decode legacy arch_version = 3 blobs");
+        assert_eq!(
+            loaded_legacy.model.arch_version(),
+            cerebro::jepa::ARCH_VERSION_VISION_BRIDGE
         );
     }
 }
