@@ -26,6 +26,7 @@ fn build_synthetic_bge_small_q8() -> BgeSmallEncoder {
         intermediate_size: 1_536,
         max_position_embeddings: 512,
         layer_norm_eps: 1e-12,
+        ..BertConfig::default()
     };
 
     type RawBlob = (String, Vec<usize>, Vec<u8>);

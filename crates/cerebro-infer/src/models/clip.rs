@@ -32,6 +32,23 @@ use crate::{
 const CLIP_IMAGE_MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
 const CLIP_IMAGE_STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
 
+/// Maximum evenly-spaced frames pooled by default in `ClipVitB32Encoder::encode_frame_burst`
+/// (`arXiv:2610.39302` Theorem 3 & Table 11).
+pub const DEFAULT_FRAME_BURST_MAX: usize = 8;
+
+/// Multi-view visual representation bundle emitted by `ClipVitB32Encoder` (`Slice P1`, `D19`).
+#[derive(Debug, Clone)]
+pub struct PlatonicVisionFeatures {
+    /// Backward-compatible L2-normalized `512d` OpenAI CLIP `[CLS]` projection.
+    pub proj_512: Vec<f32>,
+    /// Platonic `2 * hidden_size` (`1536d` for ViT-B/32) representation:
+    /// independent unit-RMS `post_layernorm(cls_768)` concatenated with independent unit-RMS
+    /// `mean(patches[1..50])`, then L2-normalized (`arXiv:2610.39302` Table 12 & `MSG-026` §4).
+    pub cls_plus_mean_1536: Vec<f32>,
+    /// Pre-pool `[50 * 768]` ViT `last_hidden_state` tokens (`[CLS, patch_1..patch_49]`).
+    pub patches_50x768: Vec<f32>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ClipVisionConfig {
     #[serde(default = "default_vis_hidden")]
@@ -191,6 +208,12 @@ impl ClipConfig {
         }
         Ok(())
     }
+}
+
+struct ImageForwardOutput {
+    proj_512: Vec<f32>,
+    platonic_1536: Option<Vec<f32>>,
+    patches: Option<Vec<f32>>,
 }
 
 struct PreLnBlockKeys {
@@ -388,22 +411,102 @@ impl ClipVitB32Encoder {
 
     /// Encode raw image bytes (`PNG`/`JPEG`/`WebP`/`GIF`) into an L2-normalized `512d` CLIP vector.
     pub fn encode_image(&self, image_bytes: &[u8]) -> Result<Vec<f32>> {
-        let (emb, _) = self.encode_image_internal(image_bytes, false)?;
-        Ok(emb)
+        Ok(self
+            .encode_image_internal(image_bytes, false, false)?
+            .proj_512)
     }
 
     /// Encode raw image bytes into BOTH the `512d` CLIP vector AND the `[50 * 768]` pre-pool
     /// ViT `last_hidden_state` spatial tokens (`[CLS, patch_1..patch_49]`) for `I4` `VL-JEPA`.
     pub fn encode_image_with_patches(&self, image_bytes: &[u8]) -> Result<(Vec<f32>, Vec<f32>)> {
-        let (emb, patches) = self.encode_image_internal(image_bytes, true)?;
-        Ok((emb, patches.unwrap_or_default()))
+        let out = self.encode_image_internal(image_bytes, false, true)?;
+        Ok((out.proj_512, out.patches.unwrap_or_default()))
+    }
+
+    /// Encode raw image bytes into the full `PlatonicVisionFeatures` bundle (`512d` projection,
+    /// independent unit-RMS `[CLS ; mean_patch]` `1536d`, and `[50 * 768]` spatial patches).
+    pub fn encode_image_platonic_features(
+        &self,
+        image_bytes: &[u8],
+    ) -> Result<PlatonicVisionFeatures> {
+        let out = self.encode_image_internal(image_bytes, true, true)?;
+        Ok(PlatonicVisionFeatures {
+            proj_512: out.proj_512,
+            cls_plus_mean_1536: out.platonic_1536.unwrap_or_default(),
+            patches_50x768: out.patches.unwrap_or_default(),
+        })
+    }
+
+    /// Encode a video/screen burst of up to `DEFAULT_FRAME_BURST_MAX` (`8`) evenly-spaced frames,
+    /// averaging per-frame unit representations to cancel viewpoint/motion nuisance with zero
+    /// video training (`arXiv:2610.39302` Theorem 3 & Table 11, `Slice P1`).
+    pub fn encode_frame_burst(&self, frames: &[&[u8]]) -> Result<PlatonicVisionFeatures> {
+        self.encode_frame_burst_with_max(frames, DEFAULT_FRAME_BURST_MAX)
+    }
+
+    pub fn encode_frame_burst_with_max(
+        &self,
+        frames: &[&[u8]],
+        max_frames: usize,
+    ) -> Result<PlatonicVisionFeatures> {
+        if frames.is_empty() {
+            return Err(InferError::InvalidConfig(
+                "encode_frame_burst requires at least 1 frame".into(),
+            ));
+        }
+        let cap = max_frames.max(1);
+        let selected_indices: Vec<usize> = if frames.len() <= cap {
+            (0..frames.len()).collect()
+        } else if cap == 1 {
+            vec![frames.len() / 2]
+        } else {
+            (0..cap)
+                .map(|k| (k * (frames.len() - 1)) / (cap - 1))
+                .collect()
+        };
+
+        if selected_indices.len() == 1 {
+            return self.encode_image_platonic_features(frames[selected_indices[0]]);
+        }
+
+        let first = self.encode_image_platonic_features(frames[selected_indices[0]])?;
+        let mut sum_512 = first.proj_512;
+        let mut sum_1536 = first.cls_plus_mean_1536;
+        let mut sum_patches = first.patches_50x768;
+
+        for &idx in &selected_indices[1..] {
+            let feat = self.encode_image_platonic_features(frames[idx])?;
+            for (dst, &src) in sum_512.iter_mut().zip(feat.proj_512.iter()) {
+                *dst += src;
+            }
+            for (dst, &src) in sum_1536.iter_mut().zip(feat.cls_plus_mean_1536.iter()) {
+                *dst += src;
+            }
+            for (dst, &src) in sum_patches.iter_mut().zip(feat.patches_50x768.iter()) {
+                *dst += src;
+            }
+        }
+
+        let inv_f = 1.0f32 / (selected_indices.len() as f32);
+        for v in &mut sum_patches {
+            *v *= inv_f;
+        }
+        l2_normalize_inplace(&mut sum_512);
+        l2_normalize_inplace(&mut sum_1536);
+
+        Ok(PlatonicVisionFeatures {
+            proj_512: sum_512,
+            cls_plus_mean_1536: sum_1536,
+            patches_50x768: sum_patches,
+        })
     }
 
     fn encode_image_internal(
         &self,
         image_bytes: &[u8],
+        export_platonic_1536: bool,
         export_patches: bool,
-    ) -> Result<(Vec<f32>, Option<Vec<f32>>)> {
+    ) -> Result<ImageForwardOutput> {
         let inner = &*self.inner;
         let v = &inner.cfg.vision_config;
         let proj_dim = inner.cfg.projection_dim;
@@ -516,6 +619,20 @@ impl ClipVitB32Encoder {
             v.layer_norm_eps,
             &mut norm_buf[..h],
         );
+
+        // Optional `1536d` (`2 * h`) Platonic `[unit_rms(post_ln_cls) ; unit_rms(mean_patch)]` tap
+        // (`arXiv:2610.39302` Table 12 & `MSG-026` §4 independent unit-RMS scaling).
+        let platonic_1536 = if export_platonic_1536 {
+            Some(build_unit_rms_cls_plus_mean_patch(
+                &norm_buf[..h],
+                &hidden_a[h..seq_len * h],
+                num_patches,
+                h,
+            ))
+        } else {
+            None
+        };
+
         let vis_proj_w = inner
             .weights
             .linear_weight(&[inner.vis_proj_key.as_str()])?;
@@ -523,7 +640,11 @@ impl ClipVitB32Encoder {
         linear_forward(&norm_buf[..h], 1, h, vis_proj_w, None, q_in, &mut out);
         l2_normalize_inplace(&mut out);
 
-        Ok((out, exported_patches))
+        Ok(ImageForwardOutput {
+            proj_512: out,
+            platonic_1536,
+            patches: exported_patches,
+        })
     }
 
     /// Encode a text query into the shared `512d` CLIP embedding space.
@@ -626,6 +747,45 @@ impl ClipVitB32Encoder {
 
         Ok(out)
     }
+}
+
+/// Rescale `cls_post_ln [h]` and `mean(spatial_patches) [h]` independently to unit RMS
+/// (`v / sqrt(mean(v^2) + 1e-6)`), concatenate into `[2 * h]`, and L2-normalize (`MSG-026` §4).
+pub fn build_unit_rms_cls_plus_mean_patch(
+    cls_post_ln: &[f32],
+    spatial_patches: &[f32],
+    num_patches: usize,
+    h: usize,
+) -> Vec<f32> {
+    assert_eq!(cls_post_ln.len(), h);
+    assert_eq!(spatial_patches.len(), num_patches * h);
+
+    let mut mean_patch = vec![0.0f32; h];
+    if num_patches > 0 {
+        let inv_p = 1.0f32 / (num_patches as f32);
+        for p in 0..num_patches {
+            let tok = &spatial_patches[p * h..(p + 1) * h];
+            for d in 0..h {
+                mean_patch[d] += tok[d] * inv_p;
+            }
+        }
+    }
+
+    let inv_h = 1.0f32 / (h.max(1) as f32);
+    let cls_rms = (cls_post_ln.iter().map(|&x| x * x).sum::<f32>() * inv_h + 1e-6).sqrt();
+    let patch_rms = (mean_patch.iter().map(|&x| x * x).sum::<f32>() * inv_h + 1e-6).sqrt();
+
+    let mut concat = Vec::with_capacity(2 * h);
+    let inv_cls = 1.0 / cls_rms;
+    let inv_patch = 1.0 / patch_rms;
+    for &c in cls_post_ln {
+        concat.push(c * inv_cls);
+    }
+    for &p in &mean_patch {
+        concat.push(p * inv_patch);
+    }
+    l2_normalize_inplace(&mut concat);
+    concat
 }
 
 /// Decode `image_bytes`, resize shortest edge to `image_size` (`CatmullRom`), center-crop

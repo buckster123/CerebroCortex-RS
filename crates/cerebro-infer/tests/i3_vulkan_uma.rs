@@ -238,6 +238,7 @@ fn vulkan_uma_hardware_q8_f32_and_encoder_parity_against_cpu_simd() {
         intermediate_size: 128,
         max_position_embeddings: 64,
         layer_norm_eps: 1e-12,
+        ..BertConfig::default()
     };
     let mut add = |name: &str, shape: Vec<usize>, val_fn: fn(usize) -> f32| {
         let n: usize = shape.iter().product();
