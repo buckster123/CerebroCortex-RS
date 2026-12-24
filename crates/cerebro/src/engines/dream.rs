@@ -3508,66 +3508,81 @@ async fn train_vision_bridge_jepa(
     use crate::{
         config::EMBEDDING_DIM,
         jepa::{
-            train_vision_bridge_epochs, JepaModelRecord, VisionBridgeJepaState,
-            VisionBridgePredictor, ARCH_VERSION_VISION_BRIDGE, CLIP_EMBEDDING_DIM,
-            MODEL_KEY_VISION_BRIDGE,
+            fit_stiefel_with_sinkhorn_refinement, JepaModelRecord, VisionBridgeJepaState,
+            VisionBridgeModel, ARCH_VERSION_STIEFEL_BRIDGE, MODEL_KEY_VISION_BRIDGE,
         },
     };
 
     const MIN_VISION_PAIRS: usize = 8;
     const MAX_VISION_PAIRS: usize = 1024;
+    const MAX_UNPAIRED_CLOUD: usize = 512;
 
-    let pairs = cortex
+    let Some((vision_dim, pairs)) = cortex
         .storage
         .read()
         .await
         .sqlite
-        .harvest_vision_bridge_pairs(scope, EMBEDDING_DIM, CLIP_EMBEDDING_DIM, MAX_VISION_PAIRS)
-        .await?;
-    if pairs.len() < MIN_VISION_PAIRS {
+        .harvest_vision_bridge_pairs_auto_dim(
+            scope,
+            EMBEDDING_DIM,
+            MIN_VISION_PAIRS,
+            MAX_VISION_PAIRS,
+        )
+        .await?
+    else {
         return Ok(None);
-    }
+    };
+
+    let (text_cloud, vision_cloud) = cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .harvest_unpaired_vision_clouds(scope, EMBEDDING_DIM, vision_dim, MAX_UNPAIRED_CLOUD)
+        .await?;
 
     let prev = cortex.jepa_snapshot().vision_bridge.clone();
-    let (mut bridge, prev_steps, prev_loss) = match prev {
-        Some(ref st) if st.predictor.in_dim == EMBEDDING_DIM => {
-            (st.predictor.clone(), st.step_count, st.ema_loss)
-        }
-        _ => (VisionBridgePredictor::new_default(2026), 0, 0.0),
+    let (prev_steps, prev_loss, prev_was_stiefel) = match prev {
+        Some(ref st) => (
+            st.step_count,
+            st.ema_loss,
+            matches!(st.model, VisionBridgeModel::Stiefel(_)),
+        ),
+        None => (0, 0.0, false),
     };
 
-    let n_pairs = pairs.len();
-    let seed = 8192u64
-        .wrapping_add(prev_steps)
-        .wrapping_add(n_pairs as u64);
-
-    let (trained, opt_res) = tokio::task::spawn_blocking(move || {
-        let res = train_vision_bridge_epochs(&mut bridge, &pairs, 15, 32, 8e-3, 1e-4, seed);
-        (bridge, res)
+    let summary = tokio::task::spawn_blocking(move || {
+        fit_stiefel_with_sinkhorn_refinement(
+            &pairs,
+            &text_cloud,
+            &vision_cloud,
+            EMBEDDING_DIM,
+            vision_dim,
+            true,
+        )
     })
-    .await?;
+    .await??;
 
-    let Some((steps_run, final_loss)) = opt_res else {
-        return Ok(None);
-    };
-
+    let steps_run = (summary.sweeps_run.saturating_add(summary.sinkhorn_rounds)).max(1) as u64;
+    let final_loss = (1.0 - summary.heldout_cosine).clamp(0.0, 2.0);
     let new_steps = prev_steps.saturating_add(steps_run);
-    let new_ema = if prev_steps == 0 {
+    let new_ema = if prev_steps == 0 || !prev_was_stiefel {
         final_loss
     } else {
         0.7 * prev_loss + 0.3 * final_loss
     };
     let updated_at = Utc::now().to_rfc3339();
+    let model = VisionBridgeModel::Stiefel(summary.bridge);
     let rec = JepaModelRecord {
         model_key: MODEL_KEY_VISION_BRIDGE.to_string(),
         embed_model_id: cortex.jepa_config.embed_model_id.clone(),
         embed_dim: EMBEDDING_DIM,
-        arch_version: ARCH_VERSION_VISION_BRIDGE,
+        arch_version: ARCH_VERSION_STIEFEL_BRIDGE,
         step_count: new_steps,
         ema_loss: new_ema,
         ema_surprise: 0.0,
         var_surprise: 0.0,
-        weights_blob: trained.to_cjep_bytes(),
+        weights_blob: model.to_cjep_bytes(),
         updated_at: updated_at.clone(),
     };
 
@@ -3580,7 +3595,7 @@ async fn train_vision_bridge_jepa(
         .await?;
     cortex
         .publish_vision_bridge_jepa(VisionBridgeJepaState {
-            predictor: trained,
+            model,
             embed_model_id: rec.embed_model_id,
             step_count: new_steps,
             ema_loss: new_ema,
@@ -3588,7 +3603,7 @@ async fn train_vision_bridge_jepa(
         })
         .await;
 
-    Ok(Some((n_pairs, steps_run, final_loss)))
+    Ok(Some((summary.paired_count, steps_run, final_loss)))
 }
 
 #[cfg(test)]

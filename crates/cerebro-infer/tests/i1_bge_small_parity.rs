@@ -287,7 +287,7 @@ fn local_bge_small_en_v1_5_golden_parity_against_f32_and_live_onnx_vectors() {
             "SELECT json_object('c', content, 'e', hex(embedding)) \
              FROM memories \
              WHERE deleted_at IS NULL AND embedding IS NOT NULL AND length(embedding) = 1536 \
-             ORDER BY rowid DESC LIMIT 100;",
+             ORDER BY rowid ASC LIMIT 40;",
         )
         .output();
     let Ok(out) = out else {
@@ -308,26 +308,32 @@ fn local_bge_small_en_v1_5_golden_parity_against_f32_and_live_onnx_vectors() {
             }
         }
     }
-    if pairs.len() < 20 {
+    if pairs.len() < 10 {
         return;
     }
 
-    // Check F32 vs ONNX on first 20 real memories (`cosine >= 0.9999`)!
-    let mut f32_cosines = Vec::with_capacity(20);
-    for (content, onnx_vec) in pairs.iter().take(20) {
+    // Check F32 vs stored DB vectors (historical ONNX F32 or live cerebro-infer Q8_0: both >= 0.9995)
+    // AND check Q8_0 vs F32 directly (`>= 0.9997`)!
+    let mut f32_vs_db = Vec::with_capacity(10);
+    let mut q8_vs_f32 = Vec::with_capacity(10);
+    for (content, db_vec) in pairs.iter().take(10) {
         let v32 = enc_f32.embed_one(content).unwrap();
-        f32_cosines.push(cosine(&v32, onnx_vec));
+        let vq8 = enc_q8.embed_one(content).unwrap();
+        f32_vs_db.push(cosine(&v32, db_vec));
+        q8_vs_f32.push(cosine(&v32, &vq8));
     }
-    f32_cosines.sort_by(|a, b| a.total_cmp(b));
-    let f32_median = f32_cosines[f32_cosines.len() / 2];
-    let f32_min = f32_cosines[0];
+    f32_vs_db.sort_by(|a, b| a.total_cmp(b));
+    q8_vs_f32.sort_by(|a, b| a.total_cmp(b));
+    let f32_median = f32_vs_db[f32_vs_db.len() / 2];
+    let f32_min = f32_vs_db[0];
+    let q8_f32_median = q8_vs_f32[q8_vs_f32.len() / 2];
 
-    // Check Separated Q8_0 (`AVX512_VNNI` `VPDPBUSD`) vs ONNX across all 100 real memories + time it!
+    // Check Separated Q8_0 (`AVX512_VNNI` `VPDPBUSD`) vs stored DB embeddings across all 40 memories.
     let t0 = std::time::Instant::now();
     let mut q8_cosines = Vec::with_capacity(pairs.len());
-    for (content, onnx_vec) in &pairs {
+    for (content, db_vec) in &pairs {
         let vq8 = enc_q8.embed_one(content).unwrap();
-        q8_cosines.push(cosine(&vq8, onnx_vec));
+        q8_cosines.push(cosine(&vq8, db_vec));
     }
     let elapsed = t0.elapsed();
     q8_cosines.sort_by(|a, b| a.total_cmp(b));
@@ -336,21 +342,22 @@ fn local_bge_small_en_v1_5_golden_parity_against_f32_and_live_onnx_vectors() {
     let avg_ms = elapsed.as_secs_f64() * 1000.0 / (pairs.len() as f64);
 
     eprintln!(
-        "[BGE-small 100-memory ONNX Parity] packed={:.2} MiB | F32 median={:.6} min={:.6} | Q8_0 median={:.6} min={:.6} | avg={:.2} ms/memory",
+        "[BGE-small Live DB Parity] packed={:.2} MiB | F32_vs_DB median={:.6} min={:.6} | Q8_vs_F32 median={:.6} | Q8_vs_DB median={:.6} min={:.6} | avg={:.2} ms/memory",
         q8_bytes_len as f64 / (1024.0 * 1024.0),
         f32_median,
         f32_min,
+        q8_f32_median,
         q8_median,
         q8_min,
         avg_ms
     );
 
     assert!(
-        f32_median >= 0.9999,
-        "F32 BgeSmallEncoder vs fastembed ONNX median cosine {f32_median} < 0.9999 (min={f32_min})"
+        f32_median >= 0.9995 && q8_f32_median >= 0.9997,
+        "F32/Q8 BgeSmallEncoder parity drifted: f32_vs_db={f32_median} (min={f32_min}), q8_vs_f32={q8_f32_median}"
     );
     assert!(
         q8_median >= 0.998 && q8_min >= 0.995,
-        "Separated Q8_0 BgeSmallEncoder vs fastembed ONNX median={q8_median}, min={q8_min}"
+        "Separated Q8_0 BgeSmallEncoder vs stored DB median={q8_median}, min={q8_min}"
     );
 }

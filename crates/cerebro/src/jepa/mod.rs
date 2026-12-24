@@ -2,7 +2,9 @@ pub mod cerebellum_mlp;
 pub mod codec;
 pub mod loss;
 pub mod mlp;
+pub mod procrustes;
 pub mod sigreg;
+pub mod sinkhorn;
 pub mod trajectory;
 
 use std::sync::Arc;
@@ -16,8 +18,20 @@ pub use codec::{decode_cjep, encode_cjep, CjepPayload, CJEP_HEADER_BYTES, CJEP_M
 pub use loss::{
     compute_batch_loss_and_grads, train_epochs, LossConfig, TrainBurstSummary, TrainSample,
 };
-pub use mlp::{AdamW, ForwardCache, MicroJepaPredictor, ARCH_VERSION_ASSOCIATIVE};
+pub use mlp::{
+    clip_grad_norm_in_place, AdamW, ForwardCache, MicroJepaPredictor, ARCH_VERSION_ASSOCIATIVE,
+};
+pub use procrustes::{
+    center_and_unit_norm, compute_modality_mean, evaluate_bridge_cosine,
+    fit_stiefel_procrustes_paired, jacobi_thin_svd_tall, solve_stiefel_from_covariance,
+    StiefelBridge, ThinSvdResult, ARCH_VERSION_STIEFEL_BRIDGE, STIEFEL_FLAG_CENTERED,
+    STIEFEL_FLAG_SINKHORN_REFINED,
+};
 pub use sigreg::{sigreg_epps_pulley_loss, DEFAULT_SIGREG_LAMBDA, DEFAULT_SIGREG_SLICES};
+pub use sinkhorn::{
+    fit_stiefel_with_sinkhorn_refinement, sinkhorn_log_stabilized, StiefelFitSummary,
+    DEFAULT_SINKHORN_EPS, DEFAULT_SINKHORN_ITERS, DEFAULT_SINKHORN_ROUNDS, DEFAULT_UNPAIRED_WEIGHT,
+};
 pub use trajectory::{
     compute_surprise_z, TrajectoryBuffer, SURPRISE_VAR_FLOOR, TRAJECTORY_MAX_AGE_SECS,
     TRAJECTORY_MIN_CTX_NORM, TRAJECTORY_TAU_SECS, TRAJECTORY_WINDOW,
@@ -160,10 +174,100 @@ impl CerebellumJepaState {
     }
 }
 
-/// Live in-memory `vision_bridge_v1` cross-modal text-to-CLIP bridge snapshot (`J4`, `PF-09`).
+/// Cross-modal vision bridge payload (`arch_version = 4` closed-form `StiefelBridge`
+/// with seamless backward-compatible load of `arch_version = 3` `VisionBridgePredictor`).
+#[derive(Debug, Clone)]
+pub enum VisionBridgeModel {
+    Stiefel(StiefelBridge),
+    LegacyLinear(VisionBridgePredictor),
+}
+
+impl VisionBridgeModel {
+    /// Dimension of the semantic text hub (e.g. `384`).
+    pub fn hub_dim(&self) -> usize {
+        match self {
+            Self::Stiefel(b) => b.out_dim,
+            Self::LegacyLinear(p) => p.in_dim,
+        }
+    }
+
+    /// Dimension of the visual modality representation (e.g. `512` CLIP or `1536` `[CLS ; mean_patch]`).
+    pub fn modality_dim(&self) -> usize {
+        match self {
+            Self::Stiefel(b) => b.in_dim,
+            Self::LegacyLinear(p) => p.out_dim,
+        }
+    }
+
+    pub fn arch_version(&self) -> u32 {
+        match self {
+            Self::Stiefel(_) => ARCH_VERSION_STIEFEL_BRIDGE,
+            Self::LegacyLinear(_) => ARCH_VERSION_VISION_BRIDGE,
+        }
+    }
+
+    /// Project a hub text vector (`384d`) into visual modality space (`512d` / `1536d`).
+    pub fn project_from_hub(&self, y_hub: &[f32]) -> Vec<f32> {
+        match self {
+            Self::Stiefel(b) => b.project_from_hub(y_hub),
+            Self::LegacyLinear(p) => p.project(y_hub),
+        }
+    }
+
+    /// Project a visual vector (`512d` / `1536d`) into the semantic text hub (`384d`).
+    /// Available whenever the bridge has been fit as an orthonormal `StiefelBridge` (`v4`).
+    pub fn project_to_hub(&self, x_mod: &[f32]) -> Option<Vec<f32>> {
+        match self {
+            Self::Stiefel(b) => Some(b.project_to_hub(x_mod)),
+            Self::LegacyLinear(_) => None,
+        }
+    }
+
+    pub fn heldout_cosine(&self) -> Option<f32> {
+        match self {
+            Self::Stiefel(b) => Some(b.heldout_cosine),
+            Self::LegacyLinear(_) => None,
+        }
+    }
+
+    pub fn matched_decoder_sigma(&self) -> Option<f32> {
+        match self {
+            Self::Stiefel(b) => Some(b.matched_decoder_sigma()),
+            Self::LegacyLinear(_) => None,
+        }
+    }
+
+    pub fn to_cjep_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Stiefel(b) => b.to_cjep_bytes(),
+            Self::LegacyLinear(p) => p.to_cjep_bytes(),
+        }
+    }
+
+    pub fn from_cjep_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            bytes.len() >= CJEP_HEADER_BYTES && bytes[0..4] == CJEP_MAGIC,
+            "invalid CJEP header in vision_bridge_v1"
+        );
+        let arch = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        match arch {
+            ARCH_VERSION_STIEFEL_BRIDGE => {
+                Ok(Self::Stiefel(StiefelBridge::from_cjep_bytes(bytes)?))
+            }
+            ARCH_VERSION_VISION_BRIDGE => Ok(Self::LegacyLinear(
+                VisionBridgePredictor::from_cjep_bytes(bytes)?,
+            )),
+            other => anyhow::bail!(
+                "unsupported vision_bridge_v1 CJEP arch_version {other} (expected 4 or 3)"
+            ),
+        }
+    }
+}
+
+/// Live in-memory `vision_bridge_v1` cross-modal text<->vision bridge snapshot (`J4`, `P0`, `D19`).
 #[derive(Debug, Clone)]
 pub struct VisionBridgeJepaState {
-    pub predictor: VisionBridgePredictor,
+    pub model: VisionBridgeModel,
     pub embed_model_id: String,
     pub step_count: u64,
     pub ema_loss: f32,
@@ -172,19 +276,23 @@ pub struct VisionBridgeJepaState {
 
 impl VisionBridgeJepaState {
     pub fn is_ready(&self, min_steps: u64) -> bool {
-        self.step_count >= min_steps.max(1)
+        match self.model {
+            // Closed-form Stiefel SVD reaches the global optimum in a single fit.
+            VisionBridgeModel::Stiefel(_) => self.step_count >= 1,
+            VisionBridgeModel::LegacyLinear(_) => self.step_count >= min_steps.max(1),
+        }
     }
 
     pub fn from_record(rec: &JepaModelRecord) -> anyhow::Result<Self> {
-        let predictor = VisionBridgePredictor::from_cjep_bytes(&rec.weights_blob)?;
+        let model = VisionBridgeModel::from_cjep_bytes(&rec.weights_blob)?;
         anyhow::ensure!(
-            predictor.in_dim == rec.embed_dim,
-            "jepa_models.embed_dim ({}) != vision_bridge CJEP in_dim ({})",
+            model.hub_dim() == rec.embed_dim,
+            "jepa_models.embed_dim ({}) != vision_bridge hub_dim ({})",
             rec.embed_dim,
-            predictor.in_dim
+            model.hub_dim()
         );
         Ok(Self {
-            predictor,
+            model,
             embed_model_id: rec.embed_model_id.clone(),
             step_count: rec.step_count,
             ema_loss: rec.ema_loss,

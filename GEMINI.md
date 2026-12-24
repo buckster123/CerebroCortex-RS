@@ -10,7 +10,7 @@ description: "Project operating charter for CerebroCortex-RS — locked decision
 
 Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
 
-**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D18`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
+**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D19`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
 
 Siblings: `../ApexOS-RS` (`agentd` `plugins.toml` host) · `../Hadron-RS` (`hadron-cerebro` out-of-process consumer) · `../Prefrontal-RS` (`/api/cortex` consumer) · Read-only reference: `../CerebroCortex` (Python original — **do NOT modify**).
 
@@ -30,15 +30,15 @@ crates/
 ui-web/             # Lucida 5-lens web observatory (vanilla Canvas2D/JS/CSS, zero build step)
 ui-slint/           # `cerebro-ui` — native Slint mirror of Lucida (Atlas + Thought + Dashboard)
 site/               # GitHub Pages Lucida showcase (`index.html` + `telemetry.json`)
-docs/CHARTER.md     # Binding decisions D1-D18, scope fence, license & storage locks
+docs/CHARTER.md     # Binding decisions D1-D19, scope fence, license & storage locks
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching any subsystem
 ARCHITECTURE.md     # Cognitive model, storage schema, engine pipeline, 8-phase dream reference
-BACKLOG.md          # Active slice ledger (S0..S2d + J0..J4 JEPA + L0..L4 L5 + T0..T3 Topo + I0..I4 Infer)
+BACKLOG.md          # Active slice ledger (S0..S2d + J0..J4 JEPA + L0..L4 L5 + T0..T3 Topo + I0..I4 Infer + P0..P4 Platonic)
 ```
 
 ---
 
-## 2. Locked Decisions (`docs/CHARTER.md` `D1`–`D18`)
+## 2. Locked Decisions (`docs/CHARTER.md` `D1`–`D19`)
 
 - **Single-File SQLite Truth (`D1`, `D2`):** SQLite (`WAL` + `busy_timeout`) is the single source of truth; `petgraph` and `memory_vectors` (`sqlite-vec` cosine ANN + FTS5 fallback) are derived caches. Write to SQLite first; cross-process sync uses `PRAGMA data_version`.
 - **Sacred 67-Tool MCP Contract (`D3`):** Hand-rolled newline-delimited JSON-RPC (`"2024-11-05"`), `stdout` strictly reserved for JSON-RPC frames (`tracing` $\rightarrow$ `stderr` only), `initialize` + `ping` handled inside the main loop (`initialized: bool` guard for `agy` CLI `server/discover` fallback).
@@ -46,7 +46,7 @@ BACKLOG.md          # Active slice ledger (S0..S2d + J0..J4 JEPA + L0..L4 L5 + T
 - **Multi-Agent Read vs. Write Isolation (`D5`):** `Visibility::Shared` is the commons read default (`Private` requires `agent_id`), while mutating/destructive operations enforce write ownership (`agent_id` match) when scoped.
 - **Gemini-First Multi-Provider LLM/VLM (`D6`):** Google Gemini (`v1beta` `:streamGenerateContent?alt=sse` with `thought`-part filtering) and `ApexRouter` / OpenAI-compatible endpoints are primary LLM/VLM targets; Ollama (local VLM) and Anthropic remain optional providers.
 - **Pure-Rust Core, Inference & License Boundary (`D7`, `D8`, `D18`):** Core crates (`cerebro-infer`, `cerebro`, `cerebro-mcp`, `cerebro-api`, `cerebro-cli`) stay 100% MIT/Apache-2.0 commercial-safe (`memmap2` + `safetensors` `Separated Q8_0` SIMD inference, `reqwest` `rustls-tls`, bundled `rusqlite` + `sqlite-vec`, `lopdf`, opt-in `vulkan` `CubeCL`). `ui-slint` (`cerebro-ui`) is an isolated desktop binary subject to Slint's license terms and never linked by core crates.
-- **Zero-Bloat Micro-JEPA, Layer-5 Plasticity & Directed Topology (`D13`, `D16`, `D17`):** Latent predictive slices (`J1–J4`) use pure-Rust `f32` MLP math (`CJEP` blobs in `jepa_models`), paired with zero-DDL Layer-5 apical-basal coincidence gating, two-stage nascent spines, BTSP/RPE, and IT/PT bootstrap routing (`L0–L4`), plus Nano-safe pure-Rust directed flag-complex & cavity topology (`T0–T3`, `topology/`).
+- **Zero-Bloat Micro-JEPA, Platonic Stiefel Bridges, Layer-5 Plasticity & Directed Topology (`D13`, `D16`, `D17`, `D19`):** Latent predictive slices (`J1–J4`) use pure-Rust `f32` MLP math (`CJEP` blobs in `jepa_models`), upgraded in `P0–P4` with zero-BLAS closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT cross-modal bridges (`arch_version = 4`, bidirectional `Modality <-> Hub`, `384d ⊂ 768d` Matryoshka coordinates), paired with zero-DDL Layer-5 apical-basal coincidence gating, two-stage nascent spines, BTSP/RPE, and IT/PT bootstrap routing (`L0–L4`), plus Nano-safe pure-Rust directed flag-complex & cavity topology (`T0–T3`, `topology/`).
 - **Two Active Workstation Brains (`D10`):**
   1. **AGY / Colony Dev Brain:** `CEREBRO_DATA_DIR=/home/andre/Projects/CerebroCortex/data`
   2. **ApexOS `agentd` Service Brain (`:8765`):** `CEREBRO_DATA_DIR=/var/lib/agentd/cerebro`
@@ -100,10 +100,11 @@ All Cerebro calls for this repo use **`agent_id="FORGE"`**:
 
 | File | Load when working on |
 |---|---|
-| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D18`, license boundary, scope fence** |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D19`, license boundary, scope fence** |
 | [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | **Cognitive math, SQLite schema, 9 engines, 8-phase Dream & 67-tool contract** |
-| [`BACKLOG.md`](BACKLOG.md) | **Active slice ledger (`S0..S2d`, `J0..J4`, `L0..L4`, `T0..T3`, `I0..I4`)** |
+| [`BACKLOG.md`](BACKLOG.md) | **Active slice ledger (`S0..S2d`, `J0..J4`, `L0..L4`, `T0..T3`, `I0..I4`, `P0..P4`)** |
+| [`docs/platonic/`](docs/platonic/) | **RFC-PLATONIC-00..02 Omni-Modal Stiefel Procrustes, Somatic Columns & CUDA Foundry** |
 | [`docs/UI-DESIGN.md`](docs/UI-DESIGN.md) | **Lucida 5-lens web (`ui-web/`) & native (`ui-slint/`) observatory charter** |
 | [`docs/MAKEOVER_REVIEW_AND_JEPA_PLAN.md`](docs/MAKEOVER_REVIEW_AND_JEPA_PLAN.md) | **Master Makeover, Backup & JEPA Pre-Flight Alignment Plan (`PF-01..PF-10`)** |
 | [`docs/reviews/2026-12-21-FULL-REVIEW.md`](docs/reviews/2026-12-21-FULL-REVIEW.md) | **7-Lane Adversarially Verified Full Codebase Review (`C-01..L-10`, `J-M1..J-S5`)** |

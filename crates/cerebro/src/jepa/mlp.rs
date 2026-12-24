@@ -542,17 +542,10 @@ impl AdamW {
         assert_eq!(params.len(), self.m.len());
         assert_eq!(grads.len(), self.m.len());
 
-        // Global L2 gradient clipping (`max_grad_norm = 1.0`).
-        let grad_norm = grads.iter().map(|g| g * g).sum::<f32>().sqrt();
+        // Global L2 gradient clipping (`max_grad_norm = 1.0`, `f64` norm guard `MSG-026` §3).
+        let grad_norm = clip_grad_norm_in_place(grads, self.max_grad_norm);
         if !grad_norm.is_finite() {
-            grads.fill(0.0);
             return;
-        }
-        if grad_norm > self.max_grad_norm && grad_norm > 0.0 {
-            let scale = self.max_grad_norm / grad_norm;
-            for g in grads.iter_mut() {
-                *g *= scale;
-            }
         }
 
         self.step = self.step.saturating_add(1);
@@ -675,5 +668,52 @@ fn init_kaiming(rng: &mut StdRng, slice: &mut [f32], fan_in: usize) {
 fn init_uniform(rng: &mut StdRng, slice: &mut [f32], bound: f32) {
     for x in slice.iter_mut() {
         *x = rng.gen_range(-bound..bound);
+    }
+}
+
+/// Global L2 gradient norm clipper with `f64` squared-norm accumulation and `NaN`/`Inf`
+/// zeroing circuit breaker (`arXiv:2610.39302` Table 8, `RFC-PLATONIC-01` §1.2, `MSG-026` §3).
+pub fn clip_grad_norm_in_place(grads: &mut [f32], max_norm: f32) -> f32 {
+    let sq_sum: f64 = grads.iter().map(|&g| (g as f64) * (g as f64)).sum();
+    if !sq_sum.is_finite() {
+        grads.fill(0.0);
+        return f32::NAN;
+    }
+    let norm_f64 = sq_sum.sqrt();
+    if !norm_f64.is_finite() {
+        grads.fill(0.0);
+        return f32::NAN;
+    }
+    let max_f64 = max_norm as f64;
+    if norm_f64 > max_f64 && norm_f64 > 0.0 && max_f64 >= 0.0 {
+        let scale_f64 = max_f64 / (norm_f64 + 1e-12);
+        for g in grads.iter_mut() {
+            *g = ((*g as f64) * scale_f64) as f32;
+        }
+    }
+    norm_f64.min(f32::MAX as f64) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_grad_norm_handles_extreme_f32_spikes_and_nan_breaker() {
+        // `2e20^2 = 4e40 > f32::MAX (3.4e38)`: f32 squared sum would overflow to +Inf,
+        // whereas f64 accumulation + f64 scale multiply rescales cleanly to unit norm!
+        let mut spike = vec![3.0e20_f32, -4.0e20_f32];
+        let raw_norm = clip_grad_norm_in_place(&mut spike, 1.0);
+        assert!(raw_norm.is_finite());
+        assert!((spike[0] - 0.6).abs() < 1e-5, "spike[0]={}", spike[0]);
+        assert!((spike[1] + 0.8).abs() < 1e-5, "spike[1]={}", spike[1]);
+
+        // NaN/Inf circuit breaker zeroes grads and prevents AdamW from corrupting params.
+        let mut params = vec![1.25_f32, -0.75_f32];
+        let mut bad_grads = vec![0.5_f32, f32::NAN];
+        let mut opt = AdamW::new(2, vec![true, true], 1e-2, 1e-2);
+        opt.step(&mut params, &mut bad_grads);
+        assert_eq!(bad_grads, vec![0.0, 0.0]);
+        assert_eq!(params, vec![1.25_f32, -0.75_f32]);
     }
 }

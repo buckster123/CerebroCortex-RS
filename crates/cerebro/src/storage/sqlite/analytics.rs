@@ -38,31 +38,7 @@ impl SqliteStore {
         let proc_outcomes: i64 = conn
             .query_row("SELECT COUNT(*) FROM procedure_outcomes", [], |r| r.get(0))
             .unwrap_or(0);
-        let mut jepa_models = Vec::new();
-        if let Ok(mut jstmt) = conn.prepare(
-            "SELECT model_key, embed_model_id, embed_dim, arch_version, step_count, \
-                    ema_loss, ema_surprise, var_surprise, length(weights_blob), updated_at \
-             FROM jepa_models ORDER BY model_key ASC",
-        ) {
-            if let Ok(jrows) = jstmt.query_map([], |r| {
-                Ok(serde_json::json!({
-                    "model_key": r.get::<_, String>(0)?,
-                    "embed_model_id": r.get::<_, String>(1)?,
-                    "embed_dim": r.get::<_, i64>(2)?,
-                    "arch_version": r.get::<_, i64>(3)?,
-                    "step_count": r.get::<_, i64>(4)?,
-                    "ema_loss": r.get::<_, f64>(5)?,
-                    "ema_surprise": r.get::<_, f64>(6)?,
-                    "var_surprise": r.get::<_, f64>(7)?,
-                    "blob_bytes": r.get::<_, i64>(8)?,
-                    "updated_at": r.get::<_, String>(9)?,
-                }))
-            }) {
-                for jr in jrows.flatten() {
-                    jepa_models.push(jr);
-                }
-            }
-        }
+        let jepa_models = super::jepa::query_jepa_model_summaries_sync(&conn).unwrap_or_default();
 
         // L4 (`D16`, `J-S5`, `MSG-004` #4): emit additive zero-DDL Layer-5 cortical
         // plasticity telemetry strictly at the top level (never inside `"by_type"`).
