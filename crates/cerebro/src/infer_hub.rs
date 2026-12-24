@@ -19,9 +19,9 @@ use std::{
 
 use anyhow::{anyhow, Context, Result};
 use cerebro_infer::{
-    pack_safetensors_file_to_q8, BertConfig, BgeSmallEncoder, ClipBpeTokenizer, ClipConfig,
-    ClipVitB32Encoder, MmapWeights, PrecisionMode, VlJepaConfig, VlJepaPredictor,
-    WordPieceTokenizer,
+    pack_safetensors_file_to_q8, AudioJepaConfig, AudioJepaEncoder, BertConfig, BgeSmallEncoder,
+    ClipBpeTokenizer, ClipConfig, ClipVitB32Encoder, MmapWeights, MtsJepaConfig, MtsJepaEncoder,
+    PrecisionMode, VlJepaConfig, VlJepaPredictor, WordPieceTokenizer,
 };
 
 const HF_BGE_BASE: &str = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main";
@@ -309,6 +309,126 @@ pub async fn load_optional_vl_jepa_predictor() -> Result<Option<VlJepaPredictor>
     .context("VL-JEPA predictor init join failed")??;
 
     Ok(Some(predictor))
+}
+
+/// Discover and load an optional local `AudioJepaEncoder` (`CEREBRO_AUDIO_JEPA_PATH` or
+/// `<cache_root>/audio-jepa-v1/model.{q8.}safetensors`, `Slice P3`, `D19`).
+pub async fn load_optional_audio_jepa_encoder() -> Result<Option<AudioJepaEncoder>> {
+    let root = model_cache_root();
+    let subdir = root.join("audio-jepa-v1");
+    let explicit = std::env::var("CEREBRO_AUDIO_JEPA_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let precision = PrecisionMode::from_env();
+    let q8_cand = subdir.join("model.q8.safetensors");
+    let raw_cands = [
+        subdir.join("model.safetensors"),
+        root.join("audio_jepa_v1.safetensors"),
+    ];
+
+    let resolved_weights = if let Some(exp) = explicit {
+        if !exp.is_file() {
+            return Err(anyhow!(
+                "CEREBRO_AUDIO_JEPA_PATH does not exist: {}",
+                exp.display()
+            ));
+        }
+        exp
+    } else if precision == PrecisionMode::Q8_0 && q8_cand.is_file() {
+        q8_cand
+    } else if let Some(raw_src) = raw_cands.into_iter().find(|p| p.is_file()) {
+        if precision == PrecisionMode::Q8_0 {
+            std::fs::create_dir_all(&subdir)?;
+            let src_cl = raw_src.clone();
+            let dst_cl = q8_cand.clone();
+            tokio::task::spawn_blocking(move || pack_safetensors_file_to_q8(&src_cl, &dst_cl))
+                .await
+                .context("Audio-JEPA Q8 packer join failed")?
+                .context("packing Audio-JEPA model.q8.safetensors")?;
+            q8_cand
+        } else {
+            raw_src
+        }
+    } else {
+        return Ok(None);
+    };
+
+    let cfg_cand = subdir.join("config.json");
+    let enc = tokio::task::spawn_blocking(move || -> Result<AudioJepaEncoder> {
+        let weights = MmapWeights::open(&resolved_weights)?;
+        let cfg = if cfg_cand.is_file() {
+            AudioJepaConfig::from_json_bytes(&std::fs::read(&cfg_cand)?).unwrap_or_default()
+        } else {
+            AudioJepaConfig::from_weights_metadata(&weights).unwrap_or_default()
+        };
+        Ok(AudioJepaEncoder::new(weights, cfg)?)
+    })
+    .await
+    .context("Audio-JEPA encoder init join failed")??;
+    Ok(Some(enc))
+}
+
+/// Discover and load an optional local `MtsJepaEncoder` (`CEREBRO_MTS_JEPA_PATH` or
+/// `<cache_root>/mts-jepa-v1/model.{q8.}safetensors`, `Slice P3`, `D19`).
+pub async fn load_optional_mts_jepa_encoder() -> Result<Option<MtsJepaEncoder>> {
+    let root = model_cache_root();
+    let subdir = root.join("mts-jepa-v1");
+    let explicit = std::env::var("CEREBRO_MTS_JEPA_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let precision = PrecisionMode::from_env();
+    let q8_cand = subdir.join("model.q8.safetensors");
+    let raw_cands = [
+        subdir.join("model.safetensors"),
+        root.join("mts_jepa_v1.safetensors"),
+    ];
+
+    let resolved_weights = if let Some(exp) = explicit {
+        if !exp.is_file() {
+            return Err(anyhow!(
+                "CEREBRO_MTS_JEPA_PATH does not exist: {}",
+                exp.display()
+            ));
+        }
+        exp
+    } else if precision == PrecisionMode::Q8_0 && q8_cand.is_file() {
+        q8_cand
+    } else if let Some(raw_src) = raw_cands.into_iter().find(|p| p.is_file()) {
+        if precision == PrecisionMode::Q8_0 {
+            std::fs::create_dir_all(&subdir)?;
+            let src_cl = raw_src.clone();
+            let dst_cl = q8_cand.clone();
+            tokio::task::spawn_blocking(move || pack_safetensors_file_to_q8(&src_cl, &dst_cl))
+                .await
+                .context("MTS-JEPA Q8 packer join failed")?
+                .context("packing MTS-JEPA model.q8.safetensors")?;
+            q8_cand
+        } else {
+            raw_src
+        }
+    } else {
+        return Ok(None);
+    };
+
+    let cfg_cand = subdir.join("config.json");
+    let enc = tokio::task::spawn_blocking(move || -> Result<MtsJepaEncoder> {
+        let weights = MmapWeights::open(&resolved_weights)?;
+        let cfg = if cfg_cand.is_file() {
+            MtsJepaConfig::from_json_bytes(&std::fs::read(&cfg_cand)?).unwrap_or_default()
+        } else {
+            MtsJepaConfig::from_weights_metadata(&weights).unwrap_or_default()
+        };
+        Ok(MtsJepaEncoder::new(weights, cfg)?)
+    })
+    .await
+    .context("MTS-JEPA encoder init join failed")??;
+    Ok(Some(enc))
 }
 
 fn hf_hub_roots() -> Vec<PathBuf> {

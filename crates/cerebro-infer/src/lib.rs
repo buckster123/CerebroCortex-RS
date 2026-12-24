@@ -25,10 +25,13 @@ pub use gpu::{
 };
 pub use kernels::{active_simd_backend, SimdBackend};
 pub use models::{
-    build_unit_rms_cls_plus_mean_patch, preprocess_clip_patches, BertActKind, BertConfig,
-    BertJepaEncoder, BertNormKind, BgeSmallEncoder, ClipConfig, ClipTextConfig, ClipVisionConfig,
-    ClipVitB32Encoder, PlatonicVisionFeatures, VlJepaConfig, VlJepaOutput, VlJepaPredictor,
-    DEFAULT_FRAME_BURST_MAX,
+    build_unit_rms_cls_plus_mean_patch, compute_log_mel_patches_16x16, decode_wav_mono_16khz,
+    extract_revin_multiscale_patches, preprocess_clip_patches, AudioJepaConfig, AudioJepaEncoder,
+    AudioJepaOutput, BertActKind, BertConfig, BertJepaEncoder, BertNormKind, BgeSmallEncoder,
+    ChannelVitals, ClipConfig, ClipTextConfig, ClipVisionConfig, ClipVitB32Encoder, DecodedAudio,
+    MtsJepaConfig, MtsJepaEncoder, MtsJepaOutput, MtsWindow, PlatonicVisionFeatures, VlJepaConfig,
+    VlJepaOutput, VlJepaPredictor, AUDIO_MEL_BINS, AUDIO_PATCH_DIM, AUDIO_SAMPLE_RATE,
+    DEFAULT_FRAME_BURST_MAX, MTS_PATCH_DIM, MTS_TOKENS_PER_CHANNEL, MTS_WINDOW_LEN,
 };
 pub use pack::{
     pack_safetensors_bytes_to_q8, pack_safetensors_file_to_q8, F16MatrixView, F32MatrixView,

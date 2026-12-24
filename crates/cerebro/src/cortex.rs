@@ -213,6 +213,32 @@ impl CerebroCortex {
         *guard = Arc::new(next);
     }
 
+    pub async fn publish_audio_bridge_jepa(&self, state: crate::jepa::StiefelBridgeJepaState) {
+        let step_count = state.step_count;
+        self.storage
+            .write()
+            .await
+            .note_jepa_step(crate::jepa::MODEL_KEY_AUDIO_BRIDGE, step_count);
+        let mut guard = self.jepa.write().expect("jepa registry poisoned");
+        let mut next = (**guard).clone();
+        next.enabled = self.jepa_config.enabled;
+        next.audio_bridge = Some(Arc::new(state));
+        *guard = Arc::new(next);
+    }
+
+    pub async fn publish_soma_bridge_jepa(&self, state: crate::jepa::StiefelBridgeJepaState) {
+        let step_count = state.step_count;
+        self.storage
+            .write()
+            .await
+            .note_jepa_step(crate::jepa::MODEL_KEY_SOMA_BRIDGE, step_count);
+        let mut guard = self.jepa.write().expect("jepa registry poisoned");
+        let mut next = (**guard).clone();
+        next.enabled = self.jepa_config.enabled;
+        next.soma_bridge = Some(Arc::new(state));
+        *guard = Arc::new(next);
+    }
+
     /// Unified aggregate store telemetry (`T3.3`, `J-S5`):
     /// enriches `SqliteStore::memory_stats()` with live runtime `"jepa"` (`enabled`,
     /// `maturity_gamma`, `last_surprise_z`), `"l5"` (`enabled`), and `GraphStore::generation`-cached
@@ -275,6 +301,12 @@ impl CerebroCortex {
             vision_mod_dim = Some(vb.model.modality_dim());
             vision_cos = vb.model.heldout_cosine().map(round3);
             decoder_sigma = vb.model.matched_decoder_sigma().map(round3);
+        }
+        if snap.audio_bridge.is_some() {
+            bridges_loaded.push(crate::jepa::MODEL_KEY_AUDIO_BRIDGE);
+        }
+        if snap.soma_bridge.is_some() {
+            bridges_loaded.push(crate::jepa::MODEL_KEY_SOMA_BRIDGE);
         }
 
         #[cfg(feature = "embeddings")]
@@ -1858,6 +1890,32 @@ impl CerebroCortex {
         bridge_st.model.project_to_hub(&unit_vis)
     }
 
+    /// Lock-free forward projection `Audio-JEPA -> Semantic Hub` (`384d`, `Slice P3`, `D19`).
+    pub fn project_audio_to_hub(&self, raw_audio_emb: &[f32]) -> Option<Vec<f32>> {
+        if !self.jepa_config.enabled {
+            return None;
+        }
+        let st = self.jepa_snapshot().ready_audio_bridge()?;
+        if raw_audio_emb.len() != st.bridge.in_dim {
+            return None;
+        }
+        let unit = crate::jepa::l2_normalize_checked(raw_audio_emb)?;
+        Some(st.bridge.project_to_hub(&unit))
+    }
+
+    /// Lock-free forward projection `MTS-JEPA -> Semantic Hub` (`384d`, `Slice P3`, `D19`).
+    pub fn project_soma_to_hub(&self, raw_soma_emb: &[f32]) -> Option<Vec<f32>> {
+        if !self.jepa_config.enabled {
+            return None;
+        }
+        let st = self.jepa_snapshot().ready_soma_bridge()?;
+        if raw_soma_emb.len() != st.bridge.in_dim {
+            return None;
+        }
+        let unit = crate::jepa::l2_normalize_checked(raw_soma_emb)?;
+        Some(st.bridge.project_to_hub(&unit))
+    }
+
     /// Backfill vector embeddings for memories that have none (`M-02` lock-free).
     ///
     /// Releases `storage.read()` before running ONNX batch inference on `spawn_blocking`
@@ -1987,6 +2045,8 @@ async fn load_jepa_registry_from_sqlite(
         associative: None,
         cerebellum: None,
         vision_bridge: None,
+        audio_bridge: None,
+        soma_bridge: None,
     };
     match sqlite
         .load_jepa_model(crate::jepa::MODEL_KEY_ASSOCIATIVE)
@@ -2032,6 +2092,30 @@ async fn load_jepa_registry_from_sqlite(
         if rec.embed_model_id == jepa_config.embed_model_id {
             match crate::jepa::VisionBridgeJepaState::from_record(&rec) {
                 Ok(state) => reg.vision_bridge = Some(Arc::new(state)),
+                Err(e) => tracing::warn!("failed to decode jepa_models '{}': {e}", rec.model_key),
+            }
+        }
+    }
+
+    if let Ok(Some(rec)) = sqlite
+        .load_jepa_model(crate::jepa::MODEL_KEY_AUDIO_BRIDGE)
+        .await
+    {
+        if rec.embed_model_id == jepa_config.embed_model_id {
+            match crate::jepa::StiefelBridgeJepaState::from_record(&rec) {
+                Ok(state) => reg.audio_bridge = Some(Arc::new(state)),
+                Err(e) => tracing::warn!("failed to decode jepa_models '{}': {e}", rec.model_key),
+            }
+        }
+    }
+
+    if let Ok(Some(rec)) = sqlite
+        .load_jepa_model(crate::jepa::MODEL_KEY_SOMA_BRIDGE)
+        .await
+    {
+        if rec.embed_model_id == jepa_config.embed_model_id {
+            match crate::jepa::StiefelBridgeJepaState::from_record(&rec) {
+                Ok(state) => reg.soma_bridge = Some(Arc::new(state)),
                 Err(e) => tracing::warn!("failed to decode jepa_models '{}': {e}", rec.model_key),
             }
         }

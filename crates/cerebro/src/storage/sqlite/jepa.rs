@@ -8,6 +8,16 @@ use serde_json::{json, Value};
 use super::SqliteStore;
 use crate::jepa::JepaModelRecord;
 
+pub type ModalityPair = (Vec<f32>, Vec<f32>);
+
+#[derive(Debug, Clone)]
+pub struct ModalityPairsAndClouds {
+    pub modality_dim: usize,
+    pub pairs: Vec<ModalityPair>,
+    pub text_cloud: Vec<Vec<f32>>,
+    pub modality_cloud: Vec<Vec<f32>>,
+}
+
 impl SqliteStore {
     /// Persist or update a Micro-JEPA model row atomically (`RFC-JEPA-01` §5).
     pub async fn save_jepa_model(&self, rec: &JepaModelRecord) -> Result<()> {
@@ -484,6 +494,139 @@ impl SqliteStore {
         }
 
         Ok((text_cloud, vision_cloud))
+    }
+
+    /// Persist a secondary modality embedding (`Audio-JEPA` or `MTS-JEPA`) inside `memories.metadata[meta_key]`
+    /// as base64 little-endian `f32` bytes (`Slice P3`, `D19` zero-DDL contract).
+    pub async fn store_modality_metadata_embedding(
+        &self,
+        memory_id: &crate::types::MemoryId,
+        meta_key: &str,
+        vec: &[f32],
+    ) -> Result<()> {
+        use base64::Engine;
+        let blob = crate::storage::vector::vec_to_blob(vec);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(blob);
+        let json_path = format!("$.{meta_key}");
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "UPDATE memories \
+             SET metadata = json_set(COALESCE(NULLIF(metadata, ''), '{}'), ?1, ?2) \
+             WHERE id = ?3",
+            params![json_path, b64, memory_id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Harvest paired `(hub_text_vec, modality_vec)` and unpaired `(text_cloud, modality_cloud)`
+    /// for zero-DDL metadata-backed columns (`audio_bridge_v1`, `soma_bridge_v1`, `Slice P3`).
+    pub async fn harvest_metadata_modality_pairs_and_clouds(
+        &self,
+        scope: &crate::types::VisibilityScope,
+        text_dim: usize,
+        meta_key: &str,
+        min_pairs: usize,
+        max_pairs: usize,
+    ) -> Result<Option<ModalityPairsAndClouds>> {
+        use crate::{jepa::l2_normalize_checked, storage::vector::blob_to_vec};
+        use base64::Engine;
+
+        if text_dim == 0 || max_pairs == 0 {
+            return Ok(None);
+        }
+        let text_bytes = (text_dim * std::mem::size_of::<f32>()) as i64;
+        let json_path = format!("$.{meta_key}");
+        let (s_sql, s_params) = scope.sql_filter();
+        let s_sql_m = qualify_memories_scope(s_sql, "m");
+        let limit_i64 = max_pairs as i64;
+
+        let conn = self.conn.lock().await;
+        let sql = format!(
+            "SELECT m.embedding, json_extract(m.metadata, ?1) \
+             FROM memories m \
+             WHERE m.deleted_at IS NULL \
+               AND json_extract(m.metadata, ?1) IS NOT NULL \
+               AND {s_sql_m} \
+             ORDER BY m.updated_at DESC LIMIT ?"
+        );
+        let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&json_path];
+        for p in &s_params {
+            dp.push(p);
+        }
+        dp.push(&limit_i64);
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, String>(1)?))
+        })?;
+
+        let mut by_dim: HashMap<usize, Vec<ModalityPair>> = HashMap::new();
+        let mut mod_clouds: HashMap<usize, Vec<Vec<f32>>> = HashMap::new();
+        for r in rows {
+            let (t_opt, b64) = r?;
+            let Ok(raw_mod) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) else {
+                continue;
+            };
+            if raw_mod.is_empty() || raw_mod.len() % 4 != 0 {
+                continue;
+            }
+            let mv = blob_to_vec(&raw_mod);
+            let Some(um) = l2_normalize_checked(&mv) else {
+                continue;
+            };
+            let m_dim = um.len();
+            mod_clouds.entry(m_dim).or_default().push(um.clone());
+
+            if let Some(tb) = t_opt {
+                if tb.len() as i64 == text_bytes {
+                    let tv = blob_to_vec(&tb);
+                    if let Some(ut) = l2_normalize_checked(&tv) {
+                        by_dim.entry(m_dim).or_default().push((ut, um));
+                    }
+                }
+            }
+        }
+
+        let Some((best_dim, pairs)) = by_dim
+            .into_iter()
+            .filter(|(_, ps)| ps.len() >= min_pairs)
+            .max_by_key(|(_, ps)| ps.len())
+        else {
+            return Ok(None);
+        };
+        let mod_cloud = mod_clouds.remove(&best_dim).unwrap_or_default();
+
+        // Also harvest global scoped text cloud (`<= 512`) for centering & Sinkhorn OT.
+        let cloud_cap = 512i64;
+        let t_sql = format!(
+            "SELECT m.embedding FROM memories m \
+             WHERE m.deleted_at IS NULL \
+               AND m.embedding IS NOT NULL AND length(m.embedding) = ? \
+               AND m.memory_type IN ('episodic', 'semantic', 'schematic') \
+               AND {s_sql_m} \
+             ORDER BY m.salience DESC, m.updated_at DESC LIMIT ?"
+        );
+        let mut t_dp: Vec<&dyn rusqlite::ToSql> = vec![&text_bytes];
+        for p in &s_params {
+            t_dp.push(p);
+        }
+        t_dp.push(&cloud_cap);
+        let mut t_stmt = conn.prepare(&t_sql)?;
+        let t_rows = t_stmt.query_map(t_dp.as_slice(), |r| r.get::<_, Vec<u8>>(0))?;
+        let mut text_cloud = Vec::new();
+        for r in t_rows {
+            let v = blob_to_vec(&r?);
+            if let Some(u) = l2_normalize_checked(&v) {
+                text_cloud.push(u);
+            }
+        }
+
+        Ok(Some(ModalityPairsAndClouds {
+            modality_dim: best_dim,
+            pairs,
+            text_cloud,
+            modality_cloud: mod_cloud,
+        }))
     }
 }
 

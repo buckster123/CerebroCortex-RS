@@ -195,7 +195,7 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
   - `episodes` & `episode_steps` — sequential episodic trajectories
   - `agents` — registered colony agent profiles
   - `graph_layout` — cached 2D PCA coordinates (`[-1, 1]^2`) for Lucida
-  - `jepa_models` — `CJEP` little-endian weight blobs & rolling loss/surprise baselines (`associative_v1`, `cerebellum_v1`, and `vision_bridge_v1` closed-form `StiefelBridge` `arch_version = 4` with `v3` backward compatibility)
+  - `jepa_models` — `CJEP` little-endian weight blobs & rolling loss/surprise baselines (`associative_v1`, `cerebellum_v1`, and closed-form `StiefelBridge` `arch_version = 4` docks `vision_bridge_v1`, `audio_bridge_v1`, and `soma_bridge_v1`)
   - `procedure_outcomes` — context-tagged procedural execution ledger (`(context_embedding, success)`) for `cerebellum_v1`
   - `dream_reports` — JSON-serialized per-cycle consolidation reports
   - `audit_log` — append-only mutation ledger (powers `query_audit` and Lucida's Live `/events` SSE stream)

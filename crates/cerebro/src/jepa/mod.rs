@@ -40,6 +40,12 @@ pub use trajectory::{
 pub const MODEL_KEY_ASSOCIATIVE: &str = "associative_v1";
 pub const MODEL_KEY_CEREBELLUM: &str = "cerebellum_v1";
 pub const MODEL_KEY_VISION_BRIDGE: &str = "vision_bridge_v1";
+pub const MODEL_KEY_AUDIO_BRIDGE: &str = "audio_bridge_v1";
+pub const MODEL_KEY_SOMA_BRIDGE: &str = "soma_bridge_v1";
+pub const MODEL_KEY_TIER_BRIDGE_384_768: &str = "tier_bridge_384_768_v1";
+
+pub const META_KEY_AUDIO_EMBEDDING: &str = "audio_embedding_b64";
+pub const META_KEY_SOMA_EMBEDDING: &str = "soma_embedding_b64";
 
 pub const NUM_CONDITIONS: usize = 8;
 pub const COND_DIM: usize = 32;
@@ -301,7 +307,42 @@ impl VisionBridgeJepaState {
     }
 }
 
-/// Lock-free snapshot of loaded Micro-JEPA models (`PF-07`).
+/// Live in-memory orthonormal `StiefelBridge` snapshot for acoustic (`audio_bridge_v1`),
+/// somatic (`soma_bridge_v1`), or inter-tier (`tier_bridge_384_768_v1`) docking (`Slice P3`, `D19`).
+#[derive(Debug, Clone)]
+pub struct StiefelBridgeJepaState {
+    pub bridge: StiefelBridge,
+    pub embed_model_id: String,
+    pub step_count: u64,
+    pub ema_loss: f32,
+    pub updated_at: Option<String>,
+}
+
+impl StiefelBridgeJepaState {
+    #[inline]
+    pub fn is_ready(&self) -> bool {
+        self.step_count >= 1
+    }
+
+    pub fn from_record(rec: &JepaModelRecord) -> anyhow::Result<Self> {
+        let bridge = StiefelBridge::from_cjep_bytes(&rec.weights_blob)?;
+        anyhow::ensure!(
+            bridge.out_dim == rec.embed_dim,
+            "jepa_models.embed_dim ({}) != StiefelBridge out_dim ({})",
+            rec.embed_dim,
+            bridge.out_dim
+        );
+        Ok(Self {
+            bridge,
+            embed_model_id: rec.embed_model_id.clone(),
+            step_count: rec.step_count,
+            ema_loss: rec.ema_loss,
+            updated_at: Some(rec.updated_at.clone()),
+        })
+    }
+}
+
+/// Lock-free snapshot of loaded Micro-JEPA & Platonic Stiefel bridge models (`PF-07`, `D19`).
 ///
 /// Wrapped in `std::sync::RwLock<Arc<JepaRegistry>>` inside `CerebroCortex` so
 /// forward passes clone an `Arc` in nanoseconds without ever touching `storage: tokio::sync::RwLock`.
@@ -311,6 +352,8 @@ pub struct JepaRegistry {
     pub associative: Option<Arc<AssociativeJepaState>>,
     pub cerebellum: Option<Arc<CerebellumJepaState>>,
     pub vision_bridge: Option<Arc<VisionBridgeJepaState>>,
+    pub audio_bridge: Option<Arc<StiefelBridgeJepaState>>,
+    pub soma_bridge: Option<Arc<StiefelBridgeJepaState>>,
 }
 
 impl JepaRegistry {
@@ -320,6 +363,8 @@ impl JepaRegistry {
             associative: None,
             cerebellum: None,
             vision_bridge: None,
+            audio_bridge: None,
+            soma_bridge: None,
         }
     }
 
@@ -350,6 +395,26 @@ impl JepaRegistry {
         self.vision_bridge
             .as_ref()
             .filter(|st| st.is_ready(min_steps))
+            .cloned()
+    }
+
+    pub fn ready_audio_bridge(&self) -> Option<Arc<StiefelBridgeJepaState>> {
+        if !self.enabled {
+            return None;
+        }
+        self.audio_bridge
+            .as_ref()
+            .filter(|st| st.is_ready())
+            .cloned()
+    }
+
+    pub fn ready_soma_bridge(&self) -> Option<Arc<StiefelBridgeJepaState>> {
+        if !self.enabled {
+            return None;
+        }
+        self.soma_bridge
+            .as_ref()
+            .filter(|st| st.is_ready())
             .cloned()
     }
 }
