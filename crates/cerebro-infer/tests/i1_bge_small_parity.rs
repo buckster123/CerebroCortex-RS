@@ -43,6 +43,7 @@ fn synthetic_bert_f32_f16_and_q8_parity_and_batch_invariance() {
         intermediate_size: 128,
         max_position_embeddings: 64,
         layer_norm_eps: 1e-12,
+        ..BertConfig::default()
     };
 
     type RawBlob = (String, Vec<usize>, Vec<u8>);

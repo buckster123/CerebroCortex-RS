@@ -42,12 +42,53 @@ pub fn model_cache_root() -> PathBuf {
         .join("cerebro-models")
 }
 
-/// Load (and if needed, discover/download + atomically Q8-pack) `BAAI/bge-small-en-v1.5`.
+/// Load (and if needed, discover/download + atomically Q8-pack) `BAAI/bge-small-en-v1.5`
+/// or a local custom/Foundry `BertJepaEncoder` directory (`Slice P1`, `D19`).
 pub async fn load_bge_small_encoder(requested_model: &str) -> Result<BgeSmallEncoder> {
+    let custom_dir = Path::new(requested_model.trim());
+    let cache_named = model_cache_root().join(requested_model.trim());
+    let local_foundry_dir = if custom_dir.is_dir()
+        && (custom_dir.join("model.q8.safetensors").is_file()
+            || custom_dir.join("model.safetensors").is_file())
+    {
+        Some(custom_dir.to_path_buf())
+    } else if requested_model != "BAAI/bge-small-en-v1.5"
+        && cache_named.is_dir()
+        && (cache_named.join("model.q8.safetensors").is_file()
+            || cache_named.join("model.safetensors").is_file())
+    {
+        Some(cache_named)
+    } else {
+        None
+    };
+
+    if let Some(dir) = local_foundry_dir {
+        let precision = PrecisionMode::from_env();
+        let q8_cand = dir.join("model.q8.safetensors");
+        let raw_cand = dir.join("model.safetensors");
+        if precision == PrecisionMode::Q8_0 && !q8_cand.is_file() && raw_cand.is_file() {
+            let src = raw_cand.clone();
+            let dst = q8_cand.clone();
+            tokio::task::spawn_blocking(move || pack_safetensors_file_to_q8(&src, &dst))
+                .await
+                .context("Foundry BertJepaEncoder Q8 packer join failed")?
+                .context("packing Foundry BertJepaEncoder model.q8.safetensors")?;
+        }
+        return tokio::task::spawn_blocking(move || {
+            let enc = BgeSmallEncoder::from_dir_with_matryoshka(
+                &dir,
+                Some(crate::config::EMBEDDING_DIM),
+            )?;
+            Ok(enc)
+        })
+        .await
+        .context("Foundry BertJepaEncoder init join failed")?;
+    }
+
     if requested_model != "BAAI/bge-small-en-v1.5" {
         tracing::warn!(
             "unsupported embed model '{requested_model}' — falling back to BAAI/bge-small-en-v1.5 \
-             (set CEREBRO_EMBED_MODEL=BAAI/bge-small-en-v1.5 to silence)"
+             (set CEREBRO_EMBED_MODEL=BAAI/bge-small-en-v1.5 or a local BertJepaEncoder dir to silence)"
         );
     }
 

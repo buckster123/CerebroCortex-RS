@@ -580,13 +580,15 @@ async fn describe_anthropic(
     })
 }
 
-/// Visual embedding target space selector (`CEREBRO_VISION_MODE`, Slice `I4`, `D18`).
+/// Visual embedding target space selector (`CEREBRO_VISION_MODE`, Slice `I4` & `P1`, `D18`/`D19`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisionEmbedMode {
     /// Prefer `384d` `VL-JEPA` when `vl-jepa-bge384-v1` is installed locally; else `512d` `CLIP`.
     Auto,
     /// Require `384d` `VL-JEPA` direct BGE semantic space projection.
     VlJepa,
+    /// Platonic `1536d` independent unit-RMS `[CLS ; mean_patch]` space (`arXiv:2610.39302` Table 12).
+    Platonic,
     /// Classic `512d` OpenAI CLIP dual-tower space.
     Clip,
 }
@@ -595,6 +597,7 @@ impl VisionEmbedMode {
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "vl_jepa" | "vljepa" | "vl-jepa" | "bge384" => Self::VlJepa,
+            "platonic" | "cls_mean" | "cls_plus_mean" | "1536" => Self::Platonic,
             "clip" | "clip512" => Self::Clip,
             _ => Self::Auto,
         }
@@ -707,13 +710,50 @@ pub async fn clip_embed_image_with_patches(bytes: Vec<u8>) -> Result<(Vec<f32>, 
     }
 }
 
-/// Embed raw image bytes according to `CEREBRO_VISION_MODE` (`auto` | `vl_jepa` | `clip`):
-/// returns a **`384d` BGE vector** when `VL-JEPA` is active, or a **`512d` CLIP vector** otherwise.
+/// Embed raw image bytes into the full `PlatonicVisionFeatures` bundle (`512d`, `1536d` `[CLS ; mean_patch]`,
+/// and `[50 * 768]` patches, `Slice P1`).
+#[cfg(feature = "embeddings")]
+pub async fn clip_embed_platonic_features(
+    bytes: Vec<u8>,
+) -> Result<cerebro_infer::PlatonicVisionFeatures> {
+    let model = clip_encoder()
+        .await
+        .ok_or_else(|| anyhow!("CLIP image tower unavailable"))?;
+    tokio::task::spawn_blocking(move || {
+        model
+            .encode_image_platonic_features(&bytes)
+            .map_err(anyhow::Error::from)
+    })
+    .await?
+}
+
+/// Embed a multi-frame video/screen burst (up to `8` evenly-spaced frames) into nuisance-canceled
+/// `PlatonicVisionFeatures` (`arXiv:2610.39302` Theorem 3 & Table 11, `Slice P1`).
+#[cfg(feature = "embeddings")]
+pub async fn clip_embed_frame_burst(
+    frames: Vec<Vec<u8>>,
+) -> Result<cerebro_infer::PlatonicVisionFeatures> {
+    let model = clip_encoder()
+        .await
+        .ok_or_else(|| anyhow!("CLIP image tower unavailable"))?;
+    tokio::task::spawn_blocking(move || {
+        let refs: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        model.encode_frame_burst(&refs).map_err(anyhow::Error::from)
+    })
+    .await?
+}
+
+/// Embed raw image bytes according to `CEREBRO_VISION_MODE` (`auto` | `vl_jepa` | `platonic` | `clip`):
+/// returns a **`384d` BGE vector** (`vl_jepa`), **`1536d` `[CLS ; mean_patch]` vector** (`platonic`),
+/// or **`512d` CLIP vector** (`clip` / `auto` fallback).
 pub async fn embed_image_for_memory(bytes: Vec<u8>) -> Result<Vec<f32>> {
     #[cfg(feature = "embeddings")]
     {
         match VisionEmbedMode::from_env() {
             VisionEmbedMode::Clip => clip_embed_image(bytes).await,
+            VisionEmbedMode::Platonic => clip_embed_platonic_features(bytes)
+                .await
+                .map(|f| f.cls_plus_mean_1536),
             VisionEmbedMode::VlJepa => {
                 let clip = clip_encoder()
                     .await
@@ -758,7 +798,7 @@ pub async fn is_vl_jepa_active() -> bool {
     #[cfg(feature = "embeddings")]
     {
         match VisionEmbedMode::from_env() {
-            VisionEmbedMode::Clip => false,
+            VisionEmbedMode::Clip | VisionEmbedMode::Platonic => false,
             VisionEmbedMode::VlJepa => true,
             VisionEmbedMode::Auto => vl_jepa_predictor().await.is_some(),
         }
@@ -806,6 +846,11 @@ mod tests {
         assert_eq!(VisionBackend::parse(""), VisionBackend::Auto);
         assert_eq!(VisionEmbedMode::parse("vl_jepa"), VisionEmbedMode::VlJepa);
         assert_eq!(VisionEmbedMode::parse("VL-JEPA"), VisionEmbedMode::VlJepa);
+        assert_eq!(
+            VisionEmbedMode::parse("platonic"),
+            VisionEmbedMode::Platonic
+        );
+        assert_eq!(VisionEmbedMode::parse("1536"), VisionEmbedMode::Platonic);
         assert_eq!(VisionEmbedMode::parse("clip"), VisionEmbedMode::Clip);
         assert_eq!(VisionEmbedMode::parse("auto"), VisionEmbedMode::Auto);
     }

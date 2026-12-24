@@ -126,6 +126,7 @@ struct TensorMeta {
 pub struct MmapWeights {
     backing: BackingStore,
     data_base: usize,
+    metadata: HashMap<String, String>,
     tensors: HashMap<String, TensorMeta>,
 }
 
@@ -159,6 +160,8 @@ impl MmapWeights {
         }
 
         // Validate full container integrity via `safetensors::SafeTensors::deserialize`.
+        let (_, st_meta) = SafeTensors::read_metadata(raw)?;
+        let metadata = st_meta.metadata().clone().unwrap_or_default();
         let st = SafeTensors::deserialize(raw)?;
         let payload_base_ptr = raw[data_base..].as_ptr() as usize;
         let mut tensors = HashMap::with_capacity(st.len());
@@ -182,8 +185,15 @@ impl MmapWeights {
         Ok(Self {
             backing,
             data_base,
+            metadata,
             tensors,
         })
+    }
+
+    /// Optional string key-value `"__metadata__"` embedded in the `.safetensors` JSON header.
+    #[inline]
+    pub fn metadata(&self) -> &HashMap<String, String> {
+        &self.metadata
     }
 
     #[inline]
@@ -494,6 +504,8 @@ struct PackedEntry {
 /// Convert an upstream `F32`/`F16`/`BF16` `.safetensors` byte slice into a 64-byte-aligned
 /// `Separated Q8_0` (or `F16`) `.safetensors` byte buffer (`MSG-020` Guard #1).
 pub fn pack_safetensors_bytes(src_bytes: &[u8], mode: PrecisionMode) -> Result<Vec<u8>> {
+    let (_, src_meta) = SafeTensors::read_metadata(src_bytes)?;
+    let upstream_metadata = src_meta.metadata().clone().unwrap_or_default();
     let st = SafeTensors::deserialize(src_bytes)?;
     let mut entries: Vec<PackedEntry> = Vec::with_capacity(st.len() * 2);
 
@@ -614,18 +626,27 @@ pub fn pack_safetensors_bytes(src_bytes: &[u8], mode: PrecisionMode) -> Result<V
     // Strict alignment sort: Tier 0 (`% 64 == 0`) -> Tier 1 (`% 32 == 0`) -> Tier 2 (`4B F32`) -> Tier 3 (`2B F16/I16`).
     entries.sort_by(|a, b| a.tier.cmp(&b.tier).then_with(|| a.name.cmp(&b.name)));
 
-    let mut header_map = Map::with_capacity(entries.len() + 1);
-    header_map.insert(
-        "__metadata__".to_string(),
-        json!({
-            "format": "cerebro-infer-v1",
-            "precision": match mode {
+    let mut meta_obj = Map::with_capacity(upstream_metadata.len() + 2);
+    for (k, v) in upstream_metadata {
+        meta_obj.insert(k, Value::String(v));
+    }
+    meta_obj.insert(
+        "format".to_string(),
+        Value::String("cerebro-infer-v1".to_string()),
+    );
+    meta_obj.insert(
+        "precision".to_string(),
+        Value::String(
+            match mode {
                 PrecisionMode::Q8_0 => "q8_0",
                 PrecisionMode::F16 => "f16",
                 PrecisionMode::F32 => "f32",
             }
-        }),
+            .to_string(),
+        ),
     );
+    let mut header_map = Map::with_capacity(entries.len() + 1);
+    header_map.insert("__metadata__".to_string(), Value::Object(meta_obj));
 
     let mut offset = 0usize;
     for e in &entries {

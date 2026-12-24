@@ -73,6 +73,13 @@ pub fn quantize_activations_q8(x: &[f32], rows: usize, cols: usize, out: &mut Qu
         return;
     }
 
+    #[cfg(target_arch = "aarch64")]
+    if arm_neon::is_supported() {
+        // SAFETY: NEON (`vcvtnq_s32_f32`) is mandatory baseline on all `aarch64` targets.
+        unsafe { arm_neon::quantize_activations_q8_neon(x, out) };
+        return;
+    }
+
     quantize_activations_q8_scalar(x, out);
 }
 
@@ -93,7 +100,7 @@ fn quantize_activations_q8_scalar(x: &[f32], out: &mut QuantizedInput) {
         let dst_i8 = &mut out.x_i8[base..base + Q8_BLOCK_SIZE];
         let dst_u8 = &mut out.x_u8[base..base + Q8_BLOCK_SIZE];
         for j in 0..Q8_BLOCK_SIZE {
-            let q = (blk[j] * inv).round().clamp(-127.0, 127.0) as i8;
+            let q = (blk[j] * inv).round_ties_even().clamp(-127.0, 127.0) as i8;
             dst_i8[j] = q;
             dst_u8[j] = (q as u8) ^ 0x80;
         }

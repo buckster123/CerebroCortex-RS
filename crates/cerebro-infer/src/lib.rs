@@ -24,8 +24,10 @@ pub use gpu::{
 };
 pub use kernels::{active_simd_backend, SimdBackend};
 pub use models::{
-    preprocess_clip_patches, BertConfig, BgeSmallEncoder, ClipConfig, ClipTextConfig,
-    ClipVisionConfig, ClipVitB32Encoder, VlJepaConfig, VlJepaOutput, VlJepaPredictor,
+    build_unit_rms_cls_plus_mean_patch, preprocess_clip_patches, BertActKind, BertConfig,
+    BertJepaEncoder, BertNormKind, BgeSmallEncoder, ClipConfig, ClipTextConfig, ClipVisionConfig,
+    ClipVitB32Encoder, PlatonicVisionFeatures, VlJepaConfig, VlJepaOutput, VlJepaPredictor,
+    DEFAULT_FRAME_BURST_MAX,
 };
 pub use pack::{
     pack_safetensors_bytes_to_q8, pack_safetensors_file_to_q8, F16MatrixView, F32MatrixView,
