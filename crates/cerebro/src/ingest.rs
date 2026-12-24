@@ -243,6 +243,10 @@ async fn store_chunks(
     scope: &VisibilityScope,
     report: &mut IngestReport,
 ) {
+    let micro_batch = cortex.brain_tier.ingest_micro_batch().max(1);
+    let yield_batches = cortex.brain_tier.yield_between_batches();
+    let mut processed_in_batch = 0usize;
+
     for chunk in chunks {
         let chunk = chunk.trim();
         if chunk.len() < MIN_CHUNK_LENGTH {
@@ -267,6 +271,10 @@ async fn store_chunks(
                 report.memories_skipped += 1;
                 report.errors.push(format!("chunk rejected: {e}"));
             }
+        }
+        processed_in_batch += 1;
+        if yield_batches && processed_in_batch.is_multiple_of(micro_batch) {
+            tokio::task::yield_now().await;
         }
     }
 }

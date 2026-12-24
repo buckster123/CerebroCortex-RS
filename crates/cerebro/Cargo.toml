@@ -11,6 +11,7 @@ repository.workspace = true
 default    = ["embeddings"]
 embeddings = ["dep:cerebro-infer"]
 vulkan     = ["embeddings", "cerebro-infer/vulkan"]
+cuda       = ["embeddings", "cerebro-infer/cuda"]
 
 [dependencies]
 tokio.workspace     = true

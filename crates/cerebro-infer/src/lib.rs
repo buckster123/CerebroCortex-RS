@@ -18,9 +18,10 @@ use std::fmt;
 
 pub use arena::{ArenaLease, ArenaPool, QuantizedInput, ScratchArena};
 pub use gpu::{
-    active_dispatch_policy, active_gpu_adapter, has_hardware_vulkan_gpu,
-    is_software_rasterizer_name, set_dispatch_policy_override, ComputeTarget, DispatchPolicy,
-    GpuAdapterSummary, WorkloadKind,
+    active_dispatch_policy, active_gpu_adapter, active_gpu_backend_kind, has_hardware_cuda_gpu,
+    has_hardware_gpu, has_hardware_vulkan_gpu, is_software_rasterizer_name,
+    set_dispatch_policy_override, ComputeTarget, DispatchPolicy, GpuAdapterSummary, GpuBackendKind,
+    WorkloadKind,
 };
 pub use kernels::{active_simd_backend, SimdBackend};
 pub use models::{

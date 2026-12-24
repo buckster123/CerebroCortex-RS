@@ -78,6 +78,8 @@ pub struct CerebroCortex {
     pub l5_config: crate::config::L5Config,
     /// Directed simplicial & cavity topology configuration (`T0..T3`, `D17`).
     pub topo_config: crate::config::TopoConfig,
+    /// Adaptive hardware brain tier (`nano | edge | workstation | foundry`, `P2`, `D19`).
+    pub brain_tier: crate::config::BrainTier,
     /// Lock-free Micro-JEPA model snapshot (`PF-07` — nanosecond `Arc::clone`, never held across `.await`).
     pub jepa: std::sync::RwLock<Arc<crate::jepa::JepaRegistry>>,
     /// Per-agent $W=4$ working trajectory ring buffer for predictive-coding surprise & lookahead (`J3`, `J-M5`).
@@ -140,6 +142,7 @@ impl CerebroCortex {
         topo_config: crate::config::TopoConfig,
     ) -> Result<Self> {
         let vision_embed = vision_embed_enabled(&config);
+        let brain_tier = crate::config::BrainTier::from_env(&config.embed_model);
         let storage = StorageCoordinator::new(&config).await?;
         let initial_jepa = load_jepa_registry_from_sqlite(&storage.sqlite, &jepa_config).await;
         Ok(Self {
@@ -148,6 +151,7 @@ impl CerebroCortex {
             jepa_config,
             l5_config,
             topo_config,
+            brain_tier,
             jepa: std::sync::RwLock::new(Arc::new(initial_jepa)),
             trajectory: std::sync::Mutex::new(crate::jepa::TrajectoryBuffer::new()),
             thalamus: GatingEngine::new(),
@@ -246,10 +250,58 @@ impl CerebroCortex {
         let topo = storage
             .cached_topology_stats(scope, self.topo_config.enabled)
             .await?;
+        let platonic = self.build_platonic_telemetry(&snap, round3);
         if let Some(root) = v.as_object_mut() {
             root.insert("topology".into(), topo);
+            root.insert("platonic".into(), platonic);
         }
         Ok(v)
+    }
+
+    fn build_platonic_telemetry(
+        &self,
+        snap: &crate::jepa::JepaRegistry,
+        round3: fn(f32) -> f32,
+    ) -> serde_json::Value {
+        let mut bridges_loaded: Vec<&'static str> = Vec::new();
+        let mut vision_arch: Option<u32> = None;
+        let mut vision_mod_dim: Option<usize> = None;
+        let mut vision_cos: Option<f32> = None;
+        let mut decoder_sigma: Option<f32> = None;
+
+        if let Some(ref vb) = snap.vision_bridge {
+            bridges_loaded.push(crate::jepa::MODEL_KEY_VISION_BRIDGE);
+            vision_arch = Some(vb.model.arch_version());
+            vision_mod_dim = Some(vb.model.modality_dim());
+            vision_cos = vb.model.heldout_cosine().map(round3);
+            decoder_sigma = vb.model.matched_decoder_sigma().map(round3);
+        }
+
+        #[cfg(feature = "embeddings")]
+        let (compute_backend, gpu_adapter) = {
+            let backend = match cerebro_infer::active_gpu_backend_kind() {
+                Some(cerebro_infer::GpuBackendKind::CudaDiscrete) => "cuda_discrete",
+                Some(cerebro_infer::GpuBackendKind::CudaUnified) => "cuda_unified",
+                Some(cerebro_infer::GpuBackendKind::Vulkan) => "vulkan_uma",
+                None if self.brain_tier == crate::config::BrainTier::Nano => "fts5_nano",
+                None => "cpu_simd",
+            };
+            let adapter = cerebro_infer::active_gpu_adapter().map(|a| a.name);
+            (backend, adapter)
+        };
+        #[cfg(not(feature = "embeddings"))]
+        let (compute_backend, gpu_adapter): (&str, Option<String>) = ("fts5_nano", None);
+
+        serde_json::json!({
+            "tier": self.brain_tier.as_str(),
+            "compute_backend": compute_backend,
+            "gpu_adapter": gpu_adapter,
+            "bridges_loaded": bridges_loaded,
+            "vision_arch_version": vision_arch,
+            "vision_modality_dim": vision_mod_dim,
+            "vision_heldout_cosine": vision_cos,
+            "matched_decoder_sigma": decoder_sigma,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -1825,9 +1877,10 @@ impl CerebroCortex {
 
         let found = missing.len();
         let mut embedded = 0usize;
-        const BATCH: usize = 16;
+        let batch_size = self.brain_tier.ingest_micro_batch().max(1);
+        let yield_batches = self.brain_tier.yield_between_batches();
 
-        for chunk in missing.chunks(BATCH) {
+        for chunk in missing.chunks(batch_size) {
             let texts: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
             let vectors = match embedder.embed_batch(texts).await {
                 Ok(v) => v,
@@ -1852,6 +1905,10 @@ impl CerebroCortex {
                     }
                     Err(e) => tracing::warn!("backfill: persist failed for {}: {e}", id.0),
                 }
+            }
+            drop(storage);
+            if yield_batches {
+                tokio::task::yield_now().await;
             }
         }
         Ok((embedded, found))
