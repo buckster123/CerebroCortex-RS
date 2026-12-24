@@ -10,6 +10,7 @@ repository.workspace = true
 [features]
 default = []
 vulkan  = ["dep:cubecl", "dep:cubecl-runtime", "dep:cubecl-wgpu", "dep:cubek-matmul"]
+cuda    = ["dep:cubecl", "dep:cubecl-runtime", "dep:cubecl-cuda", "dep:cubek-matmul"]
 
 [dependencies]
 safetensors.workspace           = true
@@ -23,6 +24,7 @@ serde_json.workspace            = true
 cubecl                          = { workspace = true, optional = true }
 cubecl-runtime                  = { workspace = true, optional = true }
 cubecl-wgpu                     = { workspace = true, optional = true }
+cubecl-cuda                     = { workspace = true, optional = true }
 cubek-matmul                    = { workspace = true, optional = true }
 
 [dev-dependencies]

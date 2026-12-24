@@ -3514,8 +3514,11 @@ async fn train_vision_bridge_jepa(
     };
 
     const MIN_VISION_PAIRS: usize = 8;
-    const MAX_VISION_PAIRS: usize = 1024;
     const MAX_UNPAIRED_CLOUD: usize = 512;
+    let max_vision_pairs = cortex
+        .brain_tier
+        .dream_jepa_max_pairs()
+        .max(MIN_VISION_PAIRS);
 
     let Some((vision_dim, pairs)) = cortex
         .storage
@@ -3526,7 +3529,7 @@ async fn train_vision_bridge_jepa(
             scope,
             EMBEDDING_DIM,
             MIN_VISION_PAIRS,
-            MAX_VISION_PAIRS,
+            max_vision_pairs,
         )
         .await?
     else {

@@ -4485,6 +4485,22 @@ mod jepa_j4_cerebellum_vision_and_telemetry {
         assert!(vb_entry["heldout_cosine"].as_f64().is_some());
         assert!(vb_entry["matched_decoder_sigma"].as_f64().is_some());
 
+        // P2 (`D19`, `J-S5`): verify `stats_with_telemetry` emits top-level `/stats.platonic`
+        // (`tier`, `bridges_loaded`, `vision_heldout_cosine`, `matched_decoder_sigma`) while
+        // keeping `"by_type"` strictly `i64`.
+        let full_stats = cortex.stats_with_telemetry(&scope).await.unwrap();
+        let platonic = full_stats["platonic"]
+            .as_object()
+            .expect("top-level platonic telemetry object");
+        assert!(platonic["tier"].as_str().is_some());
+        assert!(platonic["bridges_loaded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "vision_bridge_v1"));
+        assert!(platonic["vision_heldout_cosine"].as_f64().is_some());
+        assert!(platonic["matched_decoder_sigma"].as_f64().is_some());
+
         // Verify bidirectional Vision -> Hub projection (`512 -> 384`) on the exact same Stiefel matrix,
         // and verify seamless backward-compatible load + Dream upgrade of a legacy `arch_version = 3` blob!
         let hub_from_clip3 = cortex

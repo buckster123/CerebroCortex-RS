@@ -353,3 +353,130 @@ impl TopoConfig {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Hardware BrainTier (`CEREBRO_BRAIN_TIER=auto|nano|edge|workstation|foundry`, `P2`, `D19`)
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrainTier {
+    /// Tier 0 (`<= 2 GB` RAM or `CEREBRO_EMBED_MODEL=""`): FTS5 + graph + topology (~23 MB RSS).
+    Nano,
+    /// Tier 1 (`Pi 5` / low-RAM edge `<= 9 GB`): micro-batches with cooperative `yield_now()` pacing.
+    Edge,
+    /// Tier 2 (`16–64 GB` dev workstation / laptop iGPU UMA): standard multi-column batches.
+    Workstation,
+    /// Tier 3 (`RTX 5090` / `DGX Spark` / `Jetson Thor` CUDA Foundry): high-throughput GPU saturation.
+    Foundry,
+}
+
+impl BrainTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Nano => "nano",
+            Self::Edge => "edge",
+            Self::Workstation => "workstation",
+            Self::Foundry => "foundry",
+        }
+    }
+
+    pub fn parse_explicit(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "nano" | "tier0" | "tier_0" | "0" => Some(Self::Nano),
+            "edge" | "pi" | "pi5" | "tier1" | "tier_1" | "1" => Some(Self::Edge),
+            "workstation" | "desktop" | "laptop" | "tier2" | "tier_2" | "2" => {
+                Some(Self::Workstation)
+            }
+            "foundry" | "cuda" | "blackwell" | "dgx" | "tier3" | "tier_3" | "3" => {
+                Some(Self::Foundry)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn from_env(embed_model: &str) -> Self {
+        if let Ok(raw) = env::var("CEREBRO_BRAIN_TIER") {
+            if let Some(explicit) = Self::parse_explicit(&raw) {
+                return explicit;
+            }
+        }
+        Self::auto_detect(embed_model)
+    }
+
+    pub fn auto_detect(embed_model: &str) -> Self {
+        if embed_model.trim().is_empty() {
+            return Self::Nano;
+        }
+        #[cfg(not(feature = "embeddings"))]
+        {
+            return Self::Nano;
+        }
+        #[cfg(feature = "embeddings")]
+        {
+            if cerebro_infer::has_hardware_cuda_gpu() {
+                return Self::Foundry;
+            }
+            match detect_system_ram_mib() {
+                Some(mib) if mib < 2_048 => Self::Nano,
+                Some(mib) if mib <= 9_216 => Self::Edge,
+                Some(_) => Self::Workstation,
+                None => {
+                    if cfg!(target_arch = "aarch64") {
+                        Self::Edge
+                    } else {
+                        Self::Workstation
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ingestion & backfill micro-batch size (`RFC-PLATONIC-00` §4).
+    #[inline]
+    pub const fn ingest_micro_batch(self) -> usize {
+        match self {
+            Self::Nano | Self::Edge => 4,
+            Self::Workstation => 16,
+            Self::Foundry => 64,
+        }
+    }
+
+    /// Whether bulk `ingest_file` and `backfill_embeddings` yield between micro-batches
+    /// so Pi 5 / edge daemons remain responsive to concurrent recall requests.
+    #[inline]
+    pub const fn yield_between_batches(self) -> bool {
+        matches!(self, Self::Nano | Self::Edge)
+    }
+
+    /// Maximum harvested pair count per Dream JEPA / Stiefel consolidation pass.
+    #[inline]
+    pub const fn dream_jepa_max_pairs(self) -> usize {
+        match self {
+            Self::Nano | Self::Edge => 256,
+            Self::Workstation => 1_024,
+            Self::Foundry => 4_096,
+        }
+    }
+
+    /// Mini-batch size for Dream SGD trainers (`associative_v1`, `cerebellum_v1`).
+    #[inline]
+    pub const fn dream_jepa_batch_size(self) -> usize {
+        match self {
+            Self::Nano | Self::Edge => 16,
+            Self::Workstation => 32,
+            Self::Foundry => 128,
+        }
+    }
+}
+
+#[cfg(feature = "embeddings")]
+fn detect_system_ram_mib() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kib / 1_024);
+        }
+    }
+    None
+}
