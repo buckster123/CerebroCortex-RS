@@ -7661,4 +7661,82 @@ mod platonic_p3_audio_and_soma_columns {
         assert!(bridges.iter().any(|b| b == "audio_bridge_v1"));
         assert!(bridges.iter().any(|b| b == "soma_bridge_v1"));
     }
+
+    #[test]
+    fn platonic_p4_foundry_cjep_roundtrip() {
+        let workspace_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf();
+        let script = workspace_root.join("scripts/foundry/fit_stiefel_hub.py");
+        let dir = TempDir::new().unwrap();
+
+        // 1. `out_dim <= in_dim` (`384 <- 1536`, e.g., `Q_vis_clip_1536_to_hub.cjep`).
+        let vis_cjep = dir.path().join("Q_vis_clip_1536_to_hub.cjep");
+        let st_vis = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&script)
+            .arg("--export-synthetic")
+            .arg("--out-dim")
+            .arg("64")
+            .arg("--in-dim")
+            .arg("128")
+            .arg("--out")
+            .arg(&vis_cjep)
+            .status()
+            .expect("python3 -I must run fit_stiefel_hub.py");
+        assert!(st_vis.success());
+
+        let bridge_vis =
+            cerebro::jepa::StiefelBridge::from_cjep_bytes(&std::fs::read(&vis_cjep).unwrap())
+                .unwrap();
+        assert_eq!(bridge_vis.out_dim, 64);
+        assert_eq!(bridge_vis.in_dim, 128);
+        assert!(bridge_vis.is_centered());
+        assert!((bridge_vis.heldout_cosine - 0.9125).abs() < 1e-5);
+        assert!(bridge_vis.matched_decoder_sigma().is_finite());
+        assert!(
+            bridge_vis.orthogonality_frobenius_error() < 1e-5,
+            "Q*Q^T residual too high: {}",
+            bridge_vis.orthogonality_frobenius_error()
+        );
+        let x_in: Vec<f32> = (0..128).map(|i| ((i as f32) * 0.13).cos()).collect();
+        let y_hub = bridge_vis.project_to_hub(&x_in);
+        assert_eq!(y_hub.len(), 64);
+        let y_norm: f32 = y_hub.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((y_norm - 1.0).abs() < 1e-5);
+
+        // 2. `out_dim > in_dim` (`768 <- 384`, e.g., `Q_tier_384_to_768.cjep`).
+        let tier_cjep = dir.path().join("Q_tier_384_to_768.cjep");
+        let st_tier = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&script)
+            .arg("--export-synthetic")
+            .arg("--out-dim")
+            .arg("128")
+            .arg("--in-dim")
+            .arg("64")
+            .arg("--out")
+            .arg(&tier_cjep)
+            .status()
+            .expect("python3 -I must run fit_stiefel_hub.py");
+        assert!(st_tier.success());
+
+        let bridge_tier =
+            cerebro::jepa::StiefelBridge::from_cjep_bytes(&std::fs::read(&tier_cjep).unwrap())
+                .unwrap();
+        assert_eq!(bridge_tier.out_dim, 128);
+        assert_eq!(bridge_tier.in_dim, 64);
+        assert!(
+            bridge_tier.orthogonality_frobenius_error() < 1e-5,
+            "Q^T*Q residual too high: {}",
+            bridge_tier.orthogonality_frobenius_error()
+        );
+        let x_384: Vec<f32> = (0..64).map(|i| ((i as f32) * 0.17).sin()).collect();
+        let y_768 = bridge_tier.project_to_hub(&x_384);
+        let x_back = bridge_tier.project_from_hub(&y_768);
+        assert_eq!(y_768.len(), 128);
+        assert_eq!(x_back.len(), 64);
+    }
 }

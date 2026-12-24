@@ -294,6 +294,7 @@ struct BgeSmallInner {
     emb_norm_b: Vec<f32>,
     final_norm_w: Option<Vec<f32>>,
     final_norm_b: Vec<f32>,
+    out_proj_key: Option<String>,
     layers: Vec<BertLayerMeta>,
 }
 
@@ -345,6 +346,23 @@ impl BgeSmallEncoder {
         let final_norm_base = format!("{prefix}encoder.final_norm");
         let (final_norm_w, final_norm_b) =
             load_optional_norm_params(&weights, &final_norm_base, cfg.norm_kind, h, false)?;
+
+        let candidate_out_proj = format!("{prefix}encoder.out_proj.weight");
+        let out_proj_key = if weights.contains(&candidate_out_proj)
+            || weights.contains(&format!("{candidate_out_proj}.q8"))
+        {
+            let dims = weights
+                .linear_weight(&[candidate_out_proj.as_str()])?
+                .dims();
+            if dims != (h, h) {
+                return Err(InferError::ShapeMismatch(format!(
+                    "{candidate_out_proj}: expected ({h}, {h}), got {dims:?}"
+                )));
+            }
+            Some(candidate_out_proj)
+        } else {
+            None
+        };
 
         let mut layers = Vec::with_capacity(cfg.num_hidden_layers);
         for i in 0..cfg.num_hidden_layers {
@@ -482,6 +500,7 @@ impl BgeSmallEncoder {
                 emb_norm_b,
                 final_norm_w,
                 final_norm_b,
+                out_proj_key,
                 layers,
             }),
         })
@@ -877,6 +896,14 @@ impl BgeSmallEncoder {
                 eps,
                 norm_buf,
             );
+            hidden_a[..h].copy_from_slice(norm_buf);
+        }
+
+        // Optional orthogonal Matryoshka spectral PCA basis rotation (`encoder.out_proj.weight`,
+        // `RFC-PLATONIC-02` §3 Step 2) ordering `0..h` by descending world variance.
+        if let Some(ref op_key) = inner.out_proj_key {
+            let op_w = inner.weights.linear_weight(&[op_key.as_str()])?;
+            linear_forward(&hidden_a[..h], 1, h, op_w, None, q_in, norm_buf);
             hidden_a[..h].copy_from_slice(norm_buf);
         }
 
