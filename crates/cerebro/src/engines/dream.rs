@@ -532,6 +532,27 @@ impl DreamEngine {
                 Ok(None) => {}
                 Err(e) => tracing::warn!("dream phase 1 vision_bridge_v1 skipped: {e}"),
             }
+            for (model_key, meta_key) in [
+                (
+                    crate::jepa::MODEL_KEY_AUDIO_BRIDGE,
+                    crate::jepa::META_KEY_AUDIO_EMBEDDING,
+                ),
+                (
+                    crate::jepa::MODEL_KEY_SOMA_BRIDGE,
+                    crate::jepa::META_KEY_SOMA_EMBEDDING,
+                ),
+            ] {
+                match train_metadata_stiefel_bridge(scope, cortex, model_key, meta_key).await {
+                    Ok(Some((m_pairs, m_steps, m_loss))) => {
+                        result.jepa_steps = result.jepa_steps.saturating_add(m_steps);
+                        jepa_note.push_str(&format!(
+                            "; {model_key} trained {m_steps} steps on {m_pairs} pairs (loss {m_loss:.3})"
+                        ));
+                    }
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!("dream phase 1 {model_key} skipped: {e}"),
+                }
+            }
         }
 
         result.notes = format!(
@@ -3605,6 +3626,115 @@ async fn train_vision_bridge_jepa(
             updated_at: Some(updated_at),
         })
         .await;
+
+    Ok(Some((summary.paired_count, steps_run, final_loss)))
+}
+
+async fn train_metadata_stiefel_bridge(
+    scope: &VisibilityScope,
+    cortex: &Arc<CerebroCortex>,
+    model_key: &str,
+    meta_key: &str,
+) -> Result<Option<(usize, u64, f32)>> {
+    use crate::{
+        config::EMBEDDING_DIM,
+        jepa::{
+            fit_stiefel_with_sinkhorn_refinement, JepaModelRecord, StiefelBridgeJepaState,
+            ARCH_VERSION_STIEFEL_BRIDGE, MODEL_KEY_AUDIO_BRIDGE, MODEL_KEY_SOMA_BRIDGE,
+        },
+    };
+
+    const MIN_MODALITY_PAIRS: usize = 8;
+    let max_pairs = cortex
+        .brain_tier
+        .dream_jepa_max_pairs()
+        .max(MIN_MODALITY_PAIRS);
+
+    let Some(harvested) = cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .harvest_metadata_modality_pairs_and_clouds(
+            scope,
+            EMBEDDING_DIM,
+            meta_key,
+            MIN_MODALITY_PAIRS,
+            max_pairs,
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let mod_dim = harvested.modality_dim;
+    let pairs = harvested.pairs;
+    let text_cloud = harvested.text_cloud;
+    let mod_cloud = harvested.modality_cloud;
+
+    let snap = cortex.jepa_snapshot();
+    let prev = if model_key == MODEL_KEY_AUDIO_BRIDGE {
+        snap.audio_bridge.clone()
+    } else {
+        snap.soma_bridge.clone()
+    };
+    let (prev_steps, prev_loss) = match prev {
+        Some(ref st) => (st.step_count, st.ema_loss),
+        None => (0, 0.0),
+    };
+
+    let summary = tokio::task::spawn_blocking(move || {
+        fit_stiefel_with_sinkhorn_refinement(
+            &pairs,
+            &text_cloud,
+            &mod_cloud,
+            EMBEDDING_DIM,
+            mod_dim,
+            true,
+        )
+    })
+    .await??;
+
+    let steps_run = (summary.sweeps_run.saturating_add(summary.sinkhorn_rounds)).max(1) as u64;
+    let final_loss = (1.0 - summary.heldout_cosine).clamp(0.0, 2.0);
+    let new_steps = prev_steps.saturating_add(steps_run);
+    let new_ema = if prev_steps == 0 {
+        final_loss
+    } else {
+        0.7 * prev_loss + 0.3 * final_loss
+    };
+    let updated_at = Utc::now().to_rfc3339();
+    let rec = JepaModelRecord {
+        model_key: model_key.to_string(),
+        embed_model_id: cortex.jepa_config.embed_model_id.clone(),
+        embed_dim: EMBEDDING_DIM,
+        arch_version: ARCH_VERSION_STIEFEL_BRIDGE,
+        step_count: new_steps,
+        ema_loss: new_ema,
+        ema_surprise: 0.0,
+        var_surprise: 0.0,
+        weights_blob: summary.bridge.to_cjep_bytes(),
+        updated_at: updated_at.clone(),
+    };
+
+    cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .save_jepa_model(&rec)
+        .await?;
+    let state = StiefelBridgeJepaState {
+        bridge: summary.bridge,
+        embed_model_id: rec.embed_model_id,
+        step_count: new_steps,
+        ema_loss: new_ema,
+        updated_at: Some(updated_at),
+    };
+    if model_key == MODEL_KEY_AUDIO_BRIDGE {
+        cortex.publish_audio_bridge_jepa(state).await;
+    } else if model_key == MODEL_KEY_SOMA_BRIDGE {
+        cortex.publish_soma_bridge_jepa(state).await;
+    }
 
     Ok(Some((summary.paired_count, steps_run, final_loss)))
 }

@@ -7489,3 +7489,176 @@ mod topo_t3_shielding_pruning_and_telemetry {
         assert_eq!(s2["topology"]["maximal_1_simplices"], 0);
     }
 }
+
+// ============================================================================
+// Gate P3: Acoustic (`.wav`) & Somatic (`*.vitals.json`) Ingestion, BTSP Hazard,
+// and `audio_bridge_v1` / `soma_bridge_v1` Non-Square Stiefel Docking (`D19`)
+// ============================================================================
+mod platonic_p3_audio_and_soma_columns {
+    use cerebro::{
+        config::{Config, JepaConfig, L5Config, EMBEDDING_DIM},
+        ingest::{ingest_file, FileKind},
+        types::{AgentId, MemoryLayer, MemoryType, VisibilityScope},
+        CerebroCortex,
+    };
+    use tempfile::TempDir;
+
+    fn make_mini_wav_16khz() -> Vec<u8> {
+        let sr = 16_000u32;
+        let ch = 1u16;
+        let frames = 3_200usize; // 0.20s
+        let data_bytes = frames * 2;
+        let mut wav = Vec::with_capacity(44 + data_bytes);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&((36 + data_bytes) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&ch.to_le_bytes());
+        wav.extend_from_slice(&sr.to_le_bytes());
+        wav.extend_from_slice(&(sr * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data_bytes as u32).to_le_bytes());
+        let tau = std::f32::consts::TAU;
+        for n in 0..frames {
+            let s = (0.5 * (tau * 440.0 * (n as f32) / (sr as f32)).sin() * 32767.0) as i16;
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        wav
+    }
+
+    fn axis(dim: usize, idx: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; dim];
+        v[idx % dim] = 1.0;
+        v
+    }
+
+    #[tokio::test]
+    async fn ingest_wav_and_vitals_json_triggers_somatic_btsp_and_trains_stiefel_bridges() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("p3_columns.db"),
+            anthropic_key: None,
+            embed_model: "".into(),
+        };
+        let jepa_cfg = JepaConfig {
+            enabled: true,
+            min_steps: 1,
+            ..JepaConfig::default()
+        };
+        let l5_cfg = L5Config {
+            enabled: true,
+            ..L5Config::default()
+        };
+        let cortex = std::sync::Arc::new(
+            CerebroCortex::new_with_jepa_and_l5(cfg, jepa_cfg, l5_cfg)
+                .await
+                .unwrap(),
+        );
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // 1. Ingest a `.wav` file via unchanged `ingest_file` contract (`D3`).
+        let wav_path = dir.path().join("tone_440hz.wav");
+        std::fs::write(&wav_path, make_mini_wav_16khz()).unwrap();
+        let wav_rep = ingest_file(&cortex, &wav_path, vec!["lab".into()], scope.clone())
+            .await
+            .unwrap();
+        assert_eq!(wav_rep.kind, Some(FileKind::Audio));
+        assert_eq!(wav_rep.memories_imported, 1);
+
+        // 2. Ingest a `*.vitals.json` somatic telemetry window with an acute OOM/thermal tail spike!
+        let vitals_path = dir.path().join("htpc_pi5.vitals.json");
+        std::fs::write(
+            &vitals_path,
+            r#"{"node":"pi5-htpc","channels":{"cpu_temp_c":[55,55,56,55,55,56,55,55,56,55,55,95],"ram_pct":[50,51,50,51,50,51,50,51,50,51,50,99]}}"#,
+        )
+        .unwrap();
+        let vit_rep = ingest_file(&cortex, &vitals_path, vec!["colony".into()], scope.clone())
+            .await
+            .unwrap();
+        assert_eq!(vit_rep.kind, Some(FileKind::Telemetry));
+        assert_eq!(vit_rep.memories_imported, 1);
+
+        let vit_id = cerebro::types::MemoryId(vit_rep.memory_ids[0].clone());
+        let vit_node = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_memory(&vit_id, &scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(vit_node.tags.iter().any(|t| t == "soma"));
+        assert!(vit_node.tags.iter().any(|t| t == "somatic_hazard"));
+        assert_eq!(vit_node.layer, MemoryLayer::LongTerm);
+        assert_eq!(vit_node.metadata["l5_plasticity"], "btsp_plateau");
+
+        // 3. Seed 8 somatic `256d` (`out_dim = 384 > in_dim = 256`!) & 8 acoustic `512d` pairs
+        // and verify Dream Exec #1 docks BOTH `soma_bridge_v1` and `audio_bridge_v1`!
+        for idx in 0..8 {
+            let n = cortex
+                .remember(
+                    format!("somatic & acoustic calibration observation number {idx}"),
+                    Some(MemoryType::Episodic),
+                    Some(vec!["calibration".into()]),
+                    Some(0.7),
+                    scope.clone(),
+                )
+                .await
+                .unwrap();
+            let hub_vec = axis(EMBEDDING_DIM, 10 + idx);
+            let soma_vec = axis(256, 30 + idx);
+            let audio_vec = axis(512, 60 + idx);
+            let st = cortex.storage.read().await;
+            st.vector
+                .store_raw_embedding(&n.id, &hub_vec)
+                .await
+                .unwrap();
+            st.sqlite
+                .store_modality_metadata_embedding(
+                    &n.id,
+                    cerebro::jepa::META_KEY_SOMA_EMBEDDING,
+                    &soma_vec,
+                )
+                .await
+                .unwrap();
+            st.sqlite
+                .store_modality_metadata_embedding(
+                    &n.id,
+                    cerebro::jepa::META_KEY_AUDIO_EMBEDDING,
+                    &audio_vec,
+                )
+                .await
+                .unwrap();
+        }
+
+        let dream_rep = cortex
+            .dream
+            .run_cycle(scope.clone(), std::sync::Arc::clone(&cortex), 0)
+            .await
+            .unwrap();
+        assert!(dream_rep.success);
+        assert!(cortex.jepa_snapshot().ready_soma_bridge().is_some());
+        assert!(cortex.jepa_snapshot().ready_audio_bridge().is_some());
+
+        let projected_soma = cortex.project_soma_to_hub(&axis(256, 34)).unwrap();
+        let target_hub = axis(EMBEDDING_DIM, 14);
+        let cos_soma: f32 = projected_soma
+            .iter()
+            .zip(target_hub.iter())
+            .map(|(a, b)| a * b)
+            .sum();
+        assert!(
+            cos_soma > 0.99,
+            "non-square 256 -> 384 soma_bridge_v1 Stiefel projection must recover hub axis 14 (got {cos_soma:.4})"
+        );
+
+        let stats = cortex.stats_with_telemetry(&scope).await.unwrap();
+        let bridges = stats["platonic"]["bridges_loaded"].as_array().unwrap();
+        assert!(bridges.iter().any(|b| b == "audio_bridge_v1"));
+        assert!(bridges.iter().any(|b| b == "soma_bridge_v1"));
+    }
+}

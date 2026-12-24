@@ -43,6 +43,8 @@ const CSV_ROW_THRESHOLD: usize = 200;
 const MAX_TEXT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum size for PDF ingestion (32 MiB, `H-10`).
 const MAX_PDF_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum size for `.wav` acoustic ingestion (32 MiB, `Slice P3`, `H-10`).
+const MAX_AUDIO_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// What the router decided a file is — reported back so the caller can see
 /// which handler ran (and tests can assert routing).
@@ -56,6 +58,8 @@ pub enum FileKind {
     Html,
     Pdf,
     Image,
+    Audio,
+    Telemetry,
 }
 
 /// Mirrors the Python `IngestionResult.to_dict()` shape (minus attachments,
@@ -108,16 +112,25 @@ const TEXT_EXTENSIONS: &[&str] = &[
 ];
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
+const AUDIO_EXTENSIONS: &[&str] = &["wav"];
 
-/// Route a file by extension. `None` = no handler for this type.
+/// Route a file by extension (`D3` zero-schema-drift extension routing).
+/// Note: `*.mts.json` and `*.vitals.json` route to `FileKind::Telemetry` while generic
+/// `*.json` continues routing to `FileKind::Json`.
 pub fn classify(path: &Path) -> Option<FileKind> {
+    let fname_lower = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if fname_lower.ends_with(".mts.json") || fname_lower.ends_with(".vitals.json") {
+        return Some(FileKind::Telemetry);
+    }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "md" | "markdown" | "mdown" | "mkd" => Some(FileKind::Markdown),
+        "mts" => Some(FileKind::Telemetry),
         "json" => Some(FileKind::Json),
         "csv" => Some(FileKind::Csv),
         "html" | "htm" => Some(FileKind::Html),
         "pdf" => Some(FileKind::Pdf),
+        e if AUDIO_EXTENSIONS.contains(&e) => Some(FileKind::Audio),
         e if IMAGE_EXTENSIONS.contains(&e) => Some(FileKind::Image),
         e if TEXT_EXTENSIONS.contains(&e) => Some(FileKind::Text),
         _ => None,
@@ -147,7 +160,7 @@ pub async fn ingest_file(
             return Err(anyhow!("not a file: {}", path.display()));
         }
         return Err(anyhow!(
-            "no handler for file type '{}' (supported: text/code, md, json, csv, html, pdf, png/jpg/gif/webp)",
+            "no handler for file type '{}' (supported: text/code, md, json, csv, html, pdf, png/jpg/gif/webp, wav, mts/mts.json/vitals.json)",
             path.extension().and_then(|e| e.to_str()).unwrap_or("<none>"),
         ));
     };
@@ -218,6 +231,12 @@ pub async fn ingest_file(
         },
         FileKind::Image => {
             ingest_image(cortex, path, base_tags.clone(), &scope, &mut report).await;
+        }
+        FileKind::Audio => {
+            ingest_audio(cortex, path, base_tags.clone(), &scope, &mut report).await;
+        }
+        FileKind::Telemetry => {
+            ingest_telemetry(cortex, path, base_tags.clone(), &scope, &mut report).await;
         }
     }
 
@@ -903,6 +922,310 @@ async fn ingest_image(
     }
 }
 
+// ── Column 3 (`Auditus`) & Column 4 (`Soma`) ingestion (`Slice P3`, `D19`) ─
+
+#[cfg(feature = "embeddings")]
+static AUDIO_JEPA_ENCODER: tokio::sync::OnceCell<Option<cerebro_infer::AudioJepaEncoder>> =
+    tokio::sync::OnceCell::const_new();
+
+#[cfg(feature = "embeddings")]
+static MTS_JEPA_ENCODER: tokio::sync::OnceCell<Option<cerebro_infer::MtsJepaEncoder>> =
+    tokio::sync::OnceCell::const_new();
+
+#[cfg(feature = "embeddings")]
+async fn optional_audio_jepa() -> Option<cerebro_infer::AudioJepaEncoder> {
+    AUDIO_JEPA_ENCODER
+        .get_or_init(|| async {
+            match crate::infer_hub::load_optional_audio_jepa_encoder().await {
+                Ok(enc) => enc,
+                Err(e) => {
+                    tracing::warn!(
+                        "Audio-JEPA checkpoint load failed ({e}) — acoustic digest fallback"
+                    );
+                    None
+                }
+            }
+        })
+        .await
+        .clone()
+}
+
+#[cfg(feature = "embeddings")]
+async fn optional_mts_jepa() -> Option<cerebro_infer::MtsJepaEncoder> {
+    MTS_JEPA_ENCODER
+        .get_or_init(|| async {
+            match crate::infer_hub::load_optional_mts_jepa_encoder().await {
+                Ok(enc) => enc,
+                Err(e) => {
+                    tracing::warn!(
+                        "MTS-JEPA checkpoint load failed ({e}) — somatic digest fallback"
+                    );
+                    None
+                }
+            }
+        })
+        .await
+        .clone()
+}
+
+async fn ingest_audio(
+    cortex: &CerebroCortex,
+    path: &Path,
+    mut tags: Vec<String>,
+    scope: &VisibilityScope,
+    report: &mut IngestReport,
+) {
+    let owned = path.to_path_buf();
+    let file_label = report.file.clone();
+    let raw_res = tokio::task::spawn_blocking(move || {
+        crate::vision::read_bounded_regular_file(&owned, MAX_AUDIO_FILE_BYTES)
+    })
+    .await;
+    let bytes = match raw_res {
+        Ok(Ok((_, b))) => b,
+        Ok(Err(e)) => {
+            report.errors.push(format!("audio read failed: {e}"));
+            return;
+        }
+        Err(e) => {
+            report.errors.push(format!("audio read task failed: {e}"));
+            return;
+        }
+    };
+
+    #[cfg(feature = "embeddings")]
+    let (summary, neural_vec) = {
+        let maybe_enc = optional_audio_jepa().await;
+        let res = tokio::task::spawn_blocking(move || -> Result<(String, Option<Vec<f32>>)> {
+            if let Some(enc) = maybe_enc {
+                let out = enc.encode_wav_bytes(&bytes)?;
+                let d = &out.acoustic;
+                let text = format!(
+                    "[Audio 16kHz WAV] file={file_label} duration={:.2}s orig_rate={}Hz ch={} rms={:.1}dBFS peak={:.1}dBFS dominant_freq={:.1}Hz zcr={:.4} patches={}",
+                    d.duration_secs, d.orig_sample_rate, d.orig_channels, d.rms_dbfs, d.peak_dbfs, d.dominant_freq_hz, d.zero_crossing_rate, out.num_patches
+                );
+                Ok((text, Some(out.cls_plus_mean)))
+            } else {
+                let d = cerebro_infer::decode_wav_mono_16khz(&bytes)?;
+                let (_, np) = cerebro_infer::compute_log_mel_patches_16x16(&d.samples_16khz, 256);
+                let text = format!(
+                    "[Audio 16kHz WAV] file={file_label} duration={:.2}s orig_rate={}Hz ch={} rms={:.1}dBFS peak={:.1}dBFS dominant_freq={:.1}Hz zcr={:.4} patches={np}",
+                    d.duration_secs, d.orig_sample_rate, d.orig_channels, d.rms_dbfs, d.peak_dbfs, d.dominant_freq_hz, d.zero_crossing_rate
+                );
+                Ok((text, None))
+            }
+        })
+        .await;
+        match res {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => {
+                report.errors.push(format!("WAV decode failed: {e}"));
+                return;
+            }
+            Err(e) => {
+                report.errors.push(format!("WAV task failed: {e}"));
+                return;
+            }
+        }
+    };
+
+    #[cfg(not(feature = "embeddings"))]
+    let (summary, neural_vec): (String, Option<Vec<f32>>) = {
+        if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+            report
+                .errors
+                .push("WAV decode failed: invalid RIFF/WAVE header".to_string());
+            return;
+        }
+        let sr = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]).max(1);
+        let ch = u16::from_le_bytes([bytes[22], bytes[23]]).max(1);
+        let approx_secs =
+            (bytes.len().saturating_sub(44) as f32) / ((sr as f32) * (ch as f32) * 2.0);
+        (
+            format!(
+                "[Audio WAV Nano] file={file_label} approx_duration={approx_secs:.2}s orig_rate={sr}Hz ch={ch}"
+            ),
+            None,
+        )
+    };
+
+    for tag in ["audio", "wav"] {
+        if !tags.iter().any(|t| t == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+
+    match cortex
+        .remember(
+            summary,
+            Some(MemoryType::Episodic),
+            Some(tags),
+            None,
+            scope.clone(),
+        )
+        .await
+    {
+        Ok(node) => {
+            if let Some(vec) = neural_vec {
+                let _ = cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .store_modality_metadata_embedding(
+                        &node.id,
+                        crate::jepa::META_KEY_AUDIO_EMBEDDING,
+                        &vec,
+                    )
+                    .await;
+            }
+            report.memories_imported += 1;
+            report.memory_ids.push(node.id.0);
+        }
+        Err(e) => {
+            report.memories_skipped += 1;
+            report.errors.push(format!("audio memory rejected: {e}"));
+        }
+    }
+}
+
+async fn ingest_telemetry(
+    cortex: &CerebroCortex,
+    path: &Path,
+    mut tags: Vec<String>,
+    scope: &VisibilityScope,
+    report: &mut IngestReport,
+) {
+    let text = match read_text(path).await {
+        Ok(t) => t,
+        Err(e) => {
+            report.errors.push(format!("telemetry read failed: {e}"));
+            return;
+        }
+    };
+    let file_label = report.file.clone();
+
+    #[cfg(feature = "embeddings")]
+    let (summary, peak_z, neural_vec) = {
+        let win = match cerebro_infer::MtsWindow::parse_str(&text) {
+            Ok(w) => w,
+            Err(e) => {
+                report.errors.push(format!("MTS parse failed: {e}"));
+                return;
+            }
+        };
+        let summary = win.format_summary(&file_label);
+        let peak_z = win.peak_abs_z;
+        let neural_vec = if let Some(enc) = optional_mts_jepa().await {
+            tokio::task::spawn_blocking(move || enc.encode_window(&win).map(|o| o.cls_256))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+        } else {
+            None
+        };
+        (summary, peak_z, neural_vec)
+    };
+
+    #[cfg(not(feature = "embeddings"))]
+    let (summary, peak_z, neural_vec): (String, f32, Option<Vec<f32>>) = {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            report
+                .errors
+                .push("MTS parse failed: empty telemetry payload".to_string());
+            return;
+        }
+        let preview: String = trimmed.chars().take(320).collect();
+        (
+            format!("[Somatic Telemetry Nano] source={file_label} | {preview}"),
+            0.0,
+            None,
+        )
+    };
+
+    for tag in ["telemetry", "soma"] {
+        if !tags.iter().any(|t| t == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+    let is_hazard = peak_z >= cortex.l5_config.btsp_surprise_z;
+    if is_hazard && !tags.iter().any(|t| t == "somatic_hazard") {
+        tags.push("somatic_hazard".to_string());
+    }
+
+    match cortex
+        .remember(
+            summary,
+            Some(MemoryType::Episodic),
+            Some(tags),
+            None,
+            scope.clone(),
+        )
+        .await
+    {
+        Ok(mut node) => {
+            if let Some(vec) = neural_vec {
+                let _ = cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .store_modality_metadata_embedding(
+                        &node.id,
+                        crate::jepa::META_KEY_SOMA_EMBEDDING,
+                        &vec,
+                    )
+                    .await;
+                if let Ok(Some(reloaded)) = cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .get_memory(&node.id, scope)
+                    .await
+                {
+                    node = reloaded;
+                }
+            }
+
+            // Somatic BTSP hazard consolidation (`L3` + `P3`, `D16`/`D19`):
+            // acute sensor anomalies (`peak_z >= btsp_surprise_z`) trigger one-shot Trial-1
+            // LongTerm + 3.5x FSRS plateau consolidation so colony health hazards surface in PT directives!
+            if cortex.l5_config.enabled && is_hazard {
+                node.layer = crate::types::MemoryLayer::LongTerm;
+                node.salience = node.salience.max(0.85);
+                node.emotional_intensity = node.emotional_intensity.max(0.80);
+                node.strength.stability =
+                    (node.strength.stability * 3.5).min(crate::config::FSRS_MAX_STABILITY);
+                if !node.metadata.is_object() {
+                    node.metadata = serde_json::json!({});
+                }
+                if let Some(obj) = node.metadata.as_object_mut() {
+                    obj.insert("l5_plasticity".into(), serde_json::json!("btsp_plateau"));
+                    obj.insert("soma_peak_z".into(), serde_json::json!(peak_z));
+                }
+                let _ = cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .update_memory(&node)
+                    .await;
+            }
+
+            report.memories_imported += 1;
+            report.memory_ids.push(node.id.0);
+        }
+        Err(e) => {
+            report.memories_skipped += 1;
+            report
+                .errors
+                .push(format!("telemetry memory rejected: {e}"));
+        }
+    }
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -919,6 +1242,11 @@ mod tests {
         assert_eq!(classify(&p("page.html")), Some(FileKind::Html));
         assert_eq!(classify(&p("doc.pdf")), Some(FileKind::Pdf));
         assert_eq!(classify(&p("shot.PNG")), Some(FileKind::Image));
+        assert_eq!(classify(&p("voice.wav")), Some(FileKind::Audio));
+        assert_eq!(classify(&p("CLIP.WAV")), Some(FileKind::Audio));
+        assert_eq!(classify(&p("pi5.mts.json")), Some(FileKind::Telemetry));
+        assert_eq!(classify(&p("node.VITALS.JSON")), Some(FileKind::Telemetry));
+        assert_eq!(classify(&p("imu.mts")), Some(FileKind::Telemetry));
         assert_eq!(classify(&p("main.rs")), Some(FileKind::Text));
         assert_eq!(classify(&p("binary.bin")), None);
         assert_eq!(classify(&p("no_extension")), None);
