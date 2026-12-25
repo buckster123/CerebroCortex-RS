@@ -287,11 +287,17 @@ def run_pytorch_foundry_training(args: argparse.Namespace) -> None:
                 z_g1 = model(g1)
                 z_g2 = model(g2)
                 z_l1 = model(l1)
-                z_center = 0.5 * (F.normalize(z_g1, dim=-1) + F.normalize(z_g2, dim=-1))
+                # Batch-center before unit normalization so `inv_loss` cannot shrink semantic variance
+                # onto a `||mu|| -> 0.9999` narrow DC cone (`MSG-030` asymmetric query-length guard)!
+                batch_mu = 0.5 * (z_g1.mean(dim=0, keepdim=True) + z_g2.mean(dim=0, keepdim=True))
+                n_g1 = F.normalize(z_g1 - batch_mu, dim=-1)
+                n_g2 = F.normalize(z_g2 - batch_mu, dim=-1)
+                n_l1 = F.normalize(z_l1 - batch_mu, dim=-1)
+                z_center = F.normalize(0.5 * (n_g1 + n_g2), dim=-1)
                 inv_loss = (
-                    (F.normalize(z_g1, dim=-1) - z_center).pow(2).sum(dim=-1).mean()
-                    + (F.normalize(z_g2, dim=-1) - z_center).pow(2).sum(dim=-1).mean()
-                    + (F.normalize(z_l1, dim=-1) - z_center).pow(2).sum(dim=-1).mean()
+                    (n_g1 - z_center).pow(2).sum(dim=-1).mean()
+                    + (n_g2 - z_center).pow(2).sum(dim=-1).mean()
+                    + (n_l1 - z_center).pow(2).sum(dim=-1).mean()
                 ) / 3.0
             sig_loss = 0.5 * (sigreg_batch_invariant(z_g1) + sigreg_batch_invariant(z_g2))
             loss = inv_loss + args.sigreg_lambda * sig_loss
