@@ -84,6 +84,8 @@ pub struct CerebroCortex {
     pub jepa: std::sync::RwLock<Arc<crate::jepa::JepaRegistry>>,
     /// Per-agent $W=4$ working trajectory ring buffer for predictive-coding surprise & lookahead (`J3`, `J-M5`).
     pub trajectory: std::sync::Mutex<crate::jepa::TrajectoryBuffer>,
+    /// Multi-agent-isolated SLM relay session & `PendingGuardedPlan` register store (`B0`, `D20`).
+    pub relay_sessions: crate::relay::RelaySessionStore,
     // Engines
     pub thalamus: GatingEngine,
     pub amygdala: AffectEngine,
@@ -154,6 +156,7 @@ impl CerebroCortex {
             brain_tier,
             jepa: std::sync::RwLock::new(Arc::new(initial_jepa)),
             trajectory: std::sync::Mutex::new(crate::jepa::TrajectoryBuffer::new()),
+            relay_sessions: crate::relay::RelaySessionStore::new(),
             thalamus: GatingEngine::new(),
             amygdala: AffectEngine::new(),
             temporal: SemanticEngine::new(),

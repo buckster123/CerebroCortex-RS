@@ -7,6 +7,56 @@ pub fn all_tool_schemas() -> Vec<Value> {
     TOOL_NAMES.iter().map(|&name| tool_schema(name)).collect()
 }
 
+/// Compact 3-verb tool catalog (`~210` schema tokens, `-99%` vs. 67 schemas) for
+/// `cerebro-mcp --profile=slm` (`CHARTER.md` `D20`, `Slice B0`).
+pub fn slm_tool_schemas() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "cerebro_ask",
+            "description": "Read-only query over long-term memory, graph neighbors, intentions, episodes, and cortex stats. Returns a concise grounded answer with [#id] citations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question":   { "type": "string", "description": "Natural-language question or search query" },
+                    "session_id": { "type": "string", "description": "Optional relay session ID for coreference ($RECALL_0..7)" },
+                    "agent_id":   { "type": "string", "description": "Caller agent ID for visibility scope" },
+                    "detail":     { "type": "string", "enum": ["concise", "extractive", "structured"] }
+                },
+                "required": ["question"]
+            }
+        }),
+        json!({
+            "name": "cerebro_save",
+            "description": "Store a memory, fact, procedure, or prospective intention (updates $LAST_SAVED in session).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note":       { "type": "string", "description": "Note, fact, procedure, or 'todo: ...' intention to store" },
+                    "hint":       { "type": "string", "description": "Optional type/scope hint (e.g. semantic, procedural, intention, private)" },
+                    "session_id": { "type": "string", "description": "Optional relay session ID" },
+                    "agent_id":   { "type": "string", "description": "Caller agent ID" }
+                },
+                "required": ["note"]
+            }
+        }),
+        json!({
+            "name": "cerebro_act",
+            "description": "Run memory actions (link $RECALL_0 to $LAST_SAVED, manage episodes, resolve intentions, $0 dream). Destructive/paid actions preview first unless confirm=true with confirm_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instruction": { "type": "string", "description": "Natural-language action instruction" },
+                    "confirm":     { "type": "boolean", "description": "Confirm the previewed guarded plan in this session" },
+                    "confirm_id":  { "type": "string", "description": "6-hex confirmation token from dry-run preview" },
+                    "session_id":  { "type": "string", "description": "Optional relay session ID" },
+                    "agent_id":    { "type": "string", "description": "Caller agent ID" }
+                },
+                "required": ["instruction"]
+            }
+        }),
+    ]
+}
+
 fn tool_schema(name: &str) -> Value {
     match name {
         "remember" => json!({

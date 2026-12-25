@@ -8,6 +8,8 @@ pub mod ingest;
 pub mod jepa;
 pub mod llm;
 pub mod models;
+pub mod ops;
+pub mod relay;
 pub mod storage;
 pub mod topology;
 pub mod types;

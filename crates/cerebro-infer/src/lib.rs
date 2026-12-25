@@ -37,7 +37,9 @@ pub use pack::{
     pack_safetensors_bytes_to_q8, pack_safetensors_file_to_q8, F16MatrixView, F32MatrixView,
     LinearWeightView, MmapWeights, Q8MatrixView, Q8_BLOCK_SIZE,
 };
-pub use tokenizer::{BatchEncoding, ClipBatchEncoding, ClipBpeTokenizer, WordPieceTokenizer};
+pub use tokenizer::{
+    BatchEncoding, ClipBatchEncoding, ClipBpeTokenizer, TokenizedSequence, WordPieceTokenizer,
+};
 
 /// Execution weight precision mode (`CEREBRO_INFER_PRECISION`, default `q8_0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

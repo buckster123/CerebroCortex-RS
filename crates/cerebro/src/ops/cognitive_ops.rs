@@ -1,17 +1,19 @@
 use std::sync::Arc;
 
-use cerebro::{types::MemoryType, CerebroCortex, VisionQuery};
 use serde_json::{json, Value};
+
+use crate::{types::MemoryType, CerebroCortex, VisionQuery};
 
 use super::{
     agent_scope, coerce_str_list, parse_memory_type_opt, parse_salience_opt, wire_nodes,
-    wire_summaries,
+    wire_summaries, ExecMode,
 };
 
 pub(super) async fn try_route(
     name: &str,
     args: &Value,
     brain: &Arc<CerebroCortex>,
+    mode: ExecMode,
 ) -> Option<anyhow::Result<Value>> {
     let res = match name {
         // ------------------------------------------------------------------ //
@@ -257,7 +259,7 @@ pub(super) async fn try_route(
                 let mode = args["mode"].as_str().unwrap_or("standard");
                 let max_tokens = args["max_tokens"].as_u64().unwrap_or(2000) as usize;
                 let scope = agent_scope(args);
-                cerebro::bootstrap::assemble_bootstrap(brain, query, mode, max_tokens, scope).await
+                crate::bootstrap::assemble_bootstrap(brain, query, mode, max_tokens, scope).await
             }
             .await
         }
@@ -269,13 +271,9 @@ pub(super) async fn try_route(
                     .ok_or_else(|| anyhow::anyhow!("file_path is required"))?;
                 let tags = coerce_str_list(&args["tags"]);
                 let scope = agent_scope(args);
-                let report = cerebro::ingest::ingest_file(
-                    brain,
-                    std::path::Path::new(file_path),
-                    tags,
-                    scope,
-                )
-                .await?;
+                let report =
+                    crate::ingest::ingest_file(brain, std::path::Path::new(file_path), tags, scope)
+                        .await?;
                 Ok(serde_json::to_value(&report)?)
             }
             .await
@@ -292,11 +290,11 @@ pub(super) async fn try_route(
                     (Some(p), _) => {
                         let p_owned = p.to_string();
                         tokio::task::spawn_blocking(move || {
-                            cerebro::vision::prepare_from_path(&p_owned)
+                            crate::vision::prepare_from_path(&p_owned)
                         })
                         .await??
                     }
-                    (_, Some(b)) => cerebro::vision::prepare_from_b64(b, media_type)?,
+                    (_, Some(b)) => crate::vision::prepare_from_b64(b, media_type)?,
                     (None, None) => {
                         return Err(anyhow::anyhow!(
                             "describe_image: `path` or `b64` is required"
@@ -304,8 +302,8 @@ pub(super) async fn try_route(
                     }
                 };
 
-                let cfg = cerebro::vision::VisionConfig::from_env();
-                let caption = cerebro::vision::describe(&cfg, &image, prompt).await?;
+                let cfg = crate::vision::VisionConfig::from_env();
+                let caption = crate::vision::describe(&cfg, &image, prompt).await?;
 
                 let memory_id = if args["remember"].as_bool().unwrap_or(false) {
                     let memory_type = parse_memory_type_opt(args)?.unwrap_or(MemoryType::Episodic);
@@ -356,15 +354,21 @@ pub(super) async fn try_route(
                 let b64 = args["b64"].as_str().filter(|s| !s.is_empty());
                 let media_type = args["media_type"].as_str();
 
+                if mode == ExecMode::RelayReadOnly && (path.is_some() || b64.is_some()) {
+                    anyhow::bail!(
+                        "blast-radius firewall: read-only search_vision accepts text `query` only"
+                    );
+                }
+
                 let vquery = if let Some(p) = path {
                     let p_owned = p.to_string();
                     let img = tokio::task::spawn_blocking(move || {
-                        cerebro::vision::prepare_from_path(&p_owned)
+                        crate::vision::prepare_from_path(&p_owned)
                     })
                     .await??;
                     VisionQuery::Image(img.decoded()?)
                 } else if let Some(b) = b64 {
-                    VisionQuery::Image(cerebro::vision::prepare_from_b64(b, media_type)?.decoded()?)
+                    VisionQuery::Image(crate::vision::prepare_from_b64(b, media_type)?.decoded()?)
                 } else if let Some(q) = query {
                     VisionQuery::Text(q.to_string())
                 } else {

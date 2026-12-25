@@ -1,19 +1,41 @@
 use std::sync::Arc;
 
 use cerebro::{
-    models::MemoryNode,
-    types::{AgentId, LinkType, MemoryType, Visibility, VisibilityScope},
+    ops::{self, ExecMode},
+    relay::{execute_relay, RelayRequest, SlmVerb},
     CerebroCortex,
+};
+#[cfg(test)]
+use cerebro::{
+    ops::{audit_action, audit_details, audit_memory_id, coerce_str_list, normalize_priority},
+    types::{AgentId, MemoryId, Visibility, VisibilityScope},
 };
 use serde_json::{json, Value};
 
 use crate::tools;
 
-mod cognitive_ops;
-mod memory_ops;
-
 #[cfg(test)]
 mod tests;
+
+/// Exposed MCP tool surface profile (`CHARTER.md` `D3` & `D20`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum McpProfile {
+    /// Default canonical 67-tool MCP surface (`D3`).
+    #[default]
+    Full,
+    /// Compact 3-verb SLM relay (`cerebro_ask`, `cerebro_save`, `cerebro_act`, `~210` schema tokens).
+    Slm,
+}
+
+impl McpProfile {
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "full" | "default" | "67" => Ok(Self::Full),
+            "slm" | "relay" | "lite" | "3" => Ok(Self::Slm),
+            other => anyhow::bail!("invalid MCP profile '{other}' (expected full|slm)"),
+        }
+    }
+}
 
 pub fn handle_initialize(req: &Value) -> Value {
     json!({
@@ -46,11 +68,22 @@ pub fn invalid_request(id: Value) -> Value {
     })
 }
 
-/// Route one parsed JSON-RPC frame through the MCP session state machine.
+/// Route one parsed JSON-RPC frame under default `McpProfile::Full`.
+#[cfg(test)]
 pub async fn handle_frame(
     initialized: &mut bool,
     msg: Value,
     brain: Arc<CerebroCortex>,
+) -> Option<Value> {
+    handle_frame_with_profile(initialized, msg, brain, McpProfile::Full).await
+}
+
+/// Route one parsed JSON-RPC frame through the MCP session state machine for `profile`.
+pub async fn handle_frame_with_profile(
+    initialized: &mut bool,
+    msg: Value,
+    brain: Arc<CerebroCortex>,
+    profile: McpProfile,
 ) -> Option<Value> {
     let Some(obj) = msg.as_object() else {
         return Some(invalid_request(Value::Null));
@@ -79,22 +112,40 @@ pub async fn handle_frame(
             tracing::warn!("pre-initialize request rejected: {:?}", method);
             method_not_found(&msg)
         }
-        "tools/list" => tools_list(&msg),
-        "tools/call" => dispatch_tool(msg, brain).await,
+        "tools/list" => tools_list_with_profile(&msg, profile),
+        "tools/call" => dispatch_tool_with_profile(msg, brain, profile).await,
         _ => method_not_found(&msg),
     };
     Some(resp)
 }
 
+#[cfg(test)]
 pub fn tools_list(req: &Value) -> Value {
+    tools_list_with_profile(req, McpProfile::Full)
+}
+
+pub fn tools_list_with_profile(req: &Value, profile: McpProfile) -> Value {
+    let schemas = match profile {
+        McpProfile::Full => tools::all_tool_schemas(),
+        McpProfile::Slm => tools::slm_tool_schemas(),
+    };
     json!({
         "jsonrpc": "2.0",
         "id": req["id"],
-        "result": { "tools": tools::all_tool_schemas() }
+        "result": { "tools": schemas }
     })
 }
 
+#[cfg(test)]
 pub async fn dispatch_tool(msg: Value, brain: Arc<CerebroCortex>) -> Value {
+    dispatch_tool_with_profile(msg, brain, McpProfile::Full).await
+}
+
+pub async fn dispatch_tool_with_profile(
+    msg: Value,
+    brain: Arc<CerebroCortex>,
+    profile: McpProfile,
+) -> Value {
     let id = msg["id"].clone();
 
     // C-RS-002: per-call panic isolation on a dedicated Tokio task.
@@ -102,23 +153,16 @@ pub async fn dispatch_tool(msg: Value, brain: Arc<CerebroCortex>) -> Value {
         let params = &msg["params"];
         let name = params["name"].as_str().unwrap_or("").to_string();
         let args = params["arguments"].clone();
-        let result = route(&name, &args, Arc::clone(&brain)).await;
-        if let (Ok(v), Some(action)) = (&result, audit_action(&name, &args)) {
-            let agent = args["agent_id"].as_str().filter(|s| !s.is_empty());
-            let mid = audit_memory_id(&args, v);
-            let details = audit_details(&args);
-            if let Err(e) = brain
-                .storage
-                .read()
-                .await
-                .sqlite
-                .log_audit_event(agent, action, mid.as_deref(), details.as_deref())
-                .await
-            {
-                tracing::warn!("audit write failed for {name}: {e}");
-            }
+
+        #[cfg(test)]
+        if name == "__panic_test__" {
+            panic!("intentional test panic");
         }
-        result
+
+        match profile {
+            McpProfile::Full => ops::execute_tool(&brain, &name, &args, ExecMode::FullMcp).await,
+            McpProfile::Slm => dispatch_slm_verb(&name, &args, &brain).await,
+        }
     });
 
     match handle.await {
@@ -146,128 +190,55 @@ pub async fn dispatch_tool(msg: Value, brain: Arc<CerebroCortex>) -> Value {
     }
 }
 
-pub(super) fn audit_action(name: &str, args: &Value) -> Option<&'static str> {
-    const MUTATING: &[&str] = &[
-        "remember",
-        "memory_store",
-        "store_procedure",
-        "store_intention",
-        "resolve_intention",
-        "session_save",
-        "update_memory",
-        "delete_memory",
-        "restore_memory",
-        "restore_version",
-        "purge_memory",
-        "purge_all_deleted",
-        "bulk_delete",
-        "share_memory",
-        "associate",
-        "create_schema",
-        "episode_start",
-        "episode_add_step",
-        "episode_end",
-        "record_procedure_outcome",
-        "merge_tags",
-        "rename_tag",
-        "delete_tag",
-        "prune_thread",
-        "ingest_file",
-        "register_agent",
-        "send_message",
-        "dream_run",
-    ];
-    if name == "describe_image" {
-        return args["remember"]
-            .as_bool()
-            .unwrap_or(false)
-            .then_some("describe_image");
-    }
-    MUTATING.iter().find(|m| **m == name).copied()
-}
-
-pub(super) fn audit_memory_id(args: &Value, result: &Value) -> Option<String> {
-    for key in ["memory_id", "procedure_id", "episode_id", "schema_id"] {
-        if let Some(s) = args[key].as_str() {
-            return Some(s.to_string());
+async fn dispatch_slm_verb(
+    name: &str,
+    args: &Value,
+    brain: &Arc<CerebroCortex>,
+) -> anyhow::Result<Value> {
+    let req = match name {
+        "cerebro_ask" => RelayRequest {
+            verb: SlmVerb::Ask,
+            input: args["question"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("question is required"))?
+                .to_string(),
+            hint: None,
+            detail: args["detail"].as_str().map(str::to_string),
+            session_id: args["session_id"].as_str().map(str::to_string),
+            agent_id: args["agent_id"].as_str().map(str::to_string),
+            confirm: false,
+            confirm_id: None,
+        },
+        "cerebro_save" => RelayRequest {
+            verb: SlmVerb::Save,
+            input: args["note"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("note is required"))?
+                .to_string(),
+            hint: args["hint"].as_str().map(str::to_string),
+            detail: None,
+            session_id: args["session_id"].as_str().map(str::to_string),
+            agent_id: args["agent_id"].as_str().map(str::to_string),
+            confirm: false,
+            confirm_id: None,
+        },
+        "cerebro_act" => RelayRequest {
+            verb: SlmVerb::Act,
+            input: args["instruction"].as_str().unwrap_or("").to_string(),
+            hint: None,
+            detail: None,
+            session_id: args["session_id"].as_str().map(str::to_string),
+            agent_id: args["agent_id"].as_str().map(str::to_string),
+            confirm: args["confirm"].as_bool().unwrap_or(false),
+            confirm_id: args["confirm_id"].as_str().map(str::to_string),
+        },
+        other => {
+            anyhow::bail!("tool not implemented in --profile=slm: {other} (available: cerebro_ask, cerebro_save, cerebro_act)")
         }
-    }
-    for key in ["memory_id", "procedure_id", "episode_id", "schema_id", "id"] {
-        if let Some(s) = result[key].as_str() {
-            return Some(s.to_string());
-        }
-    }
-    None
-}
-
-pub(super) fn audit_details(args: &Value) -> Option<String> {
-    let src = args["content"]
-        .as_str()
-        .or_else(|| args["session_summary"].as_str())
-        .or_else(|| args["description"].as_str())?;
-    if args["visibility"]
-        .as_str()
-        .is_some_and(|v| v.eq_ignore_ascii_case("private"))
-    {
-        return Some("[private]".to_string());
-    }
-    let mut s: String = src.chars().take(120).collect();
-    if src.chars().count() > 120 {
-        s.push('…');
-    }
-    Some(s)
-}
-
-pub(super) fn parse_salience_opt(args: &Value) -> anyhow::Result<Option<f32>> {
-    if args["salience"].is_null() {
-        return Ok(None);
-    }
-    let Some(raw) = args["salience"].as_f64() else {
-        anyhow::bail!("invalid salience: number in [0.0, 1.0] required");
     };
-    let s = raw as f32;
-    if !s.is_finite() || !(0.0..=1.0).contains(&s) {
-        anyhow::bail!("invalid salience {raw}: must be in [0.0, 1.0]");
-    }
-    Ok(Some(s))
-}
 
-/// Strictly validate an optional `memory_type` string (`M-14`).
-pub(super) fn parse_memory_type_opt(args: &Value) -> anyhow::Result<Option<MemoryType>> {
-    if args["memory_type"].is_null() {
-        return Ok(None);
-    }
-    let Some(s) = args["memory_type"].as_str() else {
-        anyhow::bail!("invalid memory_type: string required");
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    serde_json::from_value::<MemoryType>(Value::String(trimmed.to_ascii_lowercase())).map(Some).map_err(|_| {
-        anyhow::anyhow!(
-            "invalid memory_type '{trimmed}' (expected episodic|semantic|procedural|affective|prospective|schematic)"
-        )
-    })
-}
-
-/// Strictly validate an optional `link_type` string (`M-14`).
-pub(super) fn parse_link_type(args: &Value) -> anyhow::Result<LinkType> {
-    if args["link_type"].is_null() {
-        return Ok(LinkType::Semantic);
-    }
-    let Some(s) = args["link_type"].as_str() else {
-        anyhow::bail!("invalid link_type: string required");
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(LinkType::Semantic);
-    }
-    serde_json::from_value::<LinkType>(Value::String(trimmed.to_ascii_lowercase())).map_err(|_| {
-        anyhow::anyhow!(
-            "invalid link_type '{trimmed}' (expected temporal|causal|semantic|affective|contextual|contradicts|supports|derived_from|part_of)"
-        )
-    })
+    let resp = execute_relay(brain, req).await?;
+    Ok(serde_json::to_value(&resp)?)
 }
 
 pub(super) fn error_code(message: &str) -> i64 {
@@ -302,122 +273,236 @@ pub fn parse_error() -> Value {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Wire view — compact agent-facing render of a `MemoryNode`
-// ---------------------------------------------------------------------------
-
-pub(super) fn wire_node(n: &MemoryNode) -> Value {
-    let mut v = json!({
-        "id":           n.id,
-        "content":      n.content,
-        "memory_type":  n.memory_type,
-        "layer":        n.layer,
-        "salience":     round2(n.salience),
-        "tags":         n.tags,
-        "agent_id":     n.agent_id,
-        "visibility":   n.visibility,
-        "created_at":   wire_time(&n.created_at),
-        "updated_at":   wire_time(&n.updated_at),
-        "access_count": n.access_count,
-    });
-    if let Some(t) = &n.thread_id {
-        v["thread_id"] = json!(t);
-    }
-    if let Some(ev) = &n.emotional_valence {
-        v["emotional_valence"] = json!(ev);
-        v["emotional_intensity"] = json!(round2(n.emotional_intensity));
-    }
-    if !n.metadata.is_null() {
-        v["metadata"] = n.metadata.clone();
-    }
-    v
-}
-
-pub(super) fn wire_nodes(nodes: &[MemoryNode]) -> Value {
-    Value::Array(nodes.iter().map(wire_node).collect())
-}
-
-const SUMMARY_HEAD_CHARS: usize = 200;
-
-pub(super) fn wire_summary(n: &MemoryNode) -> Value {
-    json!({
-        "id":            n.id,
-        "content_head":  n.content.chars().take(SUMMARY_HEAD_CHARS).collect::<String>(),
-        "content_chars": n.content.chars().count(),
-        "memory_type":   n.memory_type,
-        "tags":          n.tags,
-        "salience":      round2(n.salience),
-        "agent_id":      n.agent_id,
-        "created_at":    wire_time(&n.created_at),
-    })
-}
-
-pub(super) fn wire_summaries(nodes: &[MemoryNode]) -> Value {
-    Value::Array(nodes.iter().map(wire_summary).collect())
-}
-
-pub(super) fn round2(x: f32) -> f64 {
-    (f64::from(x) * 100.0).round() / 100.0
-}
-
-pub(super) fn round3(x: f32) -> f64 {
-    (f64::from(x) * 1000.0).round() / 1000.0
-}
-
-fn wire_time(t: &chrono::DateTime<chrono::Utc>) -> String {
-    t.format("%Y-%m-%dT%H:%M:%SZ").to_string()
-}
-
-pub(super) fn coerce_str_list(v: &Value) -> Vec<String> {
-    if let Some(arr) = v.as_array() {
-        arr.iter()
-            .filter_map(|e| e.as_str().map(String::from))
-            .collect()
-    } else if let Some(s) = v.as_str() {
-        vec![s.to_string()]
-    } else {
-        Vec::new()
-    }
-}
-
-pub(super) fn agent_scope(args: &Value) -> VisibilityScope {
-    match args["agent_id"].as_str() {
-        Some(id) if !id.is_empty() => VisibilityScope::for_agent(AgentId(id.to_string())),
-        _ => VisibilityScope::global(),
-    }
-}
-
-pub(super) fn parse_visibility(args: &Value) -> anyhow::Result<Option<Visibility>> {
-    match args["visibility"].as_str() {
-        None => Ok(None),
-        Some(v) => match v.to_lowercase().as_str() {
-            "private" => Ok(Some(Visibility::Private)),
-            "shared" => Ok(Some(Visibility::Shared)),
-            "thread" => Ok(Some(Visibility::Thread)),
-            other => anyhow::bail!("unknown visibility '{other}' (private|shared|thread)"),
-        },
-    }
-}
-
-pub(super) fn normalize_priority(p: &str) -> String {
-    p.to_uppercase()
-}
-
 #[cfg(test)]
 fn norm_tag(t: &str) -> String {
     cerebro::engines::ProceduralEngine::norm_tag(t)
 }
 
-async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::Result<Value> {
-    if let Some(res) = memory_ops::try_route(name, args, &brain).await {
-        return res;
+#[cfg(test)]
+#[allow(dead_code)]
+fn parse_visibility(args: &Value) -> anyhow::Result<Option<Visibility>> {
+    ops::parse_visibility(args)
+}
+
+#[cfg(test)]
+mod slm_profile_tests {
+    use super::*;
+    use cerebro::config::Config;
+    use tempfile::TempDir;
+
+    async fn make_test_brain() -> (Arc<CerebroCortex>, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let brain = Arc::new(
+            CerebroCortex::new(Config {
+                db_path: dir.path().join("slm_test.db"),
+                anthropic_key: None,
+                embed_model: "".into(),
+            })
+            .await
+            .unwrap(),
+        );
+        (brain, dir)
     }
-    if let Some(res) = cognitive_ops::try_route(name, args, &brain).await {
-        return res;
+
+    #[test]
+    fn canonical_tool_names_align_and_slm_catalog_is_compact() {
+        assert_eq!(tools::TOOL_NAMES, &cerebro::ops::ALL_67_TOOL_NAMES);
+        let full = tools::all_tool_schemas();
+        let slm = tools::slm_tool_schemas();
+        assert_eq!(full.len(), 67);
+        assert_eq!(slm.len(), 3);
+        let names: Vec<&str> = slm.iter().filter_map(|v| v["name"].as_str()).collect();
+        assert_eq!(names, vec!["cerebro_ask", "cerebro_save", "cerebro_act"]);
+
+        let full_bytes = serde_json::to_string(&full).unwrap().len();
+        let slm_bytes = serde_json::to_string(&slm).unwrap().len();
+        assert!(
+            slm_bytes * 10 < full_bytes,
+            "expected >90% schema reduction: slm={slm_bytes}B vs full={full_bytes}B"
+        );
     }
-    #[cfg(test)]
-    if name == "__panic_test__" {
-        panic!("intentional test panic");
+
+    #[tokio::test]
+    async fn slm_profile_coreference_scope_isolation_and_tamper_proof_confirm_binding() {
+        let (brain, _dir) = make_test_brain().await;
+
+        let call_slm = |name: &str, args: Value| {
+            let b = Arc::clone(&brain);
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            async move { dispatch_tool_with_profile(req, b, McpProfile::Slm).await }
+        };
+        let parse_ok = |resp: &Value| -> Value {
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+
+        // 0. Raw 67-tool names are rejected under `--profile=slm`:
+        let raw_call = call_slm("remember", json!({"content": "should fail in slm"})).await;
+        assert_eq!(raw_call["error"]["code"].as_i64(), Some(-32601));
+
+        // 1. Seed a target memory, recall it (`$RECALL_0`), then save a second note (`$LAST_SAVED`):
+        let seed1 = parse_ok(
+            &call_slm(
+                "cerebro_save",
+                json!({
+                    "note": "CubeCL CUDA requires pinning llvm-sys to 231.0.1 in Cargo.lock",
+                    "session_id": "s1",
+                    "agent_id": "FORGE"
+                }),
+            )
+            .await,
+        );
+        let id1 = seed1["citations"][0]["id"].as_str().unwrap().to_string();
+
+        let ask_resp = parse_ok(
+            &call_slm(
+                "cerebro_ask",
+                json!({
+                    "question": "llvm-sys Cargo.lock CubeCL CUDA",
+                    "session_id": "s1",
+                    "agent_id": "FORGE"
+                }),
+            )
+            .await,
+        );
+        assert_eq!(ask_resp["status"].as_str(), Some("ok"));
+        assert_eq!(ask_resp["citations"][0]["id"].as_str(), Some(id1.as_str()));
+
+        let seed2 = parse_ok(
+            &call_slm(
+                "cerebro_save",
+                json!({
+                    "note": "Blackwell RTX 5090 sm_120 CUDA PTX parity verified at 0.999997 cosine",
+                    "session_id": "s1",
+                    "agent_id": "FORGE"
+                }),
+            )
+            .await,
+        );
+        let id2 = seed2["citations"][0]["id"].as_str().unwrap().to_string();
+
+        // 2. Cross-agent isolation: `CASTOR` sharing `session_id = "s1"` cannot read `FORGE`'s `$LAST_SAVED`!
+        let castor_leak = call_slm(
+            "cerebro_act",
+            json!({
+                "instruction": "delete what I just saved",
+                "session_id": "s1",
+                "agent_id": "CASTOR"
+            }),
+        )
+        .await;
+        assert!(
+            castor_leak.get("error").is_some(),
+            "CASTOR must not see FORGE's $LAST_SAVED register: {castor_leak}"
+        );
+
+        // 3. `FORGE` links `$RECALL_0` -> `$LAST_SAVED` as Causal via natural language:
+        let link_resp = parse_ok(
+            &call_slm(
+                "cerebro_act",
+                json!({
+                    "instruction": "link the first result as causal to what I just saved",
+                    "session_id": "s1",
+                    "agent_id": "FORGE"
+                }),
+            )
+            .await,
+        );
+        assert_eq!(link_resp["status"].as_str(), Some("ok"));
+        assert_eq!(
+            link_resp["ops_executed"][0]["tool"].as_str(),
+            Some("associate")
+        );
+
+        // 4. Tamper-proof `PendingGuardedPlan`: unpreviewed `confirm=true` MUST fail closed!
+        let unpreviewed_confirm = call_slm(
+            "cerebro_act",
+            json!({
+                "instruction": "purge all deleted memories",
+                "confirm": true,
+                "session_id": "s1",
+                "agent_id": "FORGE"
+            }),
+        )
+        .await;
+        assert!(
+            unpreviewed_confirm.get("error").is_some(),
+            "blanket confirm=true without prior PendingGuardedPlan must be rejected"
+        );
+
+        // 5. Preview guarded `delete_memory` (`confirm=false`), verify memory stays alive:
+        let preview = parse_ok(
+            &call_slm(
+                "cerebro_act",
+                json!({
+                    "instruction": "delete what I just saved",
+                    "confirm": false,
+                    "session_id": "s1",
+                    "agent_id": "FORGE"
+                }),
+            )
+            .await,
+        );
+        assert_eq!(preview["status"].as_str(), Some("confirm_required"));
+        let confirm_id = preview["pending_confirmation"]["confirm_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(confirm_id.len(), 6);
+
+        // Wrong `confirm_id` fails closed and preserves `pending_guarded`:
+        let wrong_id = call_slm(
+            "cerebro_act",
+            json!({
+                "instruction": "confirm",
+                "confirm": true,
+                "confirm_id": "000000",
+                "session_id": "s1",
+                "agent_id": "FORGE"
+            }),
+        )
+        .await;
+        assert!(wrong_id.get("error").is_some());
+
+        // Even if turn-2 text drifts ("purge all deleted"), `confirm=true` with `confirm_id`
+        // executes ONLY the previewed `delete_memory(id2)` plan!
+        let confirmed = parse_ok(
+            &call_slm(
+                "cerebro_act",
+                json!({
+                    "instruction": "purge all deleted",
+                    "confirm": true,
+                    "confirm_id": confirm_id,
+                    "session_id": "s1",
+                    "agent_id": "FORGE"
+                }),
+            )
+            .await,
+        );
+        assert_eq!(confirmed["status"].as_str(), Some("ok"));
+        assert_eq!(
+            confirmed["ops_executed"][0]["tool"].as_str(),
+            Some("delete_memory")
+        );
+
+        // Verify `id2` is now soft-deleted while `id1` remains intact:
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+        let s = brain.storage.read().await;
+        assert!(s
+            .sqlite
+            .get_memory(&MemoryId(id2), &scope)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(s
+            .sqlite
+            .get_memory(&MemoryId(id1), &scope)
+            .await
+            .unwrap()
+            .is_some());
     }
-    Err(anyhow::anyhow!("tool not implemented: {name}"))
 }
