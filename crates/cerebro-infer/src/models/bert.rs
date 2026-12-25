@@ -295,6 +295,7 @@ struct BgeSmallInner {
     final_norm_w: Option<Vec<f32>>,
     final_norm_b: Vec<f32>,
     out_proj_key: Option<String>,
+    out_proj_bias: Option<Vec<f32>>,
     layers: Vec<BertLayerMeta>,
 }
 
@@ -363,6 +364,12 @@ impl BgeSmallEncoder {
         } else {
             None
         };
+        let out_proj_bias = load_optional_bias(
+            &weights,
+            &format!("{prefix}encoder.out_proj.bias"),
+            h,
+            false,
+        )?;
 
         let mut layers = Vec::with_capacity(cfg.num_hidden_layers);
         for i in 0..cfg.num_hidden_layers {
@@ -501,6 +508,7 @@ impl BgeSmallEncoder {
                 final_norm_w,
                 final_norm_b,
                 out_proj_key,
+                out_proj_bias,
                 layers,
             }),
         })
@@ -588,6 +596,19 @@ impl BgeSmallEncoder {
         self.encode_token_ids_with_dim(&ids, ids.len(), Some(dim))
     }
 
+    /// Embed a single raw text string and return the pre-L2-normalized `[CLS]` vector
+    /// (after `final_norm` + optional `encoder.out_proj.{weight,bias}` + optional `0..dim` slice).
+    /// Used when folding affine cone-mean Stiefel rotations (`W_new = alpha * R * W_old`,
+    /// `b_new = mu_out - alpha * R * mu_in`) across heterogeneous colony mesh tiers (`MSG-029` §1).
+    pub fn embed_one_unnormalized(
+        &self,
+        text: &str,
+        truncate_dim: Option<usize>,
+    ) -> Result<Vec<f32>> {
+        let ids = self.inner.tokenizer.encode_one(text);
+        self.encode_token_ids_inner(&ids, ids.len(), truncate_dim, false)
+    }
+
     /// Embed a batch of raw text strings.
     ///
     /// Evaluates each sequence at its true unpadded token count so mixed-length batches
@@ -627,6 +648,16 @@ impl BgeSmallEncoder {
         token_ids: &[u32],
         valid_len: usize,
         truncate_dim: Option<usize>,
+    ) -> Result<Vec<f32>> {
+        self.encode_token_ids_inner(token_ids, valid_len, truncate_dim, true)
+    }
+
+    fn encode_token_ids_inner(
+        &self,
+        token_ids: &[u32],
+        valid_len: usize,
+        truncate_dim: Option<usize>,
+        normalize_l2: bool,
     ) -> Result<Vec<f32>> {
         let inner = &*self.inner;
         let cfg = &inner.cfg;
@@ -899,11 +930,25 @@ impl BgeSmallEncoder {
             hidden_a[..h].copy_from_slice(norm_buf);
         }
 
-        // Optional orthogonal Matryoshka spectral PCA basis rotation (`encoder.out_proj.weight`,
-        // `RFC-PLATONIC-02` §3 Step 2) ordering `0..h` by descending world variance.
+        // Optional orthogonal Matryoshka spectral PCA basis rotation (`encoder.out_proj.weight` +
+        // optional `encoder.out_proj.bias` cone-mean alignment, `RFC-PLATONIC-02` §3 Step 2 & `MSG-029` §1).
+        // When `out_proj_bias` is present, pre-normalizing `[CLS]` onto the unit sphere eliminates
+        // sequence-length radial norm jitter so `(Q * W_old) * L2Norm(cls) + (mu_out - Q * mu_in)`
+        // reproduces `StiefelBridge::project_to_hub` (`Q * (z - mu_in) + mu_out`) identically!
         if let Some(ref op_key) = inner.out_proj_key {
+            if inner.out_proj_bias.is_some() {
+                l2_normalize_inplace(&mut hidden_a[..h]);
+            }
             let op_w = inner.weights.linear_weight(&[op_key.as_str()])?;
-            linear_forward(&hidden_a[..h], 1, h, op_w, None, q_in, norm_buf);
+            linear_forward(
+                &hidden_a[..h],
+                1,
+                h,
+                op_w,
+                inner.out_proj_bias.as_deref(),
+                q_in,
+                norm_buf,
+            );
             hidden_a[..h].copy_from_slice(norm_buf);
         }
 
@@ -913,7 +958,9 @@ impl BgeSmallEncoder {
             _ => h,
         };
         let mut cls_out = hidden_a[..out_d].to_vec();
-        l2_normalize_inplace(&mut cls_out);
+        if normalize_l2 {
+            l2_normalize_inplace(&mut cls_out);
+        }
         Ok(cls_out)
     }
 }

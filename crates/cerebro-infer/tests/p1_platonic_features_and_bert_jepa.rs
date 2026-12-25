@@ -470,4 +470,39 @@ fn dynamic_bert_jepa_encoder_metadata_rmsnorm_swiglu_head64_and_matryoshka_384_p
     let mat_norm: f32 = mat_q8.iter().map(|x| x * x).sum::<f32>().sqrt();
     assert!((mat_norm - 1.0).abs() < 1e-5);
     assert!(cosine(&mat_f32, &mat_q8) > 0.996);
+
+    // Verify optional `encoder.out_proj.weight` + `encoder.out_proj.bias` zero-bridge mesh folding (`MSG-029` §1)!
+    let mut folded_tensors = tensors.clone();
+    let mut eye = vec![0.0f32; h * h];
+    for i in 0..h {
+        eye[i * h + i] = 1.0;
+    }
+    let shift_bias: Vec<f32> = (0..h).map(|i| if i == 0 { -0.35 } else { 0.02 }).collect();
+    folded_tensors.push(("encoder.out_proj.weight", vec![h, h], eye));
+    folded_tensors.push(("encoder.out_proj.bias", vec![h], shift_bias));
+    let folded_f32 = serialize_f32_tensors(&folded_tensors, None);
+    let folded_q8 = pack_safetensors_bytes(&folded_f32, PrecisionMode::Q8_0).unwrap();
+    let enc_fold_f32 = BertJepaEncoder::new(
+        MmapWeights::from_bytes(folded_f32).unwrap(),
+        WordPieceTokenizer::from_vocab_txt_str(vocab_txt, 32).unwrap(),
+        parsed_cfg.clone(),
+    )
+    .unwrap();
+    let enc_fold_q8 = BertJepaEncoder::new(
+        MmapWeights::from_bytes(folded_q8).unwrap(),
+        WordPieceTokenizer::from_vocab_txt_str(vocab_txt, 32).unwrap(),
+        parsed_cfg,
+    )
+    .unwrap();
+    let vf32 = enc_fold_f32
+        .embed_one("platonic jepa stiefel procrustes")
+        .unwrap();
+    let vfq8 = enc_fold_q8
+        .embed_one("platonic jepa stiefel procrustes")
+        .unwrap();
+    assert!(cosine(&vf32, &vfq8) > 0.996);
+    assert!(
+        cosine(&vf32, &full_f32) < 0.99,
+        "encoder.out_proj.bias must shift the output cone vector"
+    );
 }

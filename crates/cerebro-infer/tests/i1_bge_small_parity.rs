@@ -276,10 +276,27 @@ fn local_bge_small_en_v1_5_golden_parity_against_f32_and_live_onnx_vectors() {
         assert!(c >= 0.997, "Q8_0 vs F32 cosine {c} < 0.997 on {s:.40}");
     }
 
-    // 2. Compare against 100 REAL `fastembed` ONNX Runtime 384d vectors from live FORGE `cerebro.db`!
+    // 2. Compare against 100 REAL `fastembed` ONNX Runtime 384d vectors from live FORGE `cerebro.db`
+    // (only when the live DB is currently indexed with `BAAI/bge-small-en-v1.5`; skip live-DB
+    // comparison if the workstation brain has been cut over to `cerebro-platonic-text-*`!).
     let live_db = Path::new("/home/andre/Projects/CerebroCortex/data/cerebro.db");
     if !live_db.is_file() {
         return;
+    }
+    if let Ok(model_out) = Command::new("sqlite3")
+        .arg("-readonly")
+        .arg(live_db)
+        .arg("SELECT embed_model_id FROM jepa_models ORDER BY updated_at DESC LIMIT 1;")
+        .output()
+    {
+        let active_model = String::from_utf8_lossy(&model_out.stdout);
+        let trimmed = active_model.trim();
+        if !trimmed.is_empty() && trimmed != "BAAI/bge-small-en-v1.5" {
+            eprintln!(
+                "[BGE-small Live DB Parity] skipping DB vector check (live DB active model is '{trimmed}')"
+            );
+            return;
+        }
     }
     let out = Command::new("sqlite3")
         .arg("-readonly")
