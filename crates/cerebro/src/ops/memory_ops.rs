@@ -1,17 +1,18 @@
 use std::{collections::HashSet, sync::Arc};
 
-use cerebro::{
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::{
     models::{AssociativeLink, MemoryNode},
     storage::{vector::cosine, ListFilter},
     types::{AgentId, MemoryId, MemoryType, Visibility, VisibilityScope},
     CerebroCortex,
 };
-use serde_json::{json, Value};
-use uuid::Uuid;
 
 use super::{
     agent_scope, coerce_str_list, normalize_priority, parse_link_type, parse_memory_type_opt,
-    parse_salience_opt, parse_visibility, round3, wire_node, wire_nodes, wire_summaries,
+    parse_salience_opt, parse_visibility, round3, wire_node, wire_nodes, wire_summaries, ExecMode,
 };
 
 /// Compose a rich episodic session note from `content` / `session_summary` plus
@@ -56,6 +57,7 @@ pub(super) async fn try_route(
     name: &str,
     args: &Value,
     brain: &Arc<CerebroCortex>,
+    mode: ExecMode,
 ) -> Option<anyhow::Result<Value>> {
     let res = match name {
         "remember" | "memory_store" => async {
@@ -90,12 +92,25 @@ pub(super) async fn try_route(
             } else {
                 agent_scope(args)
             };
-            let results = brain.recall(query, k, scope).await?;
-            let out: Vec<Value> = results
-                .into_iter()
-                .map(|(node, score)| json!({ "memory": wire_node(&node), "score": round3(score) }))
-                .collect();
-            Ok(json!(out))
+            if mode == ExecMode::RelayReadOnly {
+                let results = brain.recall_readonly(query, k, scope).await?;
+                let out: Vec<Value> = results
+                    .into_iter()
+                    .map(|(node, score, _)| {
+                        json!({ "memory": wire_node(&node), "score": round3(score) })
+                    })
+                    .collect();
+                Ok(json!(out))
+            } else {
+                let results = brain.recall(query, k, scope).await?;
+                let out: Vec<Value> = results
+                    .into_iter()
+                    .map(|(node, score)| {
+                        json!({ "memory": wire_node(&node), "score": round3(score) })
+                    })
+                    .collect();
+                Ok(json!(out))
+            }
         }
         .await,
 
@@ -310,10 +325,12 @@ pub(super) async fn try_route(
         "find_path" => async {
             let src = args["source_id"]
                 .as_str()
-                .ok_or_else(|| anyhow::anyhow!("source_id is required"))?;
+                .ok_or_else(|| anyhow::anyhow!("source_id is required"))?
+                .to_string();
             let tgt = args["target_id"]
                 .as_str()
-                .ok_or_else(|| anyhow::anyhow!("target_id is required"))?;
+                .ok_or_else(|| anyhow::anyhow!("target_id is required"))?
+                .to_string();
             let scope = agent_scope(args);
             brain.refresh_graph_if_stale().await?;
             let storage = brain.storage.read().await;
@@ -407,7 +424,7 @@ pub(super) async fn try_route(
             let type_filter = args["session_type"].as_str();
             let scope = agent_scope(args);
 
-            // M-11: read-only over-fetch, then reinforce ONLY surviving `session_note` top-k!
+            // M-11: read-only over-fetch; skip reinforcement in `RelayReadOnly` (`MSG-034` #2)!
             let results = brain
                 .recall_readonly(query, k.saturating_mul(5), scope)
                 .await?;
@@ -428,7 +445,7 @@ pub(super) async fn try_route(
                 .map(|(n, score, _)| (n, score))
                 .collect();
 
-            if !matched.is_empty() {
+            if mode != ExecMode::RelayReadOnly && !matched.is_empty() {
                 let mut refs: Vec<&mut MemoryNode> =
                     matched.iter_mut().map(|(n, _)| n).collect();
                 brain.reinforce_nodes_mut(&mut refs).await?;
@@ -525,7 +542,11 @@ pub(super) async fn try_route(
             let since = match args["since"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(raw) => Some(
                     chrono::DateTime::parse_from_rfc3339(raw)
-                        .map_err(|e| anyhow::anyhow!("invalid RFC3339 `since` timestamp '{raw}': {e} (required)"))?
+                        .map_err(|e| {
+                            anyhow::anyhow!(
+                                "invalid RFC3339 `since` timestamp '{raw}': {e} (required)"
+                            )
+                        })?
                         .with_timezone(&chrono::Utc),
                 ),
                 None => None,
@@ -606,7 +627,6 @@ pub(super) async fn try_route(
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("to_agent_id is required"))?;
             // SA-5: sender is derived strictly from the stamped caller (`agent_id`).
-            // `from_agent_id` is a model-visible alias and is never honored.
             let from_agent = args["agent_id"]
                 .as_str()
                 .map(str::trim)
@@ -862,9 +882,6 @@ pub(super) async fn try_route(
         .await,
 
         "check_near_duplicates" => async {
-            // M-02 / L4-15: load already-stored 384-dim embeddings under a brief
-            // read guard, release the lock, and compute exact pairwise cosine in Rust
-            // (zero ONNX re-inference, zero BM25 keyword false positives).
             let threshold = (args["threshold"].as_f64().unwrap_or(0.9) as f32).clamp(0.0, 1.0);
             let limit = (args["limit"].as_u64().unwrap_or(50) as usize).clamp(1, 500);
             let scope = agent_scope(args);
@@ -884,7 +901,7 @@ pub(super) async fn try_route(
                 let ids: Vec<MemoryId> = candidates.into_iter().map(|n| n.id).collect();
                 let map = storage
                     .sqlite
-                    .get_embeddings_by_ids(&ids, cerebro::config::EMBEDDING_DIM)
+                    .get_embeddings_by_ids(&ids, crate::config::EMBEDDING_DIM)
                     .await?;
                 (ids, map)
             };
@@ -1031,15 +1048,7 @@ pub(super) async fn try_route(
         }
         .await,
 
-        "audit_summary" => {
-            brain
-                .storage
-                .read()
-                .await
-                .sqlite
-                .audit_summary()
-                .await
-        }
+        "audit_summary" => brain.storage.read().await.sqlite.audit_summary().await,
 
         "query_audit" => async {
             let limit = args["limit"].as_u64().unwrap_or(50) as usize;

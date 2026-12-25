@@ -16,6 +16,16 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::{InferError, Result};
 
+/// Single BERT/BGE tokenized sequence with raw UTF-8 byte spans (`Slice B0`, `D20`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenizedSequence {
+    /// `[CLS, t_1, ..., t_n, SEP]` token IDs (`len <= max_length`).
+    pub ids: Vec<u32>,
+    /// Raw UTF-8 `(start, end)` byte offsets in the original input `&str`
+    /// (`(0, 0)` sentinel for `[CLS]` and `[SEP]`).
+    pub byte_spans: Vec<(u32, u32)>,
+}
+
 /// Padded batch of tokenized BERT/BGE sequences (`[batch_size, seq_len]`).
 #[derive(Debug, Clone)]
 pub struct BatchEncoding {
@@ -121,21 +131,33 @@ impl WordPieceTokenizer {
 
     /// Encode a single string into `[CLS] ... [SEP]` token IDs (length `<= self.max_length`).
     pub fn encode_one(&self, text: &str) -> Vec<u32> {
-        let max_body = self.max_length.saturating_sub(2);
-        let mut ids = Vec::with_capacity(64.min(self.max_length));
-        ids.push(self.cls_id);
+        self.encode_with_offsets(text).ids
+    }
 
-        let cleaned = self.normalize(text);
-        'outer: for word in bert_pre_tokenize(&cleaned) {
+    /// Encode a single string into `[CLS] ... [SEP]` token IDs paired with exact raw UTF-8
+    /// `(start, end)` byte offsets in `text` (`Slice B0`, `D20`, `MSG-034` #4).
+    pub fn encode_with_offsets(&self, text: &str) -> TokenizedSequence {
+        let max_body = self.max_length.saturating_sub(2);
+        let cap = 64.min(self.max_length);
+        let mut ids = Vec::with_capacity(cap);
+        let mut byte_spans = Vec::with_capacity(cap);
+        ids.push(self.cls_id);
+        byte_spans.push((0, 0));
+
+        let (cleaned, norm_map) = self.normalize_with_spans(text);
+        'outer: for (w_start, w_end) in bert_pre_tokenize_spans(&cleaned) {
+            let word = &cleaned[w_start..w_end];
             let char_count = word.chars().count();
             if char_count == 0 {
                 continue;
             }
+            let whole_span = (norm_map[w_start].0, norm_map[w_end - 1].1);
             if char_count > self.max_input_chars_per_word {
                 if ids.len() > max_body {
                     break;
                 }
                 ids.push(self.unk_id);
+                byte_spans.push(whole_span);
                 continue;
             }
 
@@ -145,10 +167,11 @@ impl WordPieceTokenizer {
                     break;
                 }
                 ids.push(id);
+                byte_spans.push(whole_span);
                 continue;
             }
 
-            let mut sub_tokens: Vec<u32> = Vec::with_capacity(4);
+            let mut sub_tokens: Vec<(u32, (u32, u32))> = Vec::with_capacity(4);
             let mut start = 0usize;
             let mut is_bad = false;
             let mut prefix_buf = String::with_capacity(word.len() + 2);
@@ -179,7 +202,9 @@ impl WordPieceTokenizer {
                 }
 
                 if let Some(id) = cur_id {
-                    sub_tokens.push(id);
+                    // `start..end` indexes `word` (`&cleaned[w_start..w_end]`), excluding `"##"`.
+                    let raw_span = (norm_map[w_start + start].0, norm_map[w_start + end - 1].1);
+                    sub_tokens.push((id, raw_span));
                     start = end;
                 } else {
                     is_bad = true;
@@ -192,18 +217,21 @@ impl WordPieceTokenizer {
                     break;
                 }
                 ids.push(self.unk_id);
+                byte_spans.push(whole_span);
             } else {
-                for id in sub_tokens {
+                for (id, span) in sub_tokens {
                     if ids.len() > max_body {
                         break 'outer;
                     }
                     ids.push(id);
+                    byte_spans.push(span);
                 }
             }
         }
 
         ids.push(self.sep_id);
-        ids
+        byte_spans.push((0, 0));
+        TokenizedSequence { ids, byte_spans }
     }
 
     /// Encode a batch of texts padded to `PaddingStrategy::BatchLongest` (`<= self.max_length`).
@@ -236,35 +264,47 @@ impl WordPieceTokenizer {
         }
     }
 
-    fn normalize(&self, text: &str) -> String {
+    fn normalize_with_spans(&self, text: &str) -> (String, Vec<(u32, u32)>) {
         let mut out = String::with_capacity(text.len() + 8);
-        for c in text.chars() {
+        let mut spans = Vec::with_capacity(text.len() + 8);
+
+        let push_mapped =
+            |c: char, raw_span: (u32, u32), out: &mut String, spans: &mut Vec<(u32, u32)>| {
+                out.push(c);
+                for _ in 0..c.len_utf8() {
+                    spans.push(raw_span);
+                }
+            };
+
+        for (raw_idx, c) in text.char_indices() {
             if c == '\0' || c == '\u{FFFD}' || is_bert_control(c) {
                 continue;
             }
+            let raw_span = (raw_idx as u32, (raw_idx + c.len_utf8()) as u32);
             if is_bert_whitespace(c) {
-                out.push(' ');
+                push_mapped(' ', raw_span, &mut out, &mut spans);
                 continue;
             }
             if is_cjk_char(c) {
-                out.push(' ');
-                out.push(c);
-                out.push(' ');
+                push_mapped(' ', raw_span, &mut out, &mut spans);
+                push_mapped(c, raw_span, &mut out, &mut spans);
+                push_mapped(' ', raw_span, &mut out, &mut spans);
                 continue;
             }
             if self.do_lower_case {
                 for lc in c.to_lowercase() {
                     for d in lc.nfd() {
                         if !is_combining_mark(d) {
-                            out.push(d);
+                            push_mapped(d, raw_span, &mut out, &mut spans);
                         }
                     }
                 }
             } else {
-                out.push(c);
+                push_mapped(c, raw_span, &mut out, &mut spans);
             }
         }
-        out
+        debug_assert_eq!(out.len(), spans.len());
+        (out, spans)
     }
 }
 
@@ -337,26 +377,26 @@ fn is_unicode_general_punctuation(cp: u32) -> bool {
     )
 }
 
-fn bert_pre_tokenize(s: &str) -> Vec<&str> {
+fn bert_pre_tokenize_spans(s: &str) -> Vec<(usize, usize)> {
     let mut tokens = Vec::new();
     let mut span_start: Option<usize> = None;
 
     for (idx, c) in s.char_indices() {
         if c == ' ' || c.is_whitespace() {
             if let Some(st) = span_start.take() {
-                tokens.push(&s[st..idx]);
+                tokens.push((st, idx));
             }
         } else if is_bert_punctuation(c) {
             if let Some(st) = span_start.take() {
-                tokens.push(&s[st..idx]);
+                tokens.push((st, idx));
             }
-            tokens.push(&s[idx..idx + c.len_utf8()]);
+            tokens.push((idx, idx + c.len_utf8()));
         } else if span_start.is_none() {
             span_start = Some(idx);
         }
     }
     if let Some(st) = span_start {
-        tokens.push(&s[st..]);
+        tokens.push((st, s.len()));
     }
     tokens
 }
