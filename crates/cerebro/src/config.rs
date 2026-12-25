@@ -467,6 +467,16 @@ impl BrainTier {
             Self::Foundry => 128,
         }
     }
+
+    /// Maximum concurrent `Broca-32M` decode permits (`MSG-034` #5 `BrainTier` backpressure guard).
+    #[inline]
+    pub const fn broca_decode_permits(self) -> usize {
+        match self {
+            Self::Nano | Self::Edge => 1,
+            Self::Workstation => 2,
+            Self::Foundry => 4,
+        }
+    }
 }
 
 #[cfg(feature = "embeddings")]

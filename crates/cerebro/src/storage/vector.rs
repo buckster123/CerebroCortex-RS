@@ -23,6 +23,11 @@ impl EmbedderHandle {
         Self { inner }
     }
 
+    #[cfg(feature = "embeddings")]
+    pub fn bge_encoder(&self) -> &cerebro_infer::BgeSmallEncoder {
+        &self.inner
+    }
+
     /// True when the active embedder uses unrotated `384d` `BAAI/bge-small-en-v1.5` token geometry.
     pub fn is_standard_bge_small(&self) -> bool {
         #[cfg(feature = "embeddings")]

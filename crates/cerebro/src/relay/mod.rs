@@ -30,22 +30,83 @@ pub use bytecode::{BytecodePlan, PlannedOp, SlmVerb};
 pub use extractive::{synthesize_mmr_from_recall_array, CitationChip};
 pub use session::{PendingConfirmationView, PendingGuardedPlan, RelaySession, RelaySessionStore};
 
-/// Lazy / test-injectable onboard `Wernicke-1.5M` (+ `B2` `Broca-32M`) runtime handle (`Slice B1`, `D20`).
-#[derive(Default)]
+/// Lazy / test-injectable onboard `Wernicke-1.5M` + `Broca-32M` runtime handle (`Slices B1–B2`, `D20`).
 pub struct LanguageCenterHandle {
+    decode_semaphore: Arc<tokio::sync::Semaphore>,
+    decode_permits: usize,
     #[cfg(feature = "embeddings")]
     wernicke_cell: tokio::sync::OnceCell<Option<cerebro_infer::WernickeRouter>>,
     #[cfg(feature = "embeddings")]
     wernicke_override: std::sync::RwLock<Option<cerebro_infer::WernickeRouter>>,
+    #[cfg(feature = "embeddings")]
+    broca_cell: tokio::sync::OnceCell<Option<cerebro_infer::BrocaFidDecoder>>,
+    #[cfg(feature = "embeddings")]
+    broca_override: std::sync::RwLock<Option<cerebro_infer::BrocaFidDecoder>>,
     #[cfg(feature = "embeddings")]
     dedicated_bge_cell: tokio::sync::OnceCell<Option<cerebro_infer::BgeSmallEncoder>>,
     #[cfg(feature = "embeddings")]
     dedicated_bge_override: std::sync::RwLock<Option<cerebro_infer::BgeSmallEncoder>>,
 }
 
+impl Default for LanguageCenterHandle {
+    fn default() -> Self {
+        Self::for_tier(crate::config::BrainTier::Workstation)
+    }
+}
+
 impl LanguageCenterHandle {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn for_tier(tier: crate::config::BrainTier) -> Self {
+        let permits = tier.broca_decode_permits().max(1);
+        Self {
+            decode_semaphore: Arc::new(tokio::sync::Semaphore::new(permits)),
+            decode_permits: permits,
+            #[cfg(feature = "embeddings")]
+            wernicke_cell: tokio::sync::OnceCell::new(),
+            #[cfg(feature = "embeddings")]
+            wernicke_override: std::sync::RwLock::new(None),
+            #[cfg(feature = "embeddings")]
+            broca_cell: tokio::sync::OnceCell::new(),
+            #[cfg(feature = "embeddings")]
+            broca_override: std::sync::RwLock::new(None),
+            #[cfg(feature = "embeddings")]
+            dedicated_bge_cell: tokio::sync::OnceCell::new(),
+            #[cfg(feature = "embeddings")]
+            dedicated_bge_override: std::sync::RwLock::new(None),
+        }
+    }
+
+    #[inline]
+    pub fn decode_semaphore(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.decode_semaphore
+    }
+
+    #[inline]
+    pub fn decode_permits(&self) -> usize {
+        self.decode_permits
+    }
+
+    /// Non-blocking snapshot `(wernicke_loaded, broca_loaded, decode_permits)` for `/stats.language_center`.
+    pub fn loaded_flags(&self) -> (bool, bool, usize) {
+        #[cfg(feature = "embeddings")]
+        {
+            let w_loaded = self
+                .wernicke_override
+                .read()
+                .ok()
+                .is_some_and(|g| g.is_some())
+                || self.wernicke_cell.get().is_some_and(Option::is_some);
+            let b_loaded = self.broca_override.read().ok().is_some_and(|g| g.is_some())
+                || self.broca_cell.get().is_some_and(Option::is_some);
+            (w_loaded, b_loaded, self.decode_permits)
+        }
+        #[cfg(not(feature = "embeddings"))]
+        {
+            (false, false, self.decode_permits)
+        }
     }
 
     #[cfg(feature = "embeddings")]
@@ -54,6 +115,14 @@ impl LanguageCenterHandle {
             .wernicke_override
             .write()
             .expect("wernicke_override poisoned") = Some(router);
+    }
+
+    #[cfg(feature = "embeddings")]
+    pub fn install_broca(&self, decoder: cerebro_infer::BrocaFidDecoder) {
+        *self
+            .broca_override
+            .write()
+            .expect("broca_override poisoned") = Some(decoder);
     }
 
     #[cfg(feature = "embeddings")]
@@ -81,6 +150,32 @@ impl LanguageCenterHandle {
                     Err(e) => {
                         tracing::warn!(
                             "WernickeRouter load failed ({e}) — falling back to rule_lite"
+                        );
+                        None
+                    }
+                }
+            })
+            .await
+            .clone()
+    }
+
+    #[cfg(feature = "embeddings")]
+    pub async fn broca(&self) -> Option<cerebro_infer::BrocaFidDecoder> {
+        if let Some(ov) = self
+            .broca_override
+            .read()
+            .expect("broca_override poisoned")
+            .clone()
+        {
+            return Some(ov);
+        }
+        self.broca_cell
+            .get_or_init(|| async {
+                match crate::infer_hub::load_optional_broca_decoder().await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        tracing::warn!(
+                            "BrocaFidDecoder load failed ({e}) — falling back to extractive MMR"
                         );
                         None
                     }
@@ -151,6 +246,29 @@ pub struct RelayResponse {
     pub latency_ms: f64,
 }
 
+/// Incremental SSE event frames emitted by [`execute_relay_streaming`] (`Slices B2–B3`, `D20`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RelayStreamEvent {
+    Plan {
+        engine: String,
+        ops: Vec<PlannedOp>,
+    },
+    Token {
+        text: String,
+    },
+    Citation {
+        chip: CitationChip,
+    },
+    ConfirmRequired {
+        pending: PendingConfirmationView,
+        answer: String,
+    },
+    Done {
+        response: RelayResponse,
+    },
+}
+
 fn scope_for_agent(agent_id: Option<&str>) -> VisibilityScope {
     match agent_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => VisibilityScope::for_agent(AgentId(id.to_string())),
@@ -167,11 +285,34 @@ fn stamp_agent_id(args: &mut Value, agent_id: Option<&str>) {
     }
 }
 
+#[derive(Default)]
+struct NeuralTurnCache {
+    precomputed_hub_cls: Option<Vec<f32>>,
+    #[cfg(feature = "embeddings")]
+    bge_encoder: Option<cerebro_infer::BgeSmallEncoder>,
+    #[cfg(feature = "embeddings")]
+    query_token_states: Option<Vec<f32>>,
+}
+
 /// Execute a high-level `cerebro_ask`, `cerebro_save`, or `cerebro_act` request against `brain`.
 pub async fn execute_relay(
     brain: &Arc<CerebroCortex>,
     req: RelayRequest,
 ) -> anyhow::Result<RelayResponse> {
+    execute_relay_streaming(brain, req, Arc::new(|| false), |_| {}).await
+}
+
+/// Streaming variant of [`execute_relay`] emitting `plan`, `token`, `citation`,
+/// `confirm_required`, and `done` events with per-token cancellation (`Slices B2–B3`, `MSG-034` #5).
+pub async fn execute_relay_streaming<F>(
+    brain: &Arc<CerebroCortex>,
+    req: RelayRequest,
+    is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    mut on_event: F,
+) -> anyhow::Result<RelayResponse>
+where
+    F: FnMut(RelayStreamEvent) + Send,
+{
     let t0 = Instant::now();
     let trimmed_input = req.input.trim();
     let scope = scope_for_agent(req.agent_id.as_deref());
@@ -193,7 +334,8 @@ pub async fn execute_relay(
                 Some(cid) => format!("Cancelled pending guarded operation ({cid})."),
                 None => "No pending guarded operation to cancel.".to_string(),
             };
-            return Ok(RelayResponse {
+            on_event(RelayStreamEvent::Token { text: msg.clone() });
+            let resp = RelayResponse {
                 status: "ok".to_string(),
                 engine: "rule_lite".to_string(),
                 answer: msg,
@@ -201,7 +343,11 @@ pub async fn execute_relay(
                 ops_executed: Vec::new(),
                 pending_confirmation: None,
                 latency_ms: elapsed_ms(t0),
+            };
+            on_event(RelayStreamEvent::Done {
+                response: resp.clone(),
             });
+            return Ok(resp);
         }
 
         if req.confirm {
@@ -223,6 +369,10 @@ pub async fn execute_relay(
                 Ok(s.pending_guarded.take().expect("checked above"))
             })?;
 
+            on_event(RelayStreamEvent::Plan {
+                engine: pending.plan.engine.clone(),
+                ops: pending.plan.ops.clone(),
+            });
             return run_resolved_plan(
                 brain,
                 &scope,
@@ -235,7 +385,9 @@ pub async fn execute_relay(
                 ExecMode::RelayMutate {
                     allow_guarded: true,
                 },
-                None,
+                NeuralTurnCache::default(),
+                is_cancelled,
+                &mut on_event,
                 t0,
             )
             .await;
@@ -246,9 +398,9 @@ pub async fn execute_relay(
         anyhow::bail!("relay input must not be empty");
     }
 
-    // 2. Snapshot current session registers & compile plan (`Wernicke-1.5M` when available, else `rule_lite`).
+    // 2. Snapshot current session registers & compile plan (`Wernicke-1.5M -> Broca-32M -> rule_lite`).
     let session_snap = brain.relay_sessions.snapshot(&scope, sid);
-    let (raw_plan, precomputed_hub_cls) = try_plan_with_wernicke(
+    let (raw_plan, turn_cache) = try_plan_neural(
         brain,
         &scope,
         req.verb,
@@ -256,10 +408,11 @@ pub async fn execute_relay(
         req.hint.as_deref(),
         req.agent_id.as_deref(),
         &session_snap,
+        &is_cancelled,
     )
     .await
     .unwrap_or_else(|e| {
-        tracing::warn!("Wernicke planning fallback ({e}) — using rule_lite");
+        tracing::warn!("Neural planning fallback ({e}) — using rule_lite");
         (
             plan_rule_lite(
                 req.verb,
@@ -275,13 +428,18 @@ pub async fn execute_relay(
                     json!({"query": trimmed_input, "top_k": 5}),
                 )
             }),
-            None,
+            NeuralTurnCache::default(),
         )
     });
     let mut resolved_plan = raw_plan.resolve_registers(&session_snap)?;
     for op in &mut resolved_plan.ops {
         stamp_agent_id(&mut op.args, req.agent_id.as_deref());
     }
+
+    on_event(RelayStreamEvent::Plan {
+        engine: resolved_plan.engine.clone(),
+        ops: resolved_plan.ops.clone(),
+    });
 
     // 3. Enforce verb-level firewall & check for `Guarded` dry-run preview wall.
     match req.verb {
@@ -305,7 +463,9 @@ pub async fn execute_relay(
                 trimmed_input,
                 resolved_plan,
                 ExecMode::RelayReadOnly,
-                precomputed_hub_cls,
+                turn_cache,
+                is_cancelled,
+                &mut on_event,
                 t0,
             )
             .await
@@ -332,7 +492,9 @@ pub async fn execute_relay(
                 ExecMode::RelayMutate {
                     allow_guarded: false,
                 },
-                None,
+                turn_cache,
+                is_cancelled,
+                &mut on_event,
                 t0,
             )
             .await
@@ -356,18 +518,27 @@ pub async fn execute_relay(
                 brain.relay_sessions.with_session_mut(&scope, sid, |s| {
                     s.pending_guarded = Some(pending);
                 });
-                return Ok(RelayResponse {
+                let ans = format!(
+                    "{preview_summary} — re-call cerebro_act with confirm=true (confirm_id={}) to execute.",
+                    wire.confirm_id
+                );
+                on_event(RelayStreamEvent::ConfirmRequired {
+                    pending: wire.clone(),
+                    answer: ans.clone(),
+                });
+                let resp = RelayResponse {
                     status: "confirm_required".to_string(),
                     engine: resolved_plan.engine,
-                    answer: format!(
-                        "{preview_summary} — re-call cerebro_act with confirm=true (confirm_id={}) to execute.",
-                        wire.confirm_id
-                    ),
+                    answer: ans,
                     citations: Vec::new(),
                     ops_executed: Vec::new(),
                     pending_confirmation: Some(wire),
                     latency_ms: elapsed_ms(t0),
+                };
+                on_event(RelayStreamEvent::Done {
+                    response: resp.clone(),
                 });
+                return Ok(resp);
             }
 
             run_resolved_plan(
@@ -382,7 +553,9 @@ pub async fn execute_relay(
                 ExecMode::RelayMutate {
                     allow_guarded: false,
                 },
-                precomputed_hub_cls,
+                turn_cache,
+                is_cancelled,
+                &mut on_event,
                 t0,
             )
             .await
@@ -391,23 +564,30 @@ pub async fn execute_relay(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_resolved_plan(
+async fn run_resolved_plan<F>(
     brain: &Arc<CerebroCortex>,
     scope: &VisibilityScope,
     session_id: Option<&str>,
     _agent_id: Option<&str>,
     verb: SlmVerb,
-    _detail: Option<&str>,
+    detail: Option<&str>,
     raw_input: &str,
     plan: BytecodePlan,
     mode: ExecMode,
-    mut precomputed_hub_cls: Option<Vec<f32>>,
+    mut turn_cache: NeuralTurnCache,
+    is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    on_event: &mut F,
     t0: Instant,
-) -> anyhow::Result<RelayResponse> {
+) -> anyhow::Result<RelayResponse>
+where
+    F: FnMut(RelayStreamEvent) + Send,
+{
     let mut traces = Vec::with_capacity(plan.ops.len());
     let mut last_output = Value::Null;
     let mut citations = Vec::new();
     let mut answer_parts = Vec::new();
+    #[cfg(feature = "embeddings")]
+    let mut recall_items_for_fid: Vec<Value> = Vec::new();
 
     let mut new_recalled: Vec<MemoryId> = Vec::new();
     let mut new_saved: Option<MemoryId> = None;
@@ -423,7 +603,7 @@ async fn run_resolved_plan(
         let out = if mode == ExecMode::RelayReadOnly
             && matches!(op.tool.as_str(), "recall" | "memory_search")
             && op.args["query"].as_str() == Some(raw_input)
-            && precomputed_hub_cls.is_some()
+            && turn_cache.precomputed_hub_cls.is_some()
         {
             let k = (op.args["top_k"].as_u64().unwrap_or(5) as usize).clamp(1, 200);
             let q_scope = if op.tool == "recall" && op.args["visibility"].as_str() == Some("shared")
@@ -433,7 +613,12 @@ async fn run_resolved_plan(
                 scope.clone()
             };
             let results = brain
-                .recall_readonly_with_embedding(precomputed_hub_cls.take(), raw_input, k, q_scope)
+                .recall_readonly_with_embedding(
+                    turn_cache.precomputed_hub_cls.take(),
+                    raw_input,
+                    k,
+                    q_scope,
+                )
                 .await?;
             let arr: Vec<Value> = results
                 .into_iter()
@@ -458,6 +643,10 @@ async fn run_resolved_plan(
                     if let Some(id) = item["memory"]["id"].as_str() {
                         new_recalled.push(MemoryId(id.to_string()));
                     }
+                }
+                #[cfg(feature = "embeddings")]
+                {
+                    recall_items_for_fid = items.iter().take(5).cloned().collect();
                 }
                 let (digest, cites) = synthesize_mmr_from_recall_array(raw_input, items, 4, 0.70);
                 citations = cites;
@@ -537,15 +726,72 @@ async fn run_resolved_plan(
         last_output = out;
     }
 
-    let status = if verb == SlmVerb::Ask
-        && citations.is_empty()
-        && last_output.as_array().is_some_and(Vec::is_empty)
+    #[allow(unused_mut)]
+    let mut final_engine = plan.engine.clone();
+    #[allow(unused_mut)]
+    let mut final_answer = answer_parts.join("\n");
+    #[allow(unused_mut)]
+    let mut streamed_tokens = false;
+    #[allow(unused_mut)]
+    let mut broca_abstained = false;
+
+    // Stage 2 `<BOS_CHAT>` Grounded FiD Synthesis (`Slice B2`, `RFC-BROCA-01` §4):
+    #[cfg(feature = "embeddings")]
+    if verb == SlmVerb::Ask
+        && detail != Some("extractive")
+        && !recall_items_for_fid.is_empty()
+        && !is_cancelled()
+    {
+        if let Some((chat_text, chat_abstained, used_cites)) = try_synthesize_with_broca(
+            brain,
+            raw_input,
+            &recall_items_for_fid,
+            &citations,
+            &turn_cache,
+            &is_cancelled,
+            on_event,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("Broca <BOS_CHAT> synthesis fallback ({e}) — using extractive MMR");
+            None
+        }) {
+            final_engine = "broca_32m".to_string();
+            streamed_tokens = true;
+            if chat_abstained {
+                broca_abstained = true;
+                final_answer =
+                    "No matching grounded memory supports answering that question.".to_string();
+                citations.clear();
+            } else if !chat_text.trim().is_empty() {
+                final_answer = chat_text;
+                if !used_cites.is_empty() {
+                    citations = used_cites;
+                }
+            }
+        }
+    }
+    #[cfg(not(feature = "embeddings"))]
+    let _ = (&detail, &is_cancelled);
+
+    if !streamed_tokens && !final_answer.is_empty() {
+        on_event(RelayStreamEvent::Token {
+            text: final_answer.clone(),
+        });
+    }
+    for chip in &citations {
+        on_event(RelayStreamEvent::Citation { chip: chip.clone() });
+    }
+
+    let status = if broca_abstained
+        || (verb == SlmVerb::Ask
+            && citations.is_empty()
+            && last_output.as_array().is_some_and(Vec::is_empty))
     {
         "abstain"
     } else {
         "ok"
     };
-    let answer = answer_parts.join("\n");
 
     brain
         .relay_sessions
@@ -562,18 +808,22 @@ async fn run_resolved_plan(
             if !new_intentions.is_empty() {
                 s.record_intentions(new_intentions);
             }
-            s.push_turn_summary(&answer);
+            s.push_turn_summary(&final_answer);
         });
 
-    Ok(RelayResponse {
+    let resp = RelayResponse {
         status: status.to_string(),
-        engine: plan.engine,
-        answer,
+        engine: final_engine,
+        answer: final_answer,
         citations,
         ops_executed: traces,
         pending_confirmation: None,
         latency_ms: elapsed_ms(t0),
-    })
+    };
+    on_event(RelayStreamEvent::Done {
+        response: resp.clone(),
+    });
+    Ok(resp)
 }
 
 fn elapsed_ms(t0: Instant) -> f64 {
@@ -581,11 +831,12 @@ fn elapsed_ms(t0: Instant) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Stage 1: Pure-Rust `WernickeRouter` (`1.5M`) Neural Reflex Planner (`Slice B1`, `D20`)
+// Stage 1 -> Stage 2 Neural Cascade (`Wernicke-1.5M` -> `Broca-32M`, `Slices B1–B2`, `D20`)
 // ---------------------------------------------------------------------------
 
 #[cfg(not(feature = "embeddings"))]
-async fn try_plan_with_wernicke(
+#[allow(clippy::too_many_arguments)]
+async fn try_plan_neural(
     _brain: &Arc<CerebroCortex>,
     _scope: &VisibilityScope,
     verb: SlmVerb,
@@ -593,12 +844,35 @@ async fn try_plan_with_wernicke(
     hint: Option<&str>,
     agent_id: Option<&str>,
     session: &RelaySession,
-) -> anyhow::Result<(BytecodePlan, Option<Vec<f32>>)> {
-    Ok((plan_rule_lite(verb, input, hint, agent_id, session)?, None))
+    _is_cancelled: &Arc<dyn Fn() -> bool + Send + Sync>,
+) -> anyhow::Result<(BytecodePlan, NeuralTurnCache)> {
+    Ok((
+        plan_rule_lite(verb, input, hint, agent_id, session)?,
+        NeuralTurnCache::default(),
+    ))
 }
 
 #[cfg(feature = "embeddings")]
-async fn try_plan_with_wernicke(
+fn active_register_mask_for_session(session: &RelaySession) -> cerebro_infer::ActiveRegisterMask {
+    let mut recall_mask = 0u8;
+    for k in 0..session.last_recalled.len().min(8) {
+        recall_mask |= 1u8 << k;
+    }
+    let mut intent_mask = 0u8;
+    for k in 0..session.last_intentions.len().min(4) {
+        intent_mask |= 1u8 << k;
+    }
+    cerebro_infer::ActiveRegisterMask {
+        has_last_saved: session.last_saved.is_some(),
+        recall_mask,
+        has_active_episode: session.active_episode.is_some(),
+        intent_mask,
+    }
+}
+
+#[cfg(feature = "embeddings")]
+#[allow(clippy::too_many_arguments)]
+async fn try_plan_neural(
     brain: &Arc<CerebroCortex>,
     scope: &VisibilityScope,
     verb: SlmVerb,
@@ -606,87 +880,334 @@ async fn try_plan_with_wernicke(
     hint: Option<&str>,
     agent_id: Option<&str>,
     session: &RelaySession,
-) -> anyhow::Result<(BytecodePlan, Option<Vec<f32>>)> {
-    let Some(wernicke) = brain.language_center.wernicke().await else {
-        return Ok((plan_rule_lite(verb, input, hint, agent_id, session)?, None));
-    };
+    is_cancelled: &Arc<dyn Fn() -> bool + Send + Sync>,
+) -> anyhow::Result<(BytecodePlan, NeuralTurnCache)> {
+    let wernicke_opt = brain.language_center.wernicke().await;
+    let broca_opt = brain.language_center.broca().await;
+    if wernicke_opt.is_none() && broca_opt.is_none() {
+        return Ok((
+            plan_rule_lite(verb, input, hint, agent_id, session)?,
+            NeuralTurnCache::default(),
+        ));
+    }
 
-    // Resolve an unrotated `384d` `BAAI/bge-small-en-v1.5` encoder:
-    // - Fast path (`0` extra models / `0` duplicate forward passes!): reuse the brain's active
-    //   `EmbedderHandle` when `is_standard_bge_small()`.
-    // - Width/basis guard (`MSG-033` Check #3): when `CEREBRO_EMBED_MODEL` is `768d` `Platonic-109M`
-    //   or rotated `Platonic-33M`, lazily tap `dedicated_bge_small()` for `Wernicke` while leaving
-    //   hub vector search on the active hub embedder (`can_reuse_cls_for_hub = false`).
+    // Resolve an unrotated `384d` `BAAI/bge-small-en-v1.5` encoder once per turn (`0` duplicate passes!):
     let hub_embedder = brain.storage.read().await.vector.embedder_handle();
-    let (encoded, can_reuse_cls_for_hub) = match hub_embedder {
+    let (bge_enc, encoded, can_reuse_cls_for_hub) = match hub_embedder {
         Some(eh) if eh.is_standard_bge_small() => {
+            let enc = eh.bge_encoder().clone();
             let seq = eh.encode_tokens_and_cls(input.to_string()).await?;
-            (seq, true)
+            (enc, seq, true)
         }
         _ => {
             let Some(ded_bge) = brain.language_center.dedicated_bge_small().await else {
-                return Ok((plan_rule_lite(verb, input, hint, agent_id, session)?, None));
+                return Ok((
+                    plan_rule_lite(verb, input, hint, agent_id, session)?,
+                    NeuralTurnCache::default(),
+                ));
             };
             let txt = input.to_string();
+            let enc_cl = ded_bge.clone();
             let seq =
-                tokio::task::spawn_blocking(move || ded_bge.encode_tokens_and_cls(&txt)).await??;
-            (seq, false)
+                tokio::task::spawn_blocking(move || enc_cl.encode_tokens_and_cls(&txt)).await??;
+            (ded_bge, seq, false)
         }
     };
 
-    // Peek cognitive trajectory (`s_ctx`) and Micro-JEPA `TemporalNext` lookahead (`s_pred_next`).
-    let enc_dim = wernicke.config().enc_dim;
-    let now = chrono::Utc::now();
-    let s_ctx = brain
-        .trajectory
-        .lock()
-        .expect("trajectory mutex poisoned")
-        .peek_context_vector(&scope.agent_id, now, enc_dim);
-    let s_pred_next = s_ctx.as_deref().and_then(|ctx| {
-        let st = brain
-            .jepa_snapshot()
-            .ready_associative(brain.jepa_config.min_steps)?;
-        if st.predictor.embed_dim != enc_dim {
-            return None;
+    let reusable_cls = can_reuse_cls_for_hub.then(|| encoded.cls_norm.clone());
+    let mut cache = NeuralTurnCache {
+        precomputed_hub_cls: None,
+        bge_encoder: Some(bge_enc.clone()),
+        query_token_states: Some(encoded.token_states.clone()),
+    };
+
+    // Stage 1 (`Wernicke-1.5M`): sub-millisecond reflex routing unless `needs_broca_plan` escalates.
+    let mut escalate_to_broca = wernicke_opt.is_none();
+    if let Some(wernicke) = wernicke_opt {
+        let enc_dim = wernicke.config().enc_dim;
+        let now = chrono::Utc::now();
+        let s_ctx = brain
+            .trajectory
+            .lock()
+            .expect("trajectory mutex poisoned")
+            .peek_context_vector(&scope.agent_id, now, enc_dim);
+        let s_pred_next = s_ctx.as_deref().and_then(|ctx| {
+            let st = brain
+                .jepa_snapshot()
+                .ready_associative(brain.jepa_config.min_steps)?;
+            if st.predictor.embed_dim != enc_dim {
+                return None;
+            }
+            let heads = st
+                .predictor
+                .predict(ctx, crate::jepa::TransitionCondition::TemporalNext);
+            heads.into_iter().next()
+        });
+        let session_flags = session.feature_flags(verb.code());
+
+        let raw_owned = input.to_string();
+        let enc_clone = encoded.clone();
+        let pred = tokio::task::spawn_blocking(move || {
+            wernicke.route(
+                &raw_owned,
+                &enc_clone,
+                s_ctx.as_deref(),
+                s_pred_next.as_deref(),
+                &session_flags,
+            )
+        })
+        .await??;
+
+        if pred.needs_broca_plan || pred.opcode == cerebro_infer::WernickeOpcode::CompoundChain {
+            escalate_to_broca = true;
+        } else {
+            let plan = compile_wernicke_prediction(&pred, verb, input, hint, agent_id, session)?;
+            let query_unchanged = plan
+                .ops
+                .first()
+                .and_then(|op| op.args.get("query"))
+                .and_then(Value::as_str)
+                == Some(input);
+            if query_unchanged {
+                cache.precomputed_hub_cls = reusable_cls;
+            }
+            return Ok((plan, cache));
         }
-        let heads = st
-            .predictor
-            .predict(ctx, crate::jepa::TransitionCondition::TemporalNext);
-        heads.into_iter().next()
-    });
-    let session_flags = session.feature_flags(verb.code());
-
-    let raw_owned = input.to_string();
-    let enc_clone = encoded.clone();
-    let pred = tokio::task::spawn_blocking(move || {
-        wernicke.route(
-            &raw_owned,
-            &enc_clone,
-            s_ctx.as_deref(),
-            s_pred_next.as_deref(),
-            &session_flags,
-        )
-    })
-    .await??;
-
-    let reusable_cls = can_reuse_cls_for_hub.then_some(encoded.cls_norm);
-
-    if pred.needs_broca_plan {
-        // Until Stage-2 `BrocaFidDecoder` (`B2`) is installed, fall back cleanly to `rule_lite` on compound requests.
-        let mut fallback = plan_rule_lite(verb, input, hint, agent_id, session)?;
-        fallback.engine = "wernicke_1.5m".to_string();
-        return Ok((fallback, reusable_cls));
     }
 
-    let plan = compile_wernicke_prediction(&pred, verb, input, hint, agent_id, session)?;
-    // Only reuse `cls_norm` when the query string passed to `recall` equals the full `input`!
-    let query_unchanged = plan
-        .ops
-        .first()
-        .and_then(|op| op.args.get("query"))
-        .and_then(Value::as_str)
-        == Some(input);
-    Ok((plan, if query_unchanged { reusable_cls } else { None }))
+    // Stage 2 (`Broca-32M` `<BOS_PLAN>`): constrained multi-step FSM bytecode generation!
+    if escalate_to_broca {
+        if let Some(broca) = broca_opt {
+            let _permit = brain
+                .language_center
+                .decode_semaphore()
+                .acquire()
+                .await
+                .map_err(|_| anyhow::anyhow!("Broca decode semaphore closed"))?;
+            let verb_prof = match verb {
+                SlmVerb::Ask => cerebro_infer::BrocaVerbProfile::AskReadOnly,
+                SlmVerb::Save => cerebro_infer::BrocaVerbProfile::SaveReadWrite,
+                SlmVerb::Act => cerebro_infer::BrocaVerbProfile::ActAll,
+            };
+            let active_regs = active_register_mask_for_session(session);
+            let q_states = encoded.token_states;
+            let cancel_cl = Arc::clone(is_cancelled);
+            let bge_cl = bge_enc.clone();
+            let plan_out = tokio::task::spawn_blocking(move || {
+                let segs = [cerebro_infer::FidSegment {
+                    kind: cerebro_infer::BrocaSegmentKind::Query,
+                    token_states: &q_states,
+                }];
+                broca.generate_plan(
+                    &segs,
+                    bge_cl.tokenizer(),
+                    verb_prof,
+                    active_regs,
+                    48,
+                    || cancel_cl(),
+                )
+            })
+            .await??;
+
+            if !plan_out.cancelled && !plan_out.ops.is_empty() {
+                let mut ops = Vec::with_capacity(plan_out.ops.len());
+                for mut pop in plan_out.ops {
+                    if matches!(
+                        pop.tool,
+                        "remember"
+                            | "memory_store"
+                            | "session_save"
+                            | "store_intention"
+                            | "store_procedure"
+                            | "create_schema"
+                    ) {
+                        if let Some(c) = pop.args.get("content").and_then(Value::as_str) {
+                            let padded = ensure_min_content_len(c);
+                            pop.args["content"] = json!(padded);
+                        }
+                    }
+                    stamp_agent_id(&mut pop.args, agent_id);
+                    ops.push(PlannedOp {
+                        tool: pop.tool.to_string(),
+                        args: pop.args,
+                    });
+                }
+                let query_unchanged = ops
+                    .first()
+                    .and_then(|op| op.args.get("query"))
+                    .and_then(Value::as_str)
+                    == Some(input);
+                if query_unchanged {
+                    cache.precomputed_hub_cls = reusable_cls;
+                }
+                return Ok((
+                    BytecodePlan {
+                        engine: "broca_32m".to_string(),
+                        ops,
+                    },
+                    cache,
+                ));
+            }
+        }
+    }
+
+    let mut fallback = plan_rule_lite(verb, input, hint, agent_id, session)?;
+    if brain.language_center.loaded_flags().0 {
+        fallback.engine = "wernicke_1.5m".to_string();
+    }
+    cache.precomputed_hub_cls = reusable_cls;
+    Ok((fallback, cache))
+}
+
+#[cfg(feature = "embeddings")]
+async fn try_synthesize_with_broca<F>(
+    brain: &Arc<CerebroCortex>,
+    raw_input: &str,
+    recall_items: &[Value],
+    all_citations: &[CitationChip],
+    turn_cache: &NeuralTurnCache,
+    is_cancelled: &Arc<dyn Fn() -> bool + Send + Sync>,
+    on_event: &mut F,
+) -> anyhow::Result<Option<(String, bool, Vec<CitationChip>)>>
+where
+    F: FnMut(RelayStreamEvent) + Send,
+{
+    let Some(broca) = brain.language_center.broca().await else {
+        return Ok(None);
+    };
+    let bge = match turn_cache.bge_encoder.clone() {
+        Some(e) => e,
+        None => {
+            let hub = brain.storage.read().await.vector.embedder_handle();
+            match hub {
+                Some(eh) if eh.is_standard_bge_small() => eh.bge_encoder().clone(),
+                _ => match brain.language_center.dedicated_bge_small().await {
+                    Some(e) => e,
+                    None => return Ok(None),
+                },
+            }
+        }
+    };
+
+    let _permit = brain
+        .language_center
+        .decode_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| anyhow::anyhow!("Broca decode semaphore closed"))?;
+
+    let cite_count = recall_items
+        .len()
+        .min(cerebro_infer::BROCA_MAX_CITATIONS)
+        .min(5);
+    let mut snippets = Vec::with_capacity(cite_count);
+    let mut short_ids = Vec::with_capacity(cite_count);
+    let mut cite_chips = Vec::with_capacity(cite_count);
+    for (idx, item) in recall_items.iter().take(cite_count).enumerate() {
+        let id = item["memory"]["id"].as_str().unwrap_or("");
+        let mtype = item["memory"]["memory_type"].as_str().unwrap_or("episodic");
+        let layer = item["memory"]["layer"].as_str().unwrap_or("working");
+        let score = item["score"].as_f64().unwrap_or(0.0);
+        let body: String = item["memory"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(320)
+            .collect();
+        snippets.push(format!("[CITE_{idx} {mtype} {layer}] {body}"));
+        short_ids.push(id[..id.len().min(8)].to_string());
+        cite_chips.push(CitationChip {
+            id: id.to_string(),
+            memory_type: mtype.to_string(),
+            layer: layer.to_string(),
+            score,
+            preview: body.chars().take(120).collect(),
+        });
+    }
+
+    let q_states_opt = turn_cache.query_token_states.clone();
+    let raw_owned = raw_input.to_string();
+    let cancel_cl = Arc::clone(is_cancelled);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let short_ids_cl = short_ids.clone();
+
+    let join = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<(String, cerebro_infer::BrocaChatOutput)> {
+            let q_states = match q_states_opt {
+                Some(q) => q,
+                None => bge.encode_tokens_and_cls(&raw_owned)?.token_states,
+            };
+            let mut cite_states = Vec::with_capacity(snippets.len());
+            for s in &snippets {
+                cite_states.push(bge.encode_tokens_and_cls(s)?.token_states);
+            }
+
+            let mut segs = Vec::with_capacity(1 + cite_states.len());
+            segs.push(cerebro_infer::FidSegment {
+                kind: cerebro_infer::BrocaSegmentKind::Query,
+                token_states: &q_states,
+            });
+            for (idx, cs) in cite_states.iter().enumerate() {
+                segs.push(cerebro_infer::FidSegment {
+                    kind: cerebro_infer::BrocaSegmentKind::cite(idx),
+                    token_states: cs,
+                });
+            }
+
+            let tok = bge.tokenizer();
+            let mut full_text = String::new();
+            let mut no_space_next = true;
+            let out = broca.generate_chat_stream(
+                &segs,
+                cite_count,
+                tok.vocab_size(),
+                (tok.pad_id, tok.cls_id, tok.sep_id),
+                96,
+                || cancel_cl(),
+                |tok_id| {
+                    if tok_id == cerebro_infer::TOK_ABSTAIN_NO_MATCH {
+                        return false;
+                    }
+                    let piece = if (tok_id as usize) < cerebro_infer::BGE_WORDPIECE_VOCAB_SIZE {
+                        tok.decode_prose_step(&mut no_space_next, tok_id)
+                    } else if tok_id >= cerebro_infer::TOK_CITE_BASE
+                        && tok_id < cerebro_infer::TOK_CITE_BASE + cite_count as u32
+                    {
+                        let cidx = (tok_id - cerebro_infer::TOK_CITE_BASE) as usize;
+                        no_space_next = false;
+                        Some(format!(" `[#{}]`", short_ids_cl[cidx]))
+                    } else {
+                        None
+                    };
+                    if let Some(p) = piece {
+                        full_text.push_str(&p);
+                        let _ = tx.send(p);
+                    }
+                    !cancel_cl()
+                },
+            )?;
+            Ok((full_text, out))
+        },
+    );
+
+    while let Some(piece) = rx.recv().await {
+        on_event(RelayStreamEvent::Token { text: piece });
+    }
+    let (full_text, out) = join.await??;
+    if out.abstained {
+        return Ok(Some((String::new(), true, Vec::new())));
+    }
+
+    let mut used = Vec::new();
+    for &cidx in &out.cited_indices {
+        if let Some(ch) = cite_chips.get(cidx) {
+            used.push(ch.clone());
+        }
+    }
+    if used.is_empty() {
+        used = all_citations.to_vec();
+    }
+    Ok(Some((full_text, false, used)))
 }
 
 #[cfg(feature = "embeddings")]
@@ -1684,5 +2205,301 @@ mod b1_wernicke_relay_tests {
         assert_eq!(resp.ops_executed.len(), 1);
         assert_eq!(resp.ops_executed[0].tool, "cortex_stats");
         assert!(resp.answer.contains("memories"));
+    }
+
+    fn make_synthetic_broca_for_relay(
+        prefer_abstain_on_chat: bool,
+    ) -> cerebro_infer::BrocaFidDecoder {
+        use cerebro_infer::{
+            BrocaConfig, BrocaFidDecoder, BROCA_NUM_SEGMENTS, BROCA_VOCAB_SIZE,
+            TOK_ABSTAIN_NO_MATCH, TOK_BOS_CHAT, TOK_BOS_PLAN, TOK_CITE_BASE, TOK_END_OP, TOK_EOS,
+            TOK_OP_BASE,
+        };
+        let cfg = BrocaConfig {
+            vocab_size: BROCA_VOCAB_SIZE,
+            d_model: 64,
+            num_layers: 1,
+            num_q_heads: 2,
+            num_kv_heads: 1,
+            head_dim: 32,
+            mlp_dim: 128,
+            enc_dim: 384,
+            num_segments: BROCA_NUM_SEGMENTS,
+            max_gen_len: 48,
+            max_enc_tokens: 128,
+            rope_theta: 10_000.0,
+            rms_eps: 1e-6,
+            tie_input_sqrt_scale: true,
+            arena_slots: 2,
+        };
+        let d = cfg.d_model;
+        let kv = cfg.kv_dim();
+        let m = cfg.mlp_dim;
+        let ed = cfg.enc_dim;
+
+        // Zero residual projections so `x_t = sqrt(d) * lm_head[cur_tok]`:
+        // - In `<BOS_PLAN>`: `TOK_BOS_PLAN -> <OP:recall>(1) -> ...` OR `<OP:cortex_stats>(36) -> <END_OP> -> <EOS>`!
+        //   Wait: let's test BOTH `<BOS_PLAN>` (`<OP:cortex_stats>` -> `<END_OP>` -> `<EOS>`) AND
+        //   `<BOS_CHAT>` (`word("status") -> <CITE_0> -> <EOS>`) via orthogonal basis vectors!
+        let mut lm = vec![0.0f32; cfg.vocab_size * d];
+        let set_basis = |lm: &mut [f32], tok: u32, pairs: &[(usize, f32)]| {
+            for &(coord, val) in pairs {
+                lm[(tok as usize) * d + coord] = val;
+            }
+        };
+        // Plan chain: `<BOS_PLAN>`(coord 0) -> `<OP:cortex_stats>`(36, coords 0 & 1) -> `<END_OP>`(coords 1 & 2) -> `<EOS>`(coord 2 & 5)
+        set_basis(&mut lm, TOK_BOS_PLAN, &[(0, 1.0)]);
+        set_basis(&mut lm, TOK_OP_BASE + 36, &[(0, 1.0), (1, 0.9)]);
+        set_basis(&mut lm, TOK_END_OP, &[(1, 1.0), (2, 0.9)]);
+        set_basis(&mut lm, TOK_EOS, &[(2, 1.0), (5, 1.0)]);
+
+        if prefer_abstain_on_chat {
+            set_basis(&mut lm, TOK_BOS_CHAT, &[(10, 1.0)]);
+            set_basis(&mut lm, TOK_ABSTAIN_NO_MATCH, &[(10, 1.0)]);
+        } else {
+            // Chat chain: `<BOS_CHAT>`(e_3) -> `tok 4 ("stats")`(e_3 + e_4) -> `<CITE_0>`(-e_3 + 4*e_4 + e_5) -> `<EOS>`(-2*e_3 - 2*e_4 + 30*e_5)
+            set_basis(&mut lm, TOK_BOS_CHAT, &[(3, 1.0)]);
+            set_basis(&mut lm, 4, &[(3, 1.0), (4, 1.0)]);
+            set_basis(&mut lm, TOK_CITE_BASE, &[(3, -1.0), (4, 4.0), (5, 1.0)]);
+            set_basis(
+                &mut lm,
+                TOK_EOS,
+                &[(2, 1.0), (3, -2.0), (4, -2.0), (5, 30.0)],
+            );
+        }
+
+        let seg = vec![0.0f32; cfg.num_segments * ed];
+        let ones = vec![1.0f32; d];
+        let z_dd = vec![0.0f32; d * d];
+        let z_kvd = vec![0.0f32; kv * d];
+        let z_kved = vec![0.0f32; kv * ed];
+        let z_md = vec![0.0f32; m * d];
+
+        let q8 = pack_safetensors_bytes_to_q8(&st_bytes(&[
+            ("lm_head.weight", &[cfg.vocab_size, d], &lm),
+            ("seg_embeddings.weight", &[cfg.num_segments, ed], &seg),
+            ("final_norm.weight", &[d], &ones),
+            ("layers.0.self_attn_norm.weight", &[d], &ones),
+            ("layers.0.self_attn.q_proj.weight", &[d, d], &z_dd),
+            ("layers.0.self_attn.k_proj.weight", &[kv, d], &z_kvd),
+            ("layers.0.self_attn.v_proj.weight", &[kv, d], &z_kvd),
+            ("layers.0.self_attn.o_proj.weight", &[d, d], &z_dd),
+            ("layers.0.cross_attn_norm.weight", &[d], &ones),
+            ("layers.0.cross_attn.q_proj.weight", &[d, d], &z_dd),
+            ("layers.0.cross_attn.k_proj.weight", &[kv, ed], &z_kved),
+            ("layers.0.cross_attn.v_proj.weight", &[kv, ed], &z_kved),
+            ("layers.0.cross_attn.o_proj.weight", &[d, d], &z_dd),
+            ("layers.0.mlp_norm.weight", &[d], &ones),
+            ("layers.0.mlp.gate_proj.weight", &[m, d], &z_md),
+            ("layers.0.mlp.up_proj.weight", &[m, d], &z_md),
+            ("layers.0.mlp.down_proj.weight", &[d, m], &z_md),
+        ]))
+        .unwrap();
+        BrocaFidDecoder::new(MmapWeights::from_bytes(q8).unwrap(), cfg).unwrap()
+    }
+
+    #[tokio::test]
+    async fn execute_relay_streaming_runs_broca_plan_fid_chat_and_abstention() {
+        assert_eq!(
+            cerebro_infer::BROCA_TOOL_NAMES.as_slice(),
+            ALL_67_TOOL_NAMES.as_slice(),
+            "Broca 67-tool table must match canonical ALL_67_TOOL_NAMES 1-for-1"
+        );
+
+        let dir = TempDir::new().unwrap();
+        let brain = Arc::new(
+            CerebroCortex::new(Config {
+                db_path: dir.path().join("b2_relay.db"),
+                anthropic_key: None,
+                embed_model: "".into(),
+            })
+            .await
+            .unwrap(),
+        );
+        let (bge, _) = make_synthetic_bge_and_wernicke();
+        brain.language_center.install_dedicated_bge(bge);
+        brain
+            .language_center
+            .install_broca(make_synthetic_broca_for_relay(false));
+
+        // 1. `<BOS_PLAN>` standalone routing (`wernicke` absent -> `broca_32m` plans `<OP:cortex_stats>`!):
+        let plan_resp = execute_relay(
+            &brain,
+            RelayRequest {
+                verb: SlmVerb::Ask,
+                input: "please summarize status".into(),
+                hint: None,
+                detail: None,
+                session_id: Some("b2_s1".into()),
+                agent_id: Some("FORGE".into()),
+                confirm: false,
+                confirm_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan_resp.engine, "broca_32m");
+        assert_eq!(plan_resp.ops_executed[0].tool, "cortex_stats");
+
+        // 2. Seed a memory & install a `WernickeRouter` that routes to `recall` (or let `rule_lite` + `Broca` `<BOS_CHAT>` stream!):
+        let saved = brain
+            .remember(
+                "Vagsbygd edge cluster status note for Broca FiD synthesis verification",
+                None,
+                Some(vec!["ops".into()]),
+                Some(0.8),
+                VisibilityScope::for_agent(AgentId("FORGE".into())),
+            )
+            .await
+            .unwrap();
+
+        // Install a Wernicke router biased to `recall` (opcode 1) so Stage 1 recalls `saved` and Stage 2 `Broca` runs `<BOS_CHAT>`!
+        let wc = WernickeConfig {
+            enc_dim: 384,
+            trunk_in_dim: 1216,
+            hidden_dim: 64,
+            mlp_dim: 128,
+            ptr_dim: 64,
+            rms_eps: 1e-6,
+        };
+        let wh = wc.hidden_dim;
+        let mut op_b = vec![0.0f32; WERNICKE_NUM_OPCODES];
+        op_b[1] = 10.0; // `recall`!
+        let w_q8 = pack_safetensors_bytes_to_q8(&st_bytes(&[
+            (
+                "trunk.in_proj.weight",
+                &[wh, 1216],
+                &vec![0.0f32; wh * 1216],
+            ),
+            ("trunk.norm1.weight", &[wh], &vec![1.0f32; wh]),
+            (
+                "trunk.gate_proj.weight",
+                &[128, wh],
+                &vec![0.0f32; 128 * wh],
+            ),
+            ("trunk.up_proj.weight", &[128, wh], &vec![0.0f32; 128 * wh]),
+            (
+                "trunk.down_proj.weight",
+                &[wh, 128],
+                &vec![0.0f32; wh * 128],
+            ),
+            ("trunk.norm2.weight", &[wh], &vec![1.0f32; wh]),
+            (
+                "pointer.tok_proj.weight",
+                &[64, 384],
+                &vec![0.0f32; 64 * 384],
+            ),
+            (
+                "pointer.query_proj.weight",
+                &[WERNICKE_NUM_PTR_SLOTS * 2 * 64, wh],
+                &vec![0.0f32; WERNICKE_NUM_PTR_SLOTS * 2 * 64 * wh],
+            ),
+            (
+                "heads.family.weight",
+                &[WERNICKE_NUM_FAMILIES, wh],
+                &vec![0.0f32; WERNICKE_NUM_FAMILIES * wh],
+            ),
+            ("heads.family.bias", &[WERNICKE_NUM_FAMILIES], &[0.0f32; 8]),
+            (
+                "heads.opcode.weight",
+                &[WERNICKE_NUM_OPCODES, wh],
+                &vec![0.0f32; WERNICKE_NUM_OPCODES * wh],
+            ),
+            ("heads.opcode.bias", &[WERNICKE_NUM_OPCODES], &op_b),
+            ("heads.escalate.weight", &[2, wh], &vec![0.0f32; 2 * wh]),
+            ("heads.escalate.bias", &[2], &[5.0, -5.0]),
+            (
+                "heads.mem_type.weight",
+                &[WERNICKE_NUM_MEM_TYPES, wh],
+                &vec![0.0f32; WERNICKE_NUM_MEM_TYPES * wh],
+            ),
+            (
+                "heads.link_type.weight",
+                &[WERNICKE_NUM_LINK_TYPES, wh],
+                &vec![0.0f32; WERNICKE_NUM_LINK_TYPES * wh],
+            ),
+            (
+                "heads.src_reg.weight",
+                &[WERNICKE_NUM_REG_CODES, wh],
+                &vec![0.0f32; WERNICKE_NUM_REG_CODES * wh],
+            ),
+            (
+                "heads.dst_reg.weight",
+                &[WERNICKE_NUM_REG_CODES, wh],
+                &vec![0.0f32; WERNICKE_NUM_REG_CODES * wh],
+            ),
+            ("heads.salience.weight", &[1, wh], &vec![0.0f32; wh]),
+        ]))
+        .unwrap();
+        brain.language_center.install_wernicke(
+            WernickeRouter::new(MmapWeights::from_bytes(w_q8).unwrap(), wc).unwrap(),
+        );
+
+        let mut events = Vec::new();
+        let chat_resp = execute_relay_streaming(
+            &brain,
+            RelayRequest {
+                verb: SlmVerb::Ask,
+                input: "Vagsbygd cluster status".into(),
+                hint: None,
+                detail: None,
+                session_id: Some("b2_s1".into()),
+                agent_id: Some("FORGE".into()),
+                confirm: false,
+                confirm_id: None,
+            },
+            Arc::new(|| false),
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(chat_resp.engine, "broca_32m");
+        assert_eq!(chat_resp.status, "ok");
+        assert!(
+            chat_resp.answer.contains(&saved.id.0[..8]),
+            "expected grounded [#short_id] citation in '{}'",
+            chat_resp.answer
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, RelayStreamEvent::Plan { .. })));
+        assert!(
+            events
+                .iter()
+                .filter(|e| matches!(e, RelayStreamEvent::Token { .. }))
+                .count()
+                >= 2,
+            "expected incremental token streaming events, got {events:?}"
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, RelayStreamEvent::Citation { .. })));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, RelayStreamEvent::Done { .. })));
+
+        // 3. `<ABSTAIN_NO_MATCH>` in `<BOS_CHAT>` cleanly sets `status = "abstain"`:
+        brain
+            .language_center
+            .install_broca(make_synthetic_broca_for_relay(true));
+        let abs_resp = execute_relay(
+            &brain,
+            RelayRequest {
+                verb: SlmVerb::Ask,
+                input: "Vagsbygd cluster status".into(),
+                hint: None,
+                detail: None,
+                session_id: Some("b2_s1".into()),
+                agent_id: Some("FORGE".into()),
+                confirm: false,
+                confirm_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(abs_resp.engine, "broca_32m");
+        assert_eq!(abs_resp.status, "abstain");
+        assert!(abs_resp.citations.is_empty());
     }
 }

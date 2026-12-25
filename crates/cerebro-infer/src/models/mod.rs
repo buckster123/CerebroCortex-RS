@@ -2,6 +2,8 @@
 
 pub mod audio_jepa;
 pub mod bert;
+pub mod broca;
+pub mod broca_fsm;
 pub mod clip;
 pub mod mts_jepa;
 pub mod vl_jepa;
@@ -14,6 +16,20 @@ pub use audio_jepa::{
 };
 pub use bert::{
     BertActKind, BertConfig, BertJepaEncoder, BertNormKind, BgeSmallEncoder, EncodedTextSequence,
+};
+pub use broca::{
+    BrocaChatOutput, BrocaConfig, BrocaFidDecoder, BrocaPlanOutput, BrocaSegmentKind, FidSegment,
+    BROCA_NUM_SEGMENTS,
+};
+pub use broca_fsm::{
+    format_broca_token, parse_plan_tokens, ActiveRegisterMask, BrocaArgSlot, BrocaSafetyClass,
+    BrocaVerbProfile, ParsedBrocaOp, PlanFsm, PlanFsmState, ToolArgSpec, BGE_WORDPIECE_VOCAB_SIZE,
+    BROCA_LINK_TYPES, BROCA_MAX_CITATIONS, BROCA_MAX_PLAN_OPS, BROCA_MEM_TYPES, BROCA_NUM_ARGS,
+    BROCA_NUM_TOOLS, BROCA_TOOL_NAMES, BROCA_TOOL_SPECS, BROCA_VISIBILITIES, BROCA_VOCAB_SIZE,
+    TOK_ABSTAIN_NO_MATCH, TOK_ARG_BASE, TOK_BOOL_BASE, TOK_BOS_CHAT, TOK_BOS_PLAN, TOK_BTSP,
+    TOK_CITE_BASE, TOK_END_OP, TOK_EOS, TOK_LINKTYPE_BASE, TOK_MEMTYPE_BASE, TOK_OP_BASE,
+    TOK_REG_ACTIVE_EPISODE, TOK_REG_BASE, TOK_REG_INTENT_BASE, TOK_REG_LAST_SAVED, TOK_REG_LITERAL,
+    TOK_REG_RECALL_BASE, TOK_SCHEMATIC, TOK_STATS, TOK_VIS_BASE,
 };
 pub use clip::{
     build_unit_rms_cls_plus_mean_patch, preprocess_clip_patches, ClipConfig, ClipTextConfig,
