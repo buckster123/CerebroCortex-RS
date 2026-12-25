@@ -5,7 +5,7 @@
   "headline": {
     "crates": 6,
     "mcp_tools": 67,
-    "passing_tests": 381,
+    "passing_tests": 382,
     "nano_rss_mb": 23,
     "bge_q8_mib": 45.78,
     "stripped_mcp_mib": 13,

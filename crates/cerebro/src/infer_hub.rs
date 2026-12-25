@@ -26,6 +26,28 @@ use cerebro_infer::{
 
 const HF_BGE_BASE: &str = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main";
 const HF_CLIP_BASE: &str = "https://huggingface.co/openai/clip-vit-base-patch32/resolve/main";
+pub const HF_CEREBRO_MODELS_BASE: &str =
+    "https://huggingface.co/buckmazzta/cerebro-models/resolve/main";
+
+/// Resolve canonical subfolder inside `buckmazzta/cerebro-models` for official Platonic text tiers.
+pub fn resolve_platonic_text_subdir(requested_model: &str) -> Option<&'static str> {
+    match requested_model.trim() {
+        "cerebro-platonic-text-33m"
+        | "buckmazzta/cerebro-models/cerebro-platonic-text-33m"
+        | "buckmazzta/cerebro-platonic-text-33m" => Some("cerebro-platonic-text-33m"),
+        "cerebro-platonic-text-109m"
+        | "buckmazzta/cerebro-models/cerebro-platonic-text-109m"
+        | "buckmazzta/cerebro-platonic-text-109m" => Some("cerebro-platonic-text-109m"),
+        _ => None,
+    }
+}
+
+fn auto_fetch_cerebro_models_enabled() -> bool {
+    std::env::var("CEREBRO_AUTO_FETCH_MODELS")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
 
 /// Resolve the local model cache root (`CEREBRO_MODEL_DIR` -> `FASTEMBED_CACHE_DIR` -> `~/.cache/cerebro-models`).
 pub fn model_cache_root() -> PathBuf {
@@ -83,6 +105,60 @@ pub async fn load_bge_small_encoder(requested_model: &str) -> Result<BgeSmallEnc
         })
         .await
         .context("Foundry BertJepaEncoder init join failed")?;
+    }
+
+    if let Some(plat_subdir) = resolve_platonic_text_subdir(requested_model) {
+        let model_dir = model_cache_root().join(plat_subdir);
+        let local_candidates = discover_cerebro_models_subdir(&model_dir, plat_subdir);
+        if let (Some(q8_src), Some(tok_src)) = (
+            find_file_in_dirs(&local_candidates, "model.q8.safetensors"),
+            find_file_in_dirs(&local_candidates, "tokenizer.json"),
+        ) {
+            let snap_dir = q8_src
+                .parent()
+                .filter(|p| p.join("tokenizer.json").is_file())
+                .map(Path::to_path_buf);
+            if let Some(dir) = snap_dir {
+                return tokio::task::spawn_blocking(move || {
+                    Ok(BgeSmallEncoder::from_dir_with_matryoshka(
+                        &dir,
+                        Some(crate::config::EMBEDDING_DIM),
+                    )?)
+                })
+                .await
+                .context("Foundry HF snapshot BertJepaEncoder init join failed")?;
+            }
+            std::fs::create_dir_all(&model_dir)?;
+            if !model_dir.join("tokenizer.json").is_file() {
+                std::fs::copy(&tok_src, model_dir.join("tokenizer.json"))?;
+            }
+            if !model_dir.join("model.q8.safetensors").is_file() {
+                std::fs::copy(&q8_src, model_dir.join("model.q8.safetensors"))?;
+            }
+        } else {
+            std::fs::create_dir_all(&model_dir).with_context(|| {
+                format!("creating Platonic model cache dir {}", model_dir.display())
+            })?;
+            for asset in [
+                "foundry_meta.json",
+                "tokenizer.json",
+                "model.q8.safetensors",
+            ] {
+                download_file_atomic(
+                    &format!("{HF_CEREBRO_MODELS_BASE}/{plat_subdir}/{asset}"),
+                    &model_dir.join(asset),
+                )
+                .await?;
+            }
+        }
+        return tokio::task::spawn_blocking(move || {
+            Ok(BgeSmallEncoder::from_dir_with_matryoshka(
+                &model_dir,
+                Some(crate::config::EMBEDDING_DIM),
+            )?)
+        })
+        .await
+        .context("Fetched Platonic BertJepaEncoder init join failed")?;
     }
 
     if requested_model != "BAAI/bge-small-en-v1.5" {
@@ -329,6 +405,7 @@ pub async fn load_optional_audio_jepa_encoder() -> Result<Option<AudioJepaEncode
         root.join("audio_jepa_v1.safetensors"),
     ];
 
+    let hf_snaps = discover_cerebro_models_subdir(&subdir, "audio-jepa-v1");
     let resolved_weights = if let Some(exp) = explicit {
         if !exp.is_file() {
             return Err(anyhow!(
@@ -339,6 +416,10 @@ pub async fn load_optional_audio_jepa_encoder() -> Result<Option<AudioJepaEncode
         exp
     } else if precision == PrecisionMode::Q8_0 && q8_cand.is_file() {
         q8_cand
+    } else if precision == PrecisionMode::Q8_0
+        && find_file_in_dirs(&hf_snaps, "model.q8.safetensors").is_some()
+    {
+        find_file_in_dirs(&hf_snaps, "model.q8.safetensors").expect("checked above")
     } else if let Some(raw_src) = raw_cands.into_iter().find(|p| p.is_file()) {
         if precision == PrecisionMode::Q8_0 {
             std::fs::create_dir_all(&subdir)?;
@@ -352,6 +433,19 @@ pub async fn load_optional_audio_jepa_encoder() -> Result<Option<AudioJepaEncode
         } else {
             raw_src
         }
+    } else if precision == PrecisionMode::Q8_0 && auto_fetch_cerebro_models_enabled() {
+        std::fs::create_dir_all(&subdir)?;
+        let _ = download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/audio-jepa-v1/foundry_meta.json"),
+            &subdir.join("foundry_meta.json"),
+        )
+        .await;
+        download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/audio-jepa-v1/model.q8.safetensors"),
+            &q8_cand,
+        )
+        .await?;
+        q8_cand
     } else {
         return Ok(None);
     };
@@ -389,6 +483,7 @@ pub async fn load_optional_mts_jepa_encoder() -> Result<Option<MtsJepaEncoder>> 
         root.join("mts_jepa_v1.safetensors"),
     ];
 
+    let hf_snaps = discover_cerebro_models_subdir(&subdir, "mts-jepa-v1");
     let resolved_weights = if let Some(exp) = explicit {
         if !exp.is_file() {
             return Err(anyhow!(
@@ -399,6 +494,10 @@ pub async fn load_optional_mts_jepa_encoder() -> Result<Option<MtsJepaEncoder>> 
         exp
     } else if precision == PrecisionMode::Q8_0 && q8_cand.is_file() {
         q8_cand
+    } else if precision == PrecisionMode::Q8_0
+        && find_file_in_dirs(&hf_snaps, "model.q8.safetensors").is_some()
+    {
+        find_file_in_dirs(&hf_snaps, "model.q8.safetensors").expect("checked above")
     } else if let Some(raw_src) = raw_cands.into_iter().find(|p| p.is_file()) {
         if precision == PrecisionMode::Q8_0 {
             std::fs::create_dir_all(&subdir)?;
@@ -412,6 +511,19 @@ pub async fn load_optional_mts_jepa_encoder() -> Result<Option<MtsJepaEncoder>> 
         } else {
             raw_src
         }
+    } else if precision == PrecisionMode::Q8_0 && auto_fetch_cerebro_models_enabled() {
+        std::fs::create_dir_all(&subdir)?;
+        let _ = download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/mts-jepa-v1/foundry_meta.json"),
+            &subdir.join("foundry_meta.json"),
+        )
+        .await;
+        download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/mts-jepa-v1/model.q8.safetensors"),
+            &q8_cand,
+        )
+        .await?;
+        q8_cand
     } else {
         return Ok(None);
     };
@@ -494,6 +606,16 @@ fn discover_clip_local_dirs(primary: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+fn discover_cerebro_models_subdir(primary: &Path, subdir: &str) -> Vec<PathBuf> {
+    let mut dirs = vec![primary.to_path_buf()];
+    collect_hf_snapshots(
+        "models--buckmazzta--cerebro-models",
+        Some(subdir),
+        &mut dirs,
+    );
+    dirs
+}
+
 fn find_file_in_dirs(dirs: &[PathBuf], filename: &str) -> Option<PathBuf> {
     for d in dirs {
         let cand = d.join(filename);
@@ -544,4 +666,31 @@ async fn download_file_atomic(url: &str, dest: &Path) -> Result<()> {
     std::fs::rename(&tmp, dest)
         .with_context(|| format!("renaming {} -> {}", tmp.display(), dest.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_official_platonic_text_model_aliases() {
+        assert_eq!(
+            resolve_platonic_text_subdir("cerebro-platonic-text-33m"),
+            Some("cerebro-platonic-text-33m")
+        );
+        assert_eq!(
+            resolve_platonic_text_subdir("buckmazzta/cerebro-models/cerebro-platonic-text-33m"),
+            Some("cerebro-platonic-text-33m")
+        );
+        assert_eq!(
+            resolve_platonic_text_subdir("buckmazzta/cerebro-platonic-text-109m"),
+            Some("cerebro-platonic-text-109m")
+        );
+        assert_eq!(
+            resolve_platonic_text_subdir("  buckmazzta/cerebro-models/cerebro-platonic-text-109m "),
+            Some("cerebro-platonic-text-109m")
+        );
+        assert_eq!(resolve_platonic_text_subdir("BAAI/bge-small-en-v1.5"), None);
+        assert_eq!(resolve_platonic_text_subdir("/custom/local/path"), None);
+    }
 }

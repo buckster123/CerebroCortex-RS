@@ -96,7 +96,7 @@ CerebroCortex-RS/
 │   │   │   ├── config.rs             # Tunable cognitive constants + BrainTier + env config
 │   │   │   ├── cortex.rs             # CerebroCortex coordinator + RecallTrace + 384d/512d/1536d vision search
 │   │   │   ├── bootstrap.rs          # Read-only ownership-prioritized cognitive_bootstrap (IT/PT router)
-│   │   │   ├── infer_hub.rs          # Offline $HF_HOME discovery + rustls-tls cache fetcher & atomic Q8 packer
+│   │   │   ├── infer_hub.rs          # Offline $HF_HOME discovery + rustls-tls fetcher (BAAI/CLIP + buckmazzta/cerebro-models)
 │   │   │   ├── llm.rs                # Unified LLM client (Gemini v1beta SSE, OpenAI-compat/ApexRouter, Anthropic, Ollama)
 │   │   │   ├── ingest.rs             # 9-format ingest_file pipeline (text/html/md/json/csv/pdf/image/wav/mts)
 │   │   │   ├── vision.rs             # Tiered VLM captioning + pure-Rust CLIP (512d & 1536d Platonic) & 384d VL-JEPA
@@ -185,7 +185,7 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
    - **Sleep cavity contraction & simplex shielding (`T1`, `T3`):** Target-wedge cavity scanning detects unconed 1D diamonds, 3-cycles, and 2D octahedral cavities; Dream Exec #3 Pass (c) synthesizes self-terminating `Schematic` source-cones (`S --DerivedFrom(0.7)--> B`), Exec #8 mints opposite-pole REM chords, Exec #7 splits nascent-spine TTL by triangle shielding (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded) and prunes stale `<= 0.40` `Semantic` maximal 1-simplex weeds (`D5` owner-guarded), and `GraphStore::generation` caches `/stats.topology`.
 6. **Omni-modal 5-column Platonic hub & closed-form Stiefel bridges (`jepa/procrustes.rs`, `jepa/sinkhorn.rs`, `D19`):**
    - **Five cortical columns, one `vec0` hub:** `Text` (`BgeSmallEncoder` `384d` or Matryoshka `BertJepaEncoder` `384d ⊂ 768d`), `Vision` (`1536d` independent unit-RMS `[CLS ; mean_patch]` tap + 8-frame nuisance-canceling burst), `Audio` (`384d` `AudioJepaEncoder` `16 kHz` `.wav` log-mel `16×16` ViT), `Soma` (`256d` `RevIN` `MtsJepaEncoder` + acute `L3` BTSP hazard plateau), and `Action` (`cerebellum_v1`).
-   - **Closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT:** Pure-Rust tall `f64` One-Sided Jacobi Thin SVD solves $Q^\star = \arg\min_{Q \in \mathcal{V}_d(\mathbb{R}^D)} \|Z_{\text{mod}} Q - Z_{\text{hub}}\|_F^2$ with exact isometric columns ($Q^\top Q = I_d$, $\|Q^\top Q - I\|_F < 10^{-6}$), persisted cone means $(\mu_{\text{in}}, \mu_{\text{out}})$, analytical matched decoder noise $\sigma = \sqrt{\max(0, 2 - 2\bar{c})}$, and 25-step log-domain Sinkhorn OT unpaired refinement (`CJEP` `arch_version = 4` in `vision_bridge_v1`, `audio_bridge_v1`, and `soma_bridge_v1`, exposed via `/stats.platonic`).
+   - **Closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT:** Pure-Rust tall `f64` One-Sided Jacobi Thin SVD solves $Q^\star = \arg\min_{Q \in \mathcal{V}_d(\mathbb{R}^D)} \|Z_{\text{mod}} Q - Z_{\text{hub}}\|_F^2$ with exact isometric columns ($Q^\top Q = I_d$, $\|Q^\top Q - I\|_F < 10^{-6}$), persisted cone means $(\mu_{\text{in}}, \mu_{\text{out}})$, analytical matched decoder noise $\sigma = \sqrt{\max(\bar{c}, 0.05)^{-2} - 1}$, and 25-step log-domain Sinkhorn OT unpaired refinement (`CJEP` `arch_version = 4` in `vision_bridge_v1`, `audio_bridge_v1`, and `soma_bridge_v1`, published in [`buckmazzta/cerebro-models`](https://huggingface.co/buckmazzta/cerebro-models) and exposed via `/stats.platonic`).
 
 ---
 
