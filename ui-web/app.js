@@ -1282,10 +1282,11 @@ boot().then(() => {
     document.getElementById('query').value = q;
     runRecall();
   }
-  /* ?open=settings|compose — deep-link a drawer (docs, demos, captures) */
+  /* ?open=settings|compose|ask — deep-link a drawer (docs, demos, captures) */
   const open = urlParams.get('open');
   if (open === 'settings') { settingsEl.classList.add('open'); refreshTrash(); }
   if (open === 'compose') composeEl.classList.add('open');
+  if (open === 'ask') openAskDrawer(true);
   /* ?proj=<days> — deep-link a time-lapse projection (U6; docs, captures) */
   const proj = parseInt(urlParams.get('proj') || '0', 10);
   if (proj > 0) {
@@ -1293,4 +1294,337 @@ boot().then(() => {
     if (projSlider) projSlider.value = Math.min(proj, 365);
     applyProjection(Math.min(proj, 365));
   }
+});
+
+/* ============================================================
+   Ask Cortex Streaming Console Drawer (Slice B3, CHARTER D20)
+   - Streams POST /api/chat SSE via fetch() ReadableStream
+     (carrying Bearer token + X-Cerebro-Request: 1 CSRF header)
+   - Enforces Ask (Read-Only) vs. Command (Read/Write) toggle
+   - Binds Guarded confirm_id previews & clickable [#id] citations
+   ============================================================ */
+const askDrawer = document.getElementById('ask-drawer');
+const askBtn = document.getElementById('ask-btn');
+const askLog = document.getElementById('ask-log');
+const askForm = document.getElementById('ask-form');
+const askInput = document.getElementById('ask-input');
+const askSendBtn = document.getElementById('ask-send');
+const askStopBtn = document.getElementById('ask-stop');
+const askBadge = document.getElementById('ask-engine-badge');
+const askModeAskBtn = document.getElementById('ask-mode-ask');
+const askModeCmdBtn = document.getElementById('ask-mode-cmd');
+
+let askMode = 'ask';
+let askAbort = null;
+let askSessionId = sessionStorage.getItem('lucida-ask-sid') ||
+  ('lucida_' + Math.random().toString(36).slice(2, 10));
+sessionStorage.setItem('lucida-ask-sid', askSessionId);
+
+function formatEngineBadge(eng) {
+  if (eng === 'broca_32m') return 'BROCA · 32M';
+  if (eng === 'wernicke_1.5m') return 'WERNICKE · 1.5M';
+  return 'RULE-LITE';
+}
+
+function refreshAskEngineBadge() {
+  api('/stats').then(st => {
+    const eng = st && st.language_center && st.language_center.active_engine;
+    if (eng && askBadge) askBadge.textContent = formatEngineBadge(eng);
+  }).catch(() => {});
+}
+
+function openAskDrawer(show) {
+  const next = show !== undefined ? show : !askDrawer.classList.contains('open');
+  askDrawer.classList.toggle('open', next);
+  askBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+  if (next) {
+    refreshAskEngineBadge();
+    setTimeout(() => askInput.focus(), 20);
+  }
+}
+
+askBtn.addEventListener('click', () => openAskDrawer());
+document.getElementById('ask-close').addEventListener('click', () => openAskDrawer(false));
+
+function setAskMode(mode) {
+  askMode = mode === 'command' ? 'command' : 'ask';
+  askModeAskBtn.setAttribute('aria-pressed', askMode === 'ask' ? 'true' : 'false');
+  askModeCmdBtn.setAttribute('aria-pressed', askMode === 'command' ? 'true' : 'false');
+  askInput.placeholder = askMode === 'command'
+    ? 'Command Cortex (save, link that to #1, start episode)…'
+    : 'Ask Cortex (read-only)…';
+}
+askModeAskBtn.addEventListener('click', () => setAskMode('ask'));
+askModeCmdBtn.addEventListener('click', () => setAskMode('command'));
+
+document.getElementById('ask-reset').addEventListener('click', () => {
+  if (askAbort) { askAbort.abort(); askAbort = null; }
+  askSessionId = 'lucida_' + Math.random().toString(36).slice(2, 10);
+  sessionStorage.setItem('lucida-ask-sid', askSessionId);
+  askLog.innerHTML = '<div class="ask-empty">Session registers reset. Ask in <b>ASK · READ-ONLY</b> or switch to <b>COMMAND · R/W</b>.</div>';
+});
+
+function resolveNodeIdxByIdOrPrefix(memId) {
+  if (!memId) return -1;
+  const exact = byId.get(memId);
+  if (exact !== undefined && nodes[exact] && !nodes[exact].trashed) return exact;
+  const clean = memId.replace(/^#/, '').toLowerCase();
+  for (let i = 0; i < nodes.length; i++) {
+    if (!nodes[i].trashed && nodes[i].id.toLowerCase().startsWith(clean)) return i;
+  }
+  return -1;
+}
+
+async function focusCitedMemory(memId) {
+  let idx = resolveNodeIdxByIdOrPrefix(memId);
+  if (idx < 0) {
+    await boot();
+    idx = resolveNodeIdxByIdOrPrefix(memId);
+  }
+  if (idx >= 0) {
+    selectNode(idx);
+  }
+}
+
+function renderAnswerWithInlineRefs(container, text) {
+  container.innerHTML = '';
+  const re = /`?\[#([0-9a-fA-F-]{6,36})\]`?/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) {
+      container.appendChild(document.createTextNode(text.slice(last, m.index)));
+    }
+    const refId = m[1];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ask-inline-ref';
+    btn.textContent = '#' + refId.slice(0, 8);
+    btn.title = 'Focus memory ' + refId + ' in Atlas';
+    btn.addEventListener('click', () => focusCitedMemory(refId));
+    container.appendChild(btn);
+    last = re.lastIndex;
+  }
+  if (last < text.length) {
+    container.appendChild(document.createTextNode(text.slice(last)));
+  }
+}
+
+function setAskBusy(busy) {
+  askSendBtn.hidden = busy;
+  askStopBtn.hidden = !busy;
+  askInput.disabled = busy;
+}
+
+askStopBtn.addEventListener('click', () => {
+  if (askAbort) {
+    askAbort.abort();
+    askAbort = null;
+  }
+});
+
+async function streamAskTurn(payload, userLabel) {
+  const emptyHint = askLog.querySelector('.ask-empty');
+  if (emptyHint) emptyHint.remove();
+
+  if (userLabel) {
+    const u = document.createElement('div');
+    u.className = 'ask-turn-user';
+    u.textContent = userLabel;
+    askLog.appendChild(u);
+  }
+
+  const bot = document.createElement('div');
+  bot.className = 'ask-turn-bot';
+  const opsEl = document.createElement('div');
+  opsEl.className = 'ask-ops';
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'ask-body';
+  bodyEl.textContent = '…';
+  const citesEl = document.createElement('div');
+  citesEl.className = 'ask-cites';
+  bot.append(opsEl, bodyEl, citesEl);
+  askLog.appendChild(bot);
+  askLog.scrollTop = askLog.scrollHeight;
+
+  const ctrl = new AbortController();
+  askAbort = ctrl;
+  setAskBusy(true);
+
+  let rawAnswer = '';
+  let sawMutation = false;
+  const seenCites = new Set();
+
+  const addCiteChip = (chip) => {
+    if (!chip || !chip.id || seenCites.has(chip.id)) return;
+    seenCites.add(chip.id);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ask-cite';
+    const dot = document.createElement('i');
+    dot.style.background = TYPE_COLOR[chip.memory_type] || FALLBACK_COLOR;
+    const lbl = document.createElement('span');
+    lbl.textContent = '#' + chip.id.slice(0, 8) + ' · ' + (chip.memory_type || 'memory');
+    b.title = chip.preview || chip.id;
+    b.append(dot, lbl);
+    b.addEventListener('click', () => focusCitedMemory(chip.id));
+    citesEl.appendChild(b);
+  };
+
+  try {
+    const headers = Object.assign(
+      { 'Content-Type': 'application/json', 'X-Cerebro-Request': '1' },
+      TOKEN ? { 'Authorization': 'Bearer ' + TOKEN } : {},
+      AGENT ? { 'X-Agent-Id': AGENT } : {},
+    );
+    const resp = await fetch('/api/chat', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    if (resp.status === 401) {
+      notice('Unauthorized. Enter your API token in <b>⚙ Settings → AUTH</b>.');
+      throw new Error('unauthorized (401)');
+    }
+    if (!resp.ok || !resp.body) {
+      let msg = '/api/chat → ' + resp.status;
+      try { const j = await resp.json(); if (j && j.error) msg = j.error; } catch {}
+      throw new Error(msg);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+
+    const handleSseBlock = (block) => {
+      if (!block.trim()) return;
+      let evName = 'message';
+      const dataLines = [];
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith('event:')) evName = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      }
+      if (!dataLines.length) return;
+      let data;
+      try { data = JSON.parse(dataLines.join('\n')); } catch { return; }
+
+      if (evName === 'plan') {
+        if (data.engine && askBadge) askBadge.textContent = formatEngineBadge(data.engine);
+        opsEl.innerHTML = '';
+        for (const op of (data.ops || [])) {
+          const pill = document.createElement('span');
+          pill.className = 'ask-op';
+          pill.textContent = op.tool;
+          opsEl.appendChild(pill);
+        }
+      } else if (evName === 'token') {
+        rawAnswer += (data.text || '');
+        renderAnswerWithInlineRefs(bodyEl, rawAnswer);
+      } else if (evName === 'citation') {
+        addCiteChip(data);
+      } else if (evName === 'confirm_required') {
+        const p = data.pending || {};
+        bodyEl.textContent = '';
+        const box = document.createElement('div');
+        box.className = 'ask-confirm-box';
+        const txt = document.createElement('div');
+        txt.textContent = p.summary || data.answer || 'Guarded operation requires confirmation.';
+        const row = document.createElement('div');
+        row.className = 'ask-confirm-actions';
+        const yes = document.createElement('button');
+        yes.type = 'button';
+        yes.className = 'ask-confirm-yes';
+        yes.textContent = 'CONFIRM · #' + (p.confirm_id || '');
+        const no = document.createElement('button');
+        no.type = 'button';
+        no.className = 'ask-confirm-no';
+        no.textContent = 'CANCEL';
+        yes.addEventListener('click', () => {
+          yes.disabled = true; no.disabled = true;
+          streamAskTurn({
+            mode: 'command',
+            input: 'confirm',
+            confirm: true,
+            confirm_id: p.confirm_id,
+            session_id: askSessionId,
+            agent_id: AGENT || undefined,
+          }, '✓ Confirm #' + (p.confirm_id || ''));
+        });
+        no.addEventListener('click', () => {
+          yes.disabled = true; no.disabled = true;
+          streamAskTurn({
+            mode: 'command',
+            input: 'cancel',
+            session_id: askSessionId,
+            agent_id: AGENT || undefined,
+          }, '✕ Cancel');
+        });
+        row.append(yes, no);
+        box.append(txt, row);
+        bot.appendChild(box);
+      } else if (evName === 'done') {
+        if (data.engine && askBadge) askBadge.textContent = formatEngineBadge(data.engine);
+        if (Array.isArray(data.ops_executed) && data.ops_executed.length) {
+          opsEl.innerHTML = '';
+          for (const op of data.ops_executed) {
+            const pill = document.createElement('span');
+            const tier = op.tier || 'read';
+            if (tier !== 'read') sawMutation = true;
+            pill.className = 'ask-op ' + tier;
+            pill.textContent = op.tool + ' · ' + tier + ' · ' + (op.duration_ms ?? 0).toFixed(1) + 'ms';
+            opsEl.appendChild(pill);
+          }
+        }
+        if (!rawAnswer && data.answer && data.status !== 'confirm_required') {
+          rawAnswer = data.answer;
+          renderAnswerWithInlineRefs(bodyEl, rawAnswer);
+        }
+        for (const c of (data.citations || [])) addCiteChip(c);
+      } else if (evName === 'error') {
+        bodyEl.className = 'ask-body err';
+        bodyEl.textContent = data.error || 'relay error';
+      }
+      askLog.scrollTop = askLog.scrollHeight;
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let sep;
+      while ((sep = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        handleSseBlock(block);
+      }
+    }
+    if (buf.trim()) handleSseBlock(buf);
+    if (sawMutation) boot();
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      rawAnswer = (rawAnswer ? rawAnswer + ' ' : '') + '[stopped]';
+      renderAnswerWithInlineRefs(bodyEl, rawAnswer);
+    } else {
+      bodyEl.className = 'ask-body err';
+      bodyEl.textContent = e.message || String(e);
+    }
+  } finally {
+    askAbort = null;
+    setAskBusy(false);
+    askInput.focus();
+  }
+}
+
+askForm.addEventListener('submit', e => {
+  e.preventDefault();
+  const msg = askInput.value.trim();
+  if (!msg || askAbort) return;
+  askInput.value = '';
+  streamAskTurn({
+    mode: askMode,
+    input: msg,
+    session_id: askSessionId,
+    agent_id: AGENT || undefined,
+  }, msg);
 });

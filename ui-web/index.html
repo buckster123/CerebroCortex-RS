@@ -29,6 +29,7 @@
     <button id="recall-btn" title="Recall through the real pipeline">RECALL</button>
   </div>
   <button id="compose-btn" title="Store a new memory through the real pipeline">+ NEW</button>
+  <button id="ask-btn" title="Ask Cortex — natural-language read & command console">ASK CORTEX</button>
   <span id="agent-chip" title="Visibility scope (set ?agent=NAME in the URL)"></span>
   <button id="settings-btn" aria-label="Settings" title="Settings">⚙</button>
 </header>
@@ -217,6 +218,27 @@
     <button id="c-store">STORE</button>
     <span id="c-status"></span>
   </div>
+</aside>
+
+<aside id="ask-drawer" aria-label="Ask Cortex console">
+  <div class="ask-head">
+    <h2>ASK CORTEX</h2>
+    <span id="ask-engine-badge" class="ask-badge" title="Active onboard language center engine">RULE-LITE</span>
+    <button id="ask-reset" class="ask-mini-btn" title="Reset session registers & clear transcript">CLEAR</button>
+    <button id="ask-close" aria-label="Close Ask Cortex">✕</button>
+  </div>
+  <div class="ask-modes" role="group" aria-label="Execution mode">
+    <button type="button" id="ask-mode-ask" data-mode="ask" aria-pressed="true" title="Strict zero-write read firewall">ASK · READ-ONLY</button>
+    <button type="button" id="ask-mode-cmd" data-mode="command" aria-pressed="false" title="Read/Write command mode (Guarded ops preview with confirm_id)">COMMAND · R/W</button>
+  </div>
+  <div id="ask-log" aria-live="polite">
+    <div class="ask-empty">Ask questions over your memories in <b>ASK · READ-ONLY</b>, or switch to <b>COMMAND · R/W</b> to save notes, link stars (<code>link that to #1</code>), and run guarded maintenance with preview confirmation.</div>
+  </div>
+  <form id="ask-form" autocomplete="off">
+    <input id="ask-input" placeholder="Ask Cortex (read-only)…" aria-label="Ask Cortex message">
+    <button type="submit" id="ask-send">SEND</button>
+    <button type="button" id="ask-stop" class="danger" hidden>STOP</button>
+  </form>
 </aside>
 
 <div id="notice" hidden></div>

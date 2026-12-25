@@ -283,11 +283,31 @@ impl CerebroCortex {
             .cached_topology_stats(scope, self.topo_config.enabled)
             .await?;
         let platonic = self.build_platonic_telemetry(&snap, round3);
+        let language_center = self.build_language_center_telemetry();
         if let Some(root) = v.as_object_mut() {
             root.insert("topology".into(), topo);
             root.insert("platonic".into(), platonic);
+            root.insert("language_center".into(), language_center);
         }
         Ok(v)
+    }
+
+    fn build_language_center_telemetry(&self) -> serde_json::Value {
+        let (wernicke_loaded, broca_loaded, decode_permits) = self.language_center.loaded_flags();
+        let active_engine = if broca_loaded {
+            "broca_32m"
+        } else if wernicke_loaded {
+            "wernicke_1.5m"
+        } else {
+            "rule_lite"
+        };
+        serde_json::json!({
+            "active_engine": active_engine,
+            "wernicke_loaded": wernicke_loaded,
+            "broca_loaded": broca_loaded,
+            "decode_permits": decode_permits,
+            "active_sessions": self.relay_sessions.active_count(),
+        })
     }
 
     fn build_platonic_telemetry(

@@ -1804,6 +1804,222 @@ async fn dream_status(State(brain): State<Brain>) -> AppResult {
 }
 
 // ---------------------------------------------------------------------------
+// Language Center Relay & Streaming SSE Chat (`Slice B3`, `CHARTER.md` `D20`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct ApiRelayHttpReq {
+    /// `"ask"` (default, strict read-only), `"save"` (read/write), or `"command"` / `"act"`.
+    mode: Option<String>,
+    verb: Option<String>,
+    input: Option<String>,
+    message: Option<String>,
+    hint: Option<String>,
+    detail: Option<String>,
+    session_id: Option<String>,
+    agent_id: Option<String>,
+    #[serde(default)]
+    confirm: bool,
+    confirm_id: Option<String>,
+}
+
+impl ApiRelayHttpReq {
+    fn into_relay_request(
+        self,
+        header_agent_id: Option<String>,
+    ) -> Result<cerebro::relay::RelayRequest, ApiError> {
+        let raw_mode = self
+            .verb
+            .as_deref()
+            .or(self.mode.as_deref())
+            .unwrap_or("ask")
+            .trim()
+            .to_ascii_lowercase();
+        let verb = match raw_mode.as_str() {
+            "" | "ask" | "read" | "read_only" | "readonly" => cerebro::relay::SlmVerb::Ask,
+            "save" => cerebro::relay::SlmVerb::Save,
+            "act" | "command" | "cmd" | "write" => cerebro::relay::SlmVerb::Act,
+            other => {
+                return Err(ApiError::bad_request(format!(
+                    "unknown relay mode '{other}' (expected ask|save|command|act)"
+                )));
+            }
+        };
+        let input = self
+            .input
+            .or(self.message)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if input.is_empty() && !self.confirm {
+            return Err(ApiError::bad_request(
+                "input (or message) must not be empty",
+            ));
+        }
+        let effective_input = if input.is_empty() && self.confirm {
+            "confirm".to_string()
+        } else {
+            input
+        };
+        let agent_id = self
+            .agent_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or(header_agent_id);
+        Ok(cerebro::relay::RelayRequest {
+            verb,
+            input: effective_input,
+            hint: self.hint,
+            detail: self.detail,
+            session_id: self.session_id,
+            agent_id,
+            confirm: self.confirm,
+            confirm_id: self.confirm_id,
+        })
+    }
+}
+
+fn extract_agent_header(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get("x-agent-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+async fn audit_relay_mutations(
+    brain: &Brain,
+    agent_id: Option<&str>,
+    resp: &cerebro::relay::RelayResponse,
+) {
+    let first_cite = resp.citations.first().map(|c| c.id.as_str());
+    for op in &resp.ops_executed {
+        if op.tier != cerebro::ops::ToolSafetyTier::Read {
+            audit(
+                brain,
+                agent_id,
+                &op.tool,
+                first_cite,
+                Some(&format!("via language_center ({})", resp.engine)),
+            )
+            .await;
+        }
+    }
+}
+
+// POST /api/relay — non-streaming structured JSON relay
+async fn api_relay(
+    State(brain): State<Brain>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ApiRelayHttpReq>,
+) -> Result<Json<cerebro::relay::RelayResponse>, ApiError> {
+    let req = body.into_relay_request(extract_agent_header(&headers))?;
+    let agent = req.agent_id.clone();
+    let resp = cerebro::relay::execute_relay(&brain, req)
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("firewall") || msg.contains("confirm") {
+                ApiError::forbidden(msg)
+            } else {
+                ApiError::bad_request(msg)
+            }
+        })?;
+    audit_relay_mutations(&brain, agent.as_deref(), &resp).await;
+    Ok(Json(resp))
+}
+
+struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+// POST /api/chat — chunked SSE stream (`event: plan|token|citation|confirm_required|done|error`)
+// with immediate per-token disconnect cancellation (`MSG-034` #5).
+async fn api_chat_sse(
+    State(brain): State<Brain>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ApiRelayHttpReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let req = body.into_relay_request(extract_agent_header(&headers))?;
+    let agent = req.agent_id.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_for_drop = CancelOnDrop(Arc::clone(&cancelled));
+    let (tx, mut rx) =
+        tokio::sync::mpsc::unbounded_channel::<Result<cerebro::relay::RelayStreamEvent, String>>();
+
+    let tx_events = tx.clone();
+    let cancel_flag = Arc::clone(&cancelled);
+    let cancel_cb: Arc<dyn Fn() -> bool + Send + Sync> =
+        Arc::new(move || cancel_flag.load(Ordering::Relaxed) || tx_events.is_closed());
+
+    tokio::spawn(async move {
+        let tx_inner = tx.clone();
+        let res = cerebro::relay::execute_relay_streaming(&brain, req, cancel_cb, move |ev| {
+            let _ = tx_inner.send(Ok(ev));
+        })
+        .await;
+        match res {
+            Ok(resp) => {
+                audit_relay_mutations(&brain, agent.as_deref(), &resp).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e.to_string()));
+            }
+        }
+    });
+
+    let stream = async_stream::stream! {
+        let _drop_guard = cancel_for_drop;
+        while let Some(item) = rx.recv().await {
+            let ev = match item {
+                Ok(cerebro::relay::RelayStreamEvent::Plan { engine, ops }) => {
+                    let payload = serde_json::to_string(&json!({ "engine": engine, "ops": ops }))
+                        .unwrap_or_else(|_| "{}".into());
+                    Event::default().event("plan").data(payload)
+                }
+                Ok(cerebro::relay::RelayStreamEvent::Token { text }) => {
+                    let payload = serde_json::to_string(&json!({ "text": text }))
+                        .unwrap_or_else(|_| "{}".into());
+                    Event::default().event("token").data(payload)
+                }
+                Ok(cerebro::relay::RelayStreamEvent::Citation { chip }) => {
+                    let payload = serde_json::to_string(&chip).unwrap_or_else(|_| "{}".into());
+                    Event::default().event("citation").data(payload)
+                }
+                Ok(cerebro::relay::RelayStreamEvent::ConfirmRequired { pending, answer }) => {
+                    let payload = serde_json::to_string(&json!({
+                        "pending": pending,
+                        "answer": answer,
+                    }))
+                        .unwrap_or_else(|_| "{}".into());
+                    Event::default().event("confirm_required").data(payload)
+                }
+                Ok(cerebro::relay::RelayStreamEvent::Done { response }) => {
+                    let payload = serde_json::to_string(&response).unwrap_or_else(|_| "{}".into());
+                    Event::default().event("done").data(payload)
+                }
+                Err(err_msg) => {
+                    let payload = serde_json::to_string(&json!({ "error": err_msg }))
+                        .unwrap_or_else(|_| "{}".into());
+                    Event::default().event("error").data(payload)
+                }
+            };
+            yield Ok::<_, std::convert::Infallible>(ev);
+        }
+    };
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
@@ -1904,6 +2120,9 @@ fn build_router(brain: Brain) -> Router {
         .route("/dream/run", post(dream_run))
         .route("/dream/status", get(dream_status))
         .route("/dream/reports", get(dream_reports))
+        // Language Center Relay & SSE Chat (`Slice B3`, `CHARTER.md` `D20`)
+        .route("/api/relay", post(api_relay))
+        .route("/api/chat", post(api_chat_sse))
         .with_state(brain)
 }
 
@@ -2459,5 +2678,194 @@ mod tests {
         assert!(resolve_bind_addrs("0.0.0.0:8765", true).await.is_ok());
         let (_, all_loop) = resolve_bind_addrs("127.0.0.1:8765", false).await.unwrap();
         assert!(all_loop);
+    }
+
+    #[tokio::test]
+    async fn api_relay_and_chat_sse_enforce_firewall_confirmation_and_stats_telemetry() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let brain = Arc::new(
+            CerebroCortex::new(cerebro::config::Config {
+                db_path: dir.path().join("b3_api.db"),
+                anthropic_key: None,
+                embed_model: "".into(),
+            })
+            .await
+            .unwrap(),
+        );
+        let app = wrap_security_layers(build_router(brain.clone()), Arc::new(String::new()), true);
+
+        // 1. `/stats` includes `language_center` additive sibling telemetry (`J-S5`-safe `by_type` ints):
+        let stats_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/stats")
+                    .header("Host", "127.0.0.1:8765")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats_resp.status(), StatusCode::OK);
+        let stats_bytes = to_bytes(stats_resp.into_body(), 1 << 20).await.unwrap();
+        let stats_json: Value = serde_json::from_slice(&stats_bytes).unwrap();
+        assert_eq!(
+            stats_json["language_center"]["active_engine"].as_str(),
+            Some("rule_lite")
+        );
+        assert!(
+            stats_json["language_center"]["decode_permits"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+
+        // 2. `POST /api/relay` in `save` mode stores a memory & records `$LAST_SAVED` in session:
+        let save_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/relay")
+                    .header("Host", "127.0.0.1:8765")
+                    .header("Content-Type", "application/json")
+                    .header("X-Cerebro-Request", "1")
+                    .body(Body::from(
+                        json!({
+                            "mode": "save",
+                            "input": "Lucida Ask Cortex SSE drawer verification memory #ui",
+                            "session_id": "ui_s1",
+                            "agent_id": "FORGE",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(save_resp.status(), StatusCode::OK);
+        let save_bytes = to_bytes(save_resp.into_body(), 1 << 20).await.unwrap();
+        let save_json: Value = serde_json::from_slice(&save_bytes).unwrap();
+        assert_eq!(save_json["status"].as_str(), Some("ok"));
+        let saved_id = save_json["citations"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 3. `POST /api/chat` in `ask` (read-only) mode streams `event: plan`, `event: token`,
+        //    `event: citation`, and `event: done` SSE frames:
+        let chat_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/chat")
+                    .header("Host", "127.0.0.1:8765")
+                    .header("Content-Type", "application/json")
+                    .header("X-Cerebro-Request", "1")
+                    .body(Body::from(
+                        json!({
+                            "mode": "ask",
+                            "input": "Lucida Ask Cortex SSE drawer",
+                            "session_id": "ui_s1",
+                            "agent_id": "FORGE",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chat_resp.status(), StatusCode::OK);
+        let ct = chat_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            ct.contains("text/event-stream"),
+            "expected text/event-stream, got {ct}"
+        );
+        let sse_bytes = to_bytes(chat_resp.into_body(), 1 << 20).await.unwrap();
+        let sse_text = String::from_utf8(sse_bytes.to_vec()).unwrap();
+        assert!(
+            sse_text.contains("event: plan\n"),
+            "missing plan event: {sse_text}"
+        );
+        assert!(
+            sse_text.contains("event: token\n"),
+            "missing token event: {sse_text}"
+        );
+        assert!(
+            sse_text.contains("event: citation\n"),
+            "missing citation event: {sse_text}"
+        );
+        assert!(
+            sse_text.contains("event: done\n"),
+            "missing done event: {sse_text}"
+        );
+        assert!(sse_text.contains(&saved_id));
+
+        // 4. `POST /api/relay` in `command` mode hits `confirm_required` wall on `delete_memory`
+        //    (`$LAST_SAVED`) and succeeds ONLY when re-called with bound `confirm_id`:
+        let preview_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/relay")
+                    .header("Host", "127.0.0.1:8765")
+                    .header("Content-Type", "application/json")
+                    .header("X-Cerebro-Request", "1")
+                    .body(Body::from(
+                        json!({
+                            "mode": "command",
+                            "input": "delete that memory",
+                            "session_id": "ui_s1",
+                            "agent_id": "FORGE",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview_resp.status(), StatusCode::OK);
+        let prev_json: Value =
+            serde_json::from_slice(&to_bytes(preview_resp.into_body(), 1 << 20).await.unwrap())
+                .unwrap();
+        assert_eq!(prev_json["status"].as_str(), Some("confirm_required"));
+        let cid = prev_json["pending_confirmation"]["confirm_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let confirm_resp = app
+            .oneshot(
+                Request::post("/api/relay")
+                    .header("Host", "127.0.0.1:8765")
+                    .header("Content-Type", "application/json")
+                    .header("X-Cerebro-Request", "1")
+                    .body(Body::from(
+                        json!({
+                            "mode": "command",
+                            "input": "",
+                            "confirm": true,
+                            "confirm_id": cid,
+                            "session_id": "ui_s1",
+                            "agent_id": "FORGE",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(confirm_resp.status(), StatusCode::OK);
+        let conf_json: Value =
+            serde_json::from_slice(&to_bytes(confirm_resp.into_body(), 1 << 20).await.unwrap())
+                .unwrap();
+        assert_eq!(conf_json["status"].as_str(), Some("ok"));
+        assert_eq!(
+            conf_json["ops_executed"][0]["tool"].as_str(),
+            Some("delete_memory")
+        );
     }
 }
