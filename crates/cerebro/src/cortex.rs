@@ -159,7 +159,7 @@ impl CerebroCortex {
             jepa: std::sync::RwLock::new(Arc::new(initial_jepa)),
             trajectory: std::sync::Mutex::new(crate::jepa::TrajectoryBuffer::new()),
             relay_sessions: crate::relay::RelaySessionStore::new(),
-            language_center: crate::relay::LanguageCenterHandle::new(),
+            language_center: crate::relay::LanguageCenterHandle::for_tier(brain_tier),
             thalamus: GatingEngine::new(),
             amygdala: AffectEngine::new(),
             temporal: SemanticEngine::new(),

@@ -38,6 +38,7 @@ pub struct BatchEncoding {
 #[derive(Debug, Clone)]
 pub struct WordPieceTokenizer {
     vocab: HashMap<String, u32>,
+    id_to_tok: Vec<String>,
     pub pad_id: u32,
     pub unk_id: u32,
     pub cls_id: u32,
@@ -112,8 +113,17 @@ impl WordPieceTokenizer {
             .copied()
             .ok_or_else(|| InferError::InvalidConfig("vocab missing [SEP]".into()))?;
 
+        let max_id = vocab.values().copied().max().unwrap_or(0) as usize;
+        let mut id_to_tok = vec![String::new(); max_id + 1];
+        for (tok, &id) in &vocab {
+            if let Some(slot) = id_to_tok.get_mut(id as usize) {
+                *slot = tok.clone();
+            }
+        }
+
         Ok(Self {
             vocab,
+            id_to_tok,
             pad_id,
             unk_id,
             cls_id,
@@ -127,6 +137,81 @@ impl WordPieceTokenizer {
     #[inline]
     pub fn vocab_size(&self) -> usize {
         self.vocab.len()
+    }
+
+    #[inline]
+    pub fn id_to_token(&self, id: u32) -> Option<&str> {
+        self.id_to_tok
+            .get(id as usize)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Incremental detokenizer step for `<BOS_CHAT>` streaming (`Slice B2`, `D20`).
+    /// Appends `##subword` suffixes and closing punctuation without a leading space.
+    pub fn decode_prose_step(&self, no_space_next: &mut bool, id: u32) -> Option<String> {
+        if id == self.pad_id || id == self.cls_id || id == self.sep_id {
+            return None;
+        }
+        let raw = self.id_to_token(id).unwrap_or("[UNK]");
+        if let Some(sub) = raw.strip_prefix("##") {
+            *no_space_next = false;
+            return Some(sub.to_string());
+        }
+        let is_close_punct = matches!(
+            raw,
+            "." | "," | "!" | "?" | ":" | ";" | ")" | "]" | "}" | "%" | "'"
+        );
+        let is_open_punct = matches!(raw, "(" | "[" | "{" | "#" | "$");
+        let out = if *no_space_next || is_close_punct {
+            raw.to_string()
+        } else {
+            format!(" {raw}")
+        };
+        *no_space_next = is_open_punct;
+        Some(out)
+    }
+
+    /// Detokenize a slice of WordPiece token IDs into natural prose.
+    pub fn decode_prose(&self, ids: &[u32]) -> String {
+        let mut out = String::new();
+        let mut no_space_next = true;
+        for &id in ids {
+            if let Some(piece) = self.decode_prose_step(&mut no_space_next, id) {
+                out.push_str(&piece);
+            }
+        }
+        out
+    }
+
+    /// Detokenize `<BOS_PLAN>` WordPiece text argument tokens (`compact_punct = true` joins
+    /// `/`, `.`, `-`, `_`, `:` tightly for file paths, hex IDs, and tags).
+    pub fn decode_arg_text(&self, ids: &[u32], compact_punct: bool) -> String {
+        if !compact_punct {
+            return self.decode_prose(ids);
+        }
+        let mut out = String::new();
+        let mut glue_next = true;
+        for &id in ids {
+            if id == self.pad_id || id == self.cls_id || id == self.sep_id {
+                continue;
+            }
+            let raw = self.id_to_token(id).unwrap_or("[UNK]");
+            if let Some(sub) = raw.strip_prefix("##") {
+                out.push_str(sub);
+                glue_next = false;
+                continue;
+            }
+            let is_glue = matches!(raw, "/" | "." | "-" | "_" | ":" | "#" | "$" | "~");
+            if glue_next || is_glue {
+                out.push_str(raw);
+            } else {
+                out.push(' ');
+                out.push_str(raw);
+            }
+            glue_next = is_glue;
+        }
+        out
     }
 
     /// Encode a single string into `[CLS] ... [SEP]` token IDs (length `<= self.max_length`).
