@@ -5,9 +5,9 @@
 //! - **Zero `roundf@PLT` calls:** Dynamic activation quantization uses hardware `vcvtnq_s32_f32`
 //!   (IEEE-754 round-to-nearest-even in 1 instruction, matching x86 `VCVTPS2DQ` and scalar
 //!   `f32::round_ties_even`) + `vqmovn_s32` / `vqmovn_s16` saturating narrowing.
-//! - **Runtime `dotprod` (`vdotq_s32`) + L1D outer-`r` `1x4` tiling:** Pre-decodes `f16` weight
-//!   scales once per 4 output columns on the stack and dispatches `SDOT` (`2` instructions per
-//!   32-byte block) whenever `FEAT_DotProd` is detected at runtime.
+//! - **Runtime `dotprod` (`SDOT` inline `asm!`) + L1D outer-`r` `1x4` tiling:** Pre-decodes `f16`
+//!   weight scales once per 4 output columns on the stack and dispatches `SDOT` (`2` instructions
+//!   per 32-byte block via stable `core::arch::asm!`) whenever `FEAT_DotProd` is detected at runtime.
 
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::*;
@@ -127,6 +127,22 @@ unsafe fn dot32_i8_neon_widen(x_ptr: *const i8, w_ptr: *const i8) -> i32 {
     vaddvq_s32(sum16_3)
 }
 
+/// Stable-Rust AArch64 `SDOT vd.4s, vn.16b, vm.16b` (`core::arch::aarch64::vdotq_s32`
+/// remains gated behind unstable `stdarch_neon_dotprod`, `rust-lang/rust#117224`).
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,dotprod")]
+#[inline]
+unsafe fn sdotq_s32(mut acc: int32x4_t, a: int8x16_t, b: int8x16_t) -> int32x4_t {
+    core::arch::asm!(
+        "sdot {acc:v}.4s, {a:v}.16b, {b:v}.16b",
+        acc = inout(vreg) acc,
+        a = in(vreg) a,
+        b = in(vreg) b,
+        options(pure, nomem, nostack, preserves_flags),
+    );
+    acc
+}
+
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,dotprod")]
 #[inline]
@@ -136,8 +152,8 @@ unsafe fn dot32_i8_sdot(x_ptr: *const i8, w_ptr: *const i8) -> i32 {
     let w0 = vld1q_s8(w_ptr);
     let w1 = vld1q_s8(w_ptr.add(16));
 
-    let acc0 = vdotq_s32(vdupq_n_s32(0), x0, w0);
-    let acc1 = vdotq_s32(acc0, x1, w1);
+    let acc0 = sdotq_s32(vdupq_n_s32(0), x0, w0);
+    let acc1 = sdotq_s32(acc0, x1, w1);
     vaddvq_s32(acc1)
 }
 

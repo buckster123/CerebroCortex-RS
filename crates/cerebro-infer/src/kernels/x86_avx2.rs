@@ -7,6 +7,7 @@
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
+#[cfg(target_arch = "x86_64")]
 use crate::{
     arena::QuantizedInput,
     pack::{F32MatrixView, Q8MatrixView, Q8_BLOCK_SIZE},
