@@ -245,3 +245,21 @@ Pre-phase maintenance auto-closes stale episodes (`24h`) and enforces configurab
 - **Multi-Agent (6):** `register_agent`, `list_agents`, `share_memory`, `send_message`, `check_inbox`, `list_threads`
 - **Multimodal & Bootstrap (5):** `cognitive_bootstrap`, `ingest_file`, `describe_image`, `search_vision`, `export_memories`
 - **Trash & Versioning (7):** `list_deleted`, `restore_memory`, `purge_memory`, `bulk_delete`, `purge_all_deleted`, `get_memory_versions`, `restore_version`
+
+---
+
+## Onboard Language Center & `--profile=slm` 3-Verb Relay (`CHARTER.md` `D20`, `docs/language-center/`)
+
+Alongside the canonical 67-tool surface (`--profile=full`), `CerebroCortex-RS` provides a zero-API-key onboard language & tool-compilation center (`crates/cerebro/src/{ops,relay}`, `crates/cerebro-infer/src/models/{wernicke,broca,broca_fsm}.rs`):
+
+1. **Unified 67-Tool Dispatcher & 3-Tier Blast-Radius Firewall (`ops/`):**
+   - Partitions all 67 tools into **`38 Read + 17 Write + 12 Guarded = 67`** with kernel-level `ExecMode::{FullMcp, RelayReadOnly, RelayMutate { allow_guarded }}` enforcement (`RelayReadOnly` runs non-rehearsing `recall_readonly`, canonicalizes `CEREBRO_RELAY_ALLOW_INGEST_ROOTS` via `std::fs::canonicalize`, and blocks every mutation).
+   - `Guarded` operations pause behind a tamper-proof `PendingGuardedPlan` (`confirm_id` 6-hex token, FNV-1a `plan_hash`, 5-minute TTL) isolated per `(VisibilityScope, session_id)`.
+2. **Stage 1 `WernickeRouter` (`~1.5M`) $\to$ Stage 2 `BrocaFidDecoder` (`~32.4M` FiD):**
+   - Taps `BertJepaEncoder::encode_tokens_and_cls` (`[L, 384]` pre-pool states + raw UTF-8 `encode_with_offsets` byte spans, `0` duplicate BGE passes; lazy dedicated `BAAI/bge-small-en-v1.5` fallback when `CEREBRO_EMBED_MODEL` differs).
+   - `WernickeRouter` executes `< 1 ms` hierarchical family/opcode/escalation classification and `O(L)` suffix-max bilinear UTF-8 span extraction (`(0, 0)` `[CLS]` unused-slot sentinel).
+   - `BrocaFidDecoder` (`8L`, `512d`, `8Q/2KV` `4:1` GQA `head_dim = 64`, NeoX `1D RoPE`, `SwiGLU` `1536`, self-contained weight-tied `[30656, 512]` `Separated Q8_0` `lm_head.weight` with $\sqrt{d_{\text{model}}}$ input scaling, pre-projected FiD `Cross-KV`, 2-slot `BrocaArena`, `BrainTier` decode semaphore, and per-token `is_cancelled`) runs compile-time `PlanFsm` `<BOS_PLAN>` bytecode generation (`0` invalid parses) and `<BOS_CHAT>` grounded `<CITE_0..7>` / `<ABSTAIN_NO_MATCH>` streaming synthesis (degrading gracefully to `extractive.rs` MMR + `rule_lite` when weights are absent).
+3. **Three Unified Consumer Surfaces:**
+   - **MCP (`cerebro-mcp --profile=slm` / `CEREBRO_MCP_PROFILE=slm`):** `cerebro_ask` (`Read`), `cerebro_save` (`Read + Write`), and `cerebro_act` (`Read + Write + Guarded preview`), cutting MCP schema overhead by `-93.8%` (`1.8 KB` vs `29.9 KB`).
+   - **REST & SSE (`cerebro-api`):** `POST /api/relay` (JSON), `POST /api/chat` (chunked SSE `event: plan|token|citation|confirm_required|done` with `CancelOnDrop` disconnect abort), and `/stats.language_center`.
+   - **Lucida Web Observatory (`ui-web/`):** Collapsible `"Ask Cortex"` console drawer (`?open=ask`, `ASK · READ-ONLY` vs `COMMAND · R/W`, inline op pills, `[CONFIRM]/[CANCEL]` bar, and clickable `[#id]` citation chips wired to `focusCitedMemory`).

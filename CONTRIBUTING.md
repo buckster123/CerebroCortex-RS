@@ -4,9 +4,9 @@ Read [`GEMINI.md`](GEMINI.md), [`docs/CHARTER.md`](docs/CHARTER.md), [`docs/gotc
 
 ---
 
-## Core Contracts (`docs/CHARTER.md` `D1`–`D19`)
+## Core Contracts (`docs/CHARTER.md` `D1`–`D20`)
 
-- **Sacred 67-Tool MCP Surface (`D3`):** `cerebro-mcp` speaks newline-delimited JSON-RPC 2.0 (`"2024-11-05"`). `stdout` is strictly reserved for JSON-RPC frames; all `tracing` output goes to `stderr`.
+- **Sacred 67-Tool MCP Surface & Optional `--profile=slm` Relay (`D3`, `D20`):** `cerebro-mcp` speaks newline-delimited JSON-RPC 2.0 (`"2024-11-05"`). `stdout` is strictly reserved for JSON-RPC frames; all `tracing` output goes to `stderr`. Default `--profile=full` exposes all 67 canonical tools; `--profile=slm` (`CEREBRO_MCP_PROFILE=slm`) exposes the 3-verb SLM relay (`cerebro_ask`, `cerebro_save`, `cerebro_act`) backed by `cerebro::ops` (`ExecMode` + `38/17/12` Blast-Radius Firewall).
 - **Single-File SQLite Truth (`D1`, `D2`):** SQLite (`WAL` + `busy_timeout`) is the single source of truth; `memory_vectors` (`sqlite-vec` with `distance_metric=cosine`) and `petgraph` are derived caches.
 - **Commercial-Safe Pure-Rust Core (`D7`, `D8`, `D18`, `D19`):** Core crates (`cerebro-infer`, `cerebro`, `cerebro-mcp`, `cerebro-api`, `cerebro-cli`) are MIT-licensed with zero C++ ONNX Runtime / OpenSSL dependencies (`Separated Q8_0` `mmap` SIMD + opt-in `CubeCL` `vulkan`/`cuda` inference, pure-Rust `f64` One-Sided Jacobi Thin SVD Stiefel bridges, and `reqwest` `rustls-tls`). `ui-slint` (`cerebro-ui`) is an isolated desktop observatory binary outside workspace `default-members`.
 - **Honest Degrades (`D4`):** Empty `CEREBRO_EMBED_MODEL=""` (or `--no-default-features` without `embeddings`) degrades cleanly to FTS5-only (~23 MB RSS); missing GPU drivers fall back cleanly (`CUDA -> Vulkan -> CpuSimd`); missing LLM keys skip LLM dream phases honestly while running all algorithmic phases.
