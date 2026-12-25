@@ -5,10 +5,10 @@
 This repository now follows the Launchpad-RS / Antigravity (`agy`) Gemini garden standard. Whether you are running in Antigravity (`agy`), Claude Code, or another agent harness, load these canonical files before making changes:
 
 1. **[`GEMINI.md`](GEMINI.md)** — Live project operating charter (`agent_id = "FORGE"`), 6-crate workspace map, two-brain workstation topology, verification gates, and self-evolutionary rules.
-2. **[`docs/CHARTER.md`](docs/CHARTER.md)** — Binding architectural, security, licensing, Micro-JEPA, Layer-5, topology, pure-Rust inference, and Platonic Stiefel hub decisions (`D1`–`D19`).
+2. **[`docs/CHARTER.md`](docs/CHARTER.md)** — Binding architectural, security, licensing, Micro-JEPA, Layer-5, topology, pure-Rust inference, Platonic Stiefel hub, and onboard `Wernicke-1.5M` + `Broca-32M` Language Center decisions (`D1`–`D20`).
 3. **[`docs/gotchas.md`](docs/gotchas.md)** — Failure-earned sharp edges and subsystem invariants (grep before editing!).
-4. **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Cognitive math (ACT-R, FSRS, spreading activation, Layer-5 gating, flag-complex topology, Stiefel Procrustes bridges), `cerebro-infer` SIMD/Vulkan/CUDA substrate, SQLite schema, 9 engines, 8-phase Dream engine, and 67-tool MCP contract.
-5. **[`BACKLOG.md`](BACKLOG.md)** — Active trunk-based PR slice ledger (`S0..S2d` + `J0..J4` + `L0..L4` + `T0..T3` + `I0..I4` + `P0..P4`).
+4. **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Cognitive math (ACT-R, FSRS, spreading activation, Layer-5 gating, flag-complex topology, Stiefel Procrustes bridges), `cerebro-infer` SIMD/Vulkan/CUDA substrate, SQLite schema, 9 engines, 8-phase Dream engine, 67-tool MCP contract, and `--profile=slm` / `"Ask Cortex"` Language Center.
+5. **[`BACKLOG.md`](BACKLOG.md)** — Active trunk-based PR slice ledger (`S0..S2d` + `J0..J4` + `L0..L4` + `T0..T3` + `I0..I4` + `P0..P4` + `B0..B5`).
 
 ### Deployment & Credentials Note
 
