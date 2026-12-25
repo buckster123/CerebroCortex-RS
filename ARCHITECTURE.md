@@ -13,7 +13,7 @@ CerebroCortex is a brain-analogous AI memory system. It models six memory types 
 - **ACT-R base-level activation** — `B(t) = ln(Σ t_k^{-d})` (deterministic recency + frequency decay) mapped through a logistic retrieval probability `P(A) = sigmoid((A - τ) / s)`
 - **FSRS retrievability** — `R(t, S) = (1 + t / 9S)^{-1}` — spaced-repetition power-law forgetting curve
 - **Spreading activation** — Collins & Loftus undirected 2-hop BFS (`0.6` decay/hop, 50-new-node growth cap, `0.05` threshold)
-- **9 brain-region engines** + **`cerebro-infer` pure-Rust `Separated Q8_0` SIMD / Vulkan UMA inference substrate (`D18`)** (`BgeSmallEncoder`, `ClipVitB32Encoder`, `VlJepaPredictor`) + **`jepa` pure-Rust Micro-JEPA predictive layer** (`associative_v1`, `cerebellum_v1`, `vision_bridge_v1` + Epps–Pulley `SIGReg`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **pure-Rust directed flag-complex & cavity topology (`topology/`, `D17`, Nano-tier enabled)** + **`ingest`** & **`vision`** multimodal pipelines
+- **9 brain-region engines** + **`cerebro-infer` pure-Rust `Separated Q8_0` SIMD / Vulkan UMA / Blackwell CUDA inference substrate (`D18`, `D19`)** (`BgeSmallEncoder`, multi-width Matryoshka `BertJepaEncoder`, `ClipVitB32Encoder` `512d`/`1536d`, `VlJepaPredictor`, `AudioJepaEncoder`, `MtsJepaEncoder`) + **`jepa` pure-Rust Micro-JEPA & Platonic Stiefel hub** (`associative_v1`, `cerebellum_v1`, closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT `arch_version = 4` bridges `vision_bridge_v1`, `audio_bridge_v1`, `soma_bridge_v1` + Epps–Pulley `SIGReg`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **pure-Rust directed flag-complex & cavity topology (`topology/`, `D17`, Nano-tier enabled)** + **9-format `ingest`** & **`vision`** omni-modal pipelines
 - **8-phase dream engine** — memory consolidation, Micro-JEPA training, nascent-spine turnover, adaptive hyper-associative offline REM latent rollouts, & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
 - **Lucida dual-observatory** — 5-lens Canvas2D web UI (`ui-web/`, embedded in `cerebro-api`) + native Slint mirror (`ui-slint/`, binary `cerebro-ui`)
 
@@ -28,12 +28,12 @@ flowchart LR
         EMB --> AL["Auto-Link\ntags · concepts · valence"]
     end
     subgraph storage
-        SQ[("SQLite\ncerebro.db (truth)")] --- VE["sqlite-vec (vec0)\n+ FTS5 fallback\n+ vision_embeddings"]
+        SQ[("SQLite\ncerebro.db (truth)")] --- VE["sqlite-vec (vec0)\n+ FTS5 fallback\n+ vision_embeddings (512d/1536d)"]
         SQ --- GR["petgraph\nin-memory cache"]
     end
     subgraph recall
-        SEED["Vector / FTS5\nseed search"] --> SPR["Spreading Activation\n2-hop BFS + trace"]
-        SPR --> PF["Prefrontal\ncombined recall_score"]
+        SEED["Vector / FTS5\n+ JEPA Phantom Hop"] --> SPR["Spreading Activation\n2-hop BFS + trace"]
+        SPR --> PF["Prefrontal\nS_base · g_L5 · g_topo"]
         PF --> Reinf["ACT-R / FSRS\n+ link traversal stamp"]
     end
     remember --> storage --> recall
@@ -64,41 +64,43 @@ CerebroCortex-RS/
 ├── Cargo.lock                        # Committed for reproducible x86_64 & Pi 5 builds
 ├── GEMINI.md                         # Primary agent & developer operating charter
 ├── ARCHITECTURE.md                   # This file
-├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4)
+├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4, P0..P4)
 ├── CONTRIBUTING.md                   # PR & contribution guide
 ├── LICENSE                           # MIT (core crates; see ui-slint/README.md for Slint binary terms)
 ├── docs/
-│   ├── CHARTER.md                    # Binding decisions D1-D18
+│   ├── CHARTER.md                    # Binding decisions D1-D19
 │   ├── gotchas.md                    # Failure-earned sharp-edges ledger
 │   ├── UI-DESIGN.md                  # Lucida 5-lens observatory charter & field notes
 │   ├── MAKEOVER_REVIEW_AND_JEPA_PLAN.md
+│   ├── platonic/                     # RFC-PLATONIC-00..02 Stiefel Procrustes, somatic columns & CUDA Foundry
+│   ├── jepa/                         # Locked Micro-JEPA GROUNDING_MAP.md contract
 │   ├── reviews/                      # Adversarially verified codebase audits
 │   ├── archive/                      # Historical bootstrap & backport ledgers
 │   └── ideas/                        # Topology findings & RFC-JEPA-00..04 specs
 ├── crates/
-│   ├── cerebro-infer/                # Pure-Rust inference substrate (MIT, D18) — zero ort-sys / tokenizers / OpenSSL
+│   ├── cerebro-infer/                # Pure-Rust inference substrate (MIT, D18/D19) — zero ort-sys / tokenizers / OpenSSL
 │   │   ├── src/
 │   │   │   ├── lib.rs                # PrecisionMode, InferError, public encoder/GPU exports
-│   │   │   ├── pack.rs               # 64-byte-aligned Separated Q8_0 / F16 .safetensors packer & MmapWeights
+│   │   │   ├── pack.rs               # 64-byte-aligned Separated Q8_0 / F16 .safetensors packer (__metadata__ preserved)
 │   │   │   ├── arena.rs              # 4-slot ScratchArena pool (zero per-call heap churn)
 │   │   │   ├── tokenizer/            # Pure-Rust WordPieceTokenizer (BERT/BGE) & ClipBpeTokenizer (OpenAI CLIP)
-│   │   │   ├── kernels/              # AVX512_VNNI VPDPBUSD, AVX2+FMA, ARM64 NEON, scalar, flash_attention_cpu<32/64>
-│   │   │   ├── gpu/                  # Opt-in CubeCL 0.12 Vulkan UMA backend, llvmpipe guard & 4-CU DispatchPolicy
-│   │   │   └── models/               # BgeSmallEncoder (I1), ClipVitB32Encoder (I2), VlJepaPredictor (I4)
+│   │   │   ├── kernels/              # AVX512_VNNI VPDPBUSD, AVX2+FMA, ARM64 NEON vdotq_s32, scalar, flash_attention_cpu<32/64>
+│   │   │   ├── gpu/                  # Opt-in CubeCL 0.12 CUDA & Vulkan backends, runtime libcuda dlopen, discrete/UMA DispatchPolicy
+│   │   │   └── models/               # BgeSmallEncoder (I1), BertJepaEncoder (P1), ClipVitB32Encoder (I2/P1), VlJepaPredictor (I4), AudioJepaEncoder & MtsJepaEncoder (P3)
 │   │   └── benches/
 │   │       └── bge_bench.rs          # Criterion Separated Q8_0 SIMD benchmarks
 │   ├── cerebro/                      # Library — cognitive core (MIT)
 │   │   ├── src/
 │   │   │   ├── lib.rs
 │   │   │   ├── types.rs              # Enums + MemoryId/AgentId + VisibilityScope
-│   │   │   ├── config.rs             # Tunable cognitive constants + env config
-│   │   │   ├── cortex.rs             # CerebroCortex coordinator + RecallTrace + 384d/512d vision search
-│   │   │   ├── bootstrap.rs          # Read-only ownership-prioritized cognitive_bootstrap
+│   │   │   ├── config.rs             # Tunable cognitive constants + BrainTier + env config
+│   │   │   ├── cortex.rs             # CerebroCortex coordinator + RecallTrace + 384d/512d/1536d vision search
+│   │   │   ├── bootstrap.rs          # Read-only ownership-prioritized cognitive_bootstrap (IT/PT router)
 │   │   │   ├── infer_hub.rs          # Offline $HF_HOME discovery + rustls-tls cache fetcher & atomic Q8 packer
 │   │   │   ├── llm.rs                # Unified LLM client (Gemini v1beta SSE, OpenAI-compat/ApexRouter, Anthropic, Ollama)
-│   │   │   ├── ingest.rs             # ingest_file pipeline (text/html/md/json/csv/pdf/image)
-│   │   │   ├── vision.rs             # Tiered VLM captioning + pure-Rust CLIP & 384d VL-JEPA embeddings
-│   │   │   ├── jepa/                 # Pure-Rust Micro-JEPA predictors (mlp, loss, sigreg, codec, trajectory, cerebellum_mlp)
+│   │   │   ├── ingest.rs             # 9-format ingest_file pipeline (text/html/md/json/csv/pdf/image/wav/mts)
+│   │   │   ├── vision.rs             # Tiered VLM captioning + pure-Rust CLIP (512d & 1536d Platonic) & 384d VL-JEPA
+│   │   │   ├── jepa/                 # Pure-Rust Micro-JEPA & Stiefel bridges (mlp, loss, sigreg, procrustes, sinkhorn, codec, trajectory, cerebellum_mlp)
 │   │   │   ├── topology/             # Pure-Rust directed flag complex, mod-2 (β0, β1) homology & cavity scanner (D17)
 │   │   │   ├── models/               # MemoryNode, StrengthState, AssociativeLink, Episode, Agent
 │   │   │   ├── activation/           # actr.rs, fsrs.rs, spreading.rs, l5.rs (apical-basal gating), mod.rs (recall_score)
@@ -118,11 +120,14 @@ CerebroCortex-RS/
 │   └── cerebro-cli/                  # clap CLI (`cerebro`)
 ├── ui-web/                           # Lucida 5-lens web observatory (index.html, app.js, style.css)
 ├── ui-slint/                         # `cerebro-ui` native Slint observatory (src/main.rs, logic.rs, ui/main.slint)
+├── site/                             # GitHub Pages Lucida interactive showcase (index.html, telemetry.json)
 ├── deploy/                           # Systemd service unit(s)
 └── scripts/
     ├── backup-cerebro.sh             # WAL-safe multi-brain backup capsule script
     ├── install-local.sh              # Unified release binary installer (target/release + ~/.local/bin + optional --system)
+    ├── telemetry-snapshot.sh         # Live FORGE brain cortex_stats -> README & site/telemetry.json updater
     ├── gen_activation_fixtures.py    # Python parity fixture generator
+    ├── foundry/                      # Blackwell RTX 5090 Platonic Good-View, LeJEPA/SIGReg & Stiefel CJEP v4 scripts
     └── topo/                         # Persistent-homology / H0 graph topology scripts
 ```
 
@@ -178,6 +183,9 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
 5. **Directed flag-complex & cavity topology (`topology/complex.rs`, `topology/cavities.rs`, `D17`):**
    - **Waking active-subgraph coherence (`T2`):** Projects up to `128` scope-visible recalled vertices onto a `u128` directed flag complex (`!Affective && !Contradicts`, canonical reciprocal arrow resolution, `WAKING_SEMANTIC_MIN_RAW_WEIGHT = 0.50`), computes exact $\mathbb{F}_2$ $(\beta_0, \beta_1)$ homology (`RecallTrace.topology`), and scales unclamped rankings by $S_{\text{base}} \cdot g_{\text{L5}} \cdot g_{\text{topo}}$ (positional sink `1.35`, source-apex `1.25`, interior `1.00`; strict `1.0` for $d_{\max} \le 1$).
    - **Sleep cavity contraction & simplex shielding (`T1`, `T3`):** Target-wedge cavity scanning detects unconed 1D diamonds, 3-cycles, and 2D octahedral cavities; Dream Exec #3 Pass (c) synthesizes self-terminating `Schematic` source-cones (`S --DerivedFrom(0.7)--> B`), Exec #8 mints opposite-pole REM chords, Exec #7 splits nascent-spine TTL by triangle shielding (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded) and prunes stale `<= 0.40` `Semantic` maximal 1-simplex weeds (`D5` owner-guarded), and `GraphStore::generation` caches `/stats.topology`.
+6. **Omni-modal 5-column Platonic hub & closed-form Stiefel bridges (`jepa/procrustes.rs`, `jepa/sinkhorn.rs`, `D19`):**
+   - **Five cortical columns, one `vec0` hub:** `Text` (`BgeSmallEncoder` `384d` or Matryoshka `BertJepaEncoder` `384d ⊂ 768d`), `Vision` (`1536d` independent unit-RMS `[CLS ; mean_patch]` tap + 8-frame nuisance-canceling burst), `Audio` (`384d` `AudioJepaEncoder` `16 kHz` `.wav` log-mel `16×16` ViT), `Soma` (`256d` `RevIN` `MtsJepaEncoder` + acute `L3` BTSP hazard plateau), and `Action` (`cerebellum_v1`).
+   - **Closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT:** Pure-Rust tall `f64` One-Sided Jacobi Thin SVD solves $Q^\star = \arg\min_{Q \in \mathcal{V}_d(\mathbb{R}^D)} \|Z_{\text{mod}} Q - Z_{\text{hub}}\|_F^2$ with exact isometric columns ($Q^\top Q = I_d$, $\|Q^\top Q - I\|_F < 10^{-6}$), persisted cone means $(\mu_{\text{in}}, \mu_{\text{out}})$, analytical matched decoder noise $\sigma = \sqrt{\max(0, 2 - 2\bar{c})}$, and 25-step log-domain Sinkhorn OT unpaired refinement (`CJEP` `arch_version = 4` in `vision_bridge_v1`, `audio_bridge_v1`, and `soma_bridge_v1`, exposed via `/stats.platonic`).
 
 ---
 
