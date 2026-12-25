@@ -18,6 +18,38 @@ pub struct EmbedderHandle {
 }
 
 impl EmbedderHandle {
+    #[cfg(feature = "embeddings")]
+    pub fn from_bge_encoder(inner: cerebro_infer::BgeSmallEncoder) -> Self {
+        Self { inner }
+    }
+
+    /// True when the active embedder uses unrotated `384d` `BAAI/bge-small-en-v1.5` token geometry.
+    pub fn is_standard_bge_small(&self) -> bool {
+        #[cfg(feature = "embeddings")]
+        {
+            self.inner.is_standard_bge_small_backbone()
+        }
+        #[cfg(not(feature = "embeddings"))]
+        {
+            false
+        }
+    }
+
+    /// Single-pass encoding returning both L2-normalized `[CLS]` and pre-pool `[L, H]` token states (`B1`).
+    #[cfg(feature = "embeddings")]
+    pub async fn encode_tokens_and_cls(
+        &self,
+        text: String,
+    ) -> Result<cerebro_infer::EncodedTextSequence> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            inner
+                .encode_tokens_and_cls(&text)
+                .map_err(anyhow::Error::from)
+        })
+        .await?
+    }
+
     /// Run single-text embedding on `spawn_blocking` without holding storage locks.
     pub async fn embed_one(&self, text: String) -> Result<Vec<f32>> {
         #[cfg(feature = "embeddings")]

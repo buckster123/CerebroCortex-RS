@@ -20,9 +20,20 @@ use crate::{
         layer_norm, linear_forward, matmul_q8, quantize_activations_q8, rms_norm, swiglu,
     },
     pack::{LinearWeightView, MmapWeights},
-    tokenizer::{BatchEncoding, WordPieceTokenizer},
+    tokenizer::{BatchEncoding, TokenizedSequence, WordPieceTokenizer},
     InferError, Result,
 };
+
+/// Single-pass pre-pool token hidden matrix + `[CLS]` embedding (`Slice B1`, `RFC-BROCA-01` §1.2).
+#[derive(Debug, Clone)]
+pub struct EncodedTextSequence {
+    /// L2-normalized `[output_dim]` `[CLS]` vector (`1.000000` bit-exact parity with `embed_one`).
+    pub cls_norm: Vec<f32>,
+    /// Final normalized pre-pool hidden states `[tokens.ids.len() * hidden_size]`.
+    pub token_states: Vec<f32>,
+    pub hidden_size: usize,
+    pub tokens: TokenizedSequence,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -583,6 +594,36 @@ impl BgeSmallEncoder {
         &self.inner.tokenizer
     }
 
+    /// True when this encoder has standard unrotated `BAAI/bge-small-en-v1.5` `[L, 384]`
+    /// token geometry (`hidden_size == 384`, Post-LayerNorm, no folded `out_proj` rotation),
+    /// safe to feed directly into `Wernicke` / `Broca` cross-attention (`MSG-033` #3).
+    #[inline]
+    pub fn is_standard_bge_small_backbone(&self) -> bool {
+        self.inner.cfg.hidden_size == 384
+            && !self.inner.cfg.pre_norm
+            && self.inner.out_proj_key.is_none()
+    }
+
+    /// Single-pass encoding returning both L2-normalized `[CLS]` (`cls_norm`, identical to
+    /// `embed_one`) and pre-pool `[L, hidden_size]` `token_states` + raw UTF-8 `byte_spans`
+    /// (`Slice B1`, `RFC-BROCA-01` §1).
+    pub fn encode_tokens_and_cls(&self, text: &str) -> Result<EncodedTextSequence> {
+        let tokens = self.inner.tokenizer.encode_with_offsets(text);
+        let (cls_norm, tok_opt) = self.encode_token_ids_full(
+            &tokens.ids,
+            tokens.ids.len(),
+            self.inner.cfg.truncate_dim,
+            true,
+            true,
+        )?;
+        Ok(EncodedTextSequence {
+            cls_norm,
+            token_states: tok_opt.unwrap_or_default(),
+            hidden_size: self.inner.cfg.hidden_size,
+            tokens,
+        })
+    }
+
     /// Embed a single raw text string into an L2-normalized `[output_dim]` `[CLS]` vector.
     pub fn embed_one(&self, text: &str) -> Result<Vec<f32>> {
         let ids = self.inner.tokenizer.encode_one(text);
@@ -659,6 +700,19 @@ impl BgeSmallEncoder {
         truncate_dim: Option<usize>,
         normalize_l2: bool,
     ) -> Result<Vec<f32>> {
+        let (cls, _) =
+            self.encode_token_ids_full(token_ids, valid_len, truncate_dim, normalize_l2, false)?;
+        Ok(cls)
+    }
+
+    fn encode_token_ids_full(
+        &self,
+        token_ids: &[u32],
+        valid_len: usize,
+        truncate_dim: Option<usize>,
+        normalize_l2: bool,
+        capture_token_states: bool,
+    ) -> Result<(Vec<f32>, Option<Vec<f32>>)> {
         let inner = &*self.inner;
         let cfg = &inner.cfg;
         let h = cfg.hidden_size;
@@ -918,17 +972,32 @@ impl BgeSmallEncoder {
         }
 
         if let Some(ref fn_w) = inner.final_norm_w {
-            apply_norm(
-                cfg.norm_kind,
-                &hidden_a[..h],
-                h,
-                fn_w,
-                &inner.final_norm_b,
-                eps,
-                norm_buf,
-            );
-            hidden_a[..h].copy_from_slice(norm_buf);
+            if capture_token_states {
+                apply_norm(
+                    cfg.norm_kind,
+                    &hidden_a[..sh],
+                    h,
+                    fn_w,
+                    &inner.final_norm_b,
+                    eps,
+                    &mut hidden_b[..sh],
+                );
+                hidden_a[..sh].copy_from_slice(&hidden_b[..sh]);
+            } else {
+                apply_norm(
+                    cfg.norm_kind,
+                    &hidden_a[..h],
+                    h,
+                    fn_w,
+                    &inner.final_norm_b,
+                    eps,
+                    norm_buf,
+                );
+                hidden_a[..h].copy_from_slice(norm_buf);
+            }
         }
+
+        let token_states_opt = capture_token_states.then(|| hidden_a[..sh].to_vec());
 
         // Optional orthogonal Matryoshka spectral PCA basis rotation (`encoder.out_proj.weight` +
         // optional `encoder.out_proj.bias` cone-mean alignment, `RFC-PLATONIC-02` §3 Step 2 & `MSG-029` §1).
@@ -961,7 +1030,7 @@ impl BgeSmallEncoder {
         if normalize_l2 {
             l2_normalize_inplace(&mut cls_out);
         }
-        Ok(cls_out)
+        Ok((cls_out, token_states_opt))
     }
 }
 

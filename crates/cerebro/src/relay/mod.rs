@@ -18,8 +18,10 @@ use std::{sync::Arc, time::Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+#[cfg(feature = "embeddings")]
+use crate::ops::ALL_67_TOOL_NAMES;
 use crate::{
-    ops::{classify_tool_safety, execute_tool, ExecMode, ToolSafetyTier},
+    ops::{classify_tool_safety, execute_tool, round3, wire_node, ExecMode, ToolSafetyTier},
     types::{AgentId, MemoryId, VisibilityScope},
     CerebroCortex,
 };
@@ -27,6 +29,96 @@ use crate::{
 pub use bytecode::{BytecodePlan, PlannedOp, SlmVerb};
 pub use extractive::{synthesize_mmr_from_recall_array, CitationChip};
 pub use session::{PendingConfirmationView, PendingGuardedPlan, RelaySession, RelaySessionStore};
+
+/// Lazy / test-injectable onboard `Wernicke-1.5M` (+ `B2` `Broca-32M`) runtime handle (`Slice B1`, `D20`).
+#[derive(Default)]
+pub struct LanguageCenterHandle {
+    #[cfg(feature = "embeddings")]
+    wernicke_cell: tokio::sync::OnceCell<Option<cerebro_infer::WernickeRouter>>,
+    #[cfg(feature = "embeddings")]
+    wernicke_override: std::sync::RwLock<Option<cerebro_infer::WernickeRouter>>,
+    #[cfg(feature = "embeddings")]
+    dedicated_bge_cell: tokio::sync::OnceCell<Option<cerebro_infer::BgeSmallEncoder>>,
+    #[cfg(feature = "embeddings")]
+    dedicated_bge_override: std::sync::RwLock<Option<cerebro_infer::BgeSmallEncoder>>,
+}
+
+impl LanguageCenterHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(feature = "embeddings")]
+    pub fn install_wernicke(&self, router: cerebro_infer::WernickeRouter) {
+        *self
+            .wernicke_override
+            .write()
+            .expect("wernicke_override poisoned") = Some(router);
+    }
+
+    #[cfg(feature = "embeddings")]
+    pub fn install_dedicated_bge(&self, enc: cerebro_infer::BgeSmallEncoder) {
+        *self
+            .dedicated_bge_override
+            .write()
+            .expect("dedicated_bge_override poisoned") = Some(enc);
+    }
+
+    #[cfg(feature = "embeddings")]
+    pub async fn wernicke(&self) -> Option<cerebro_infer::WernickeRouter> {
+        if let Some(ov) = self
+            .wernicke_override
+            .read()
+            .expect("wernicke_override poisoned")
+            .clone()
+        {
+            return Some(ov);
+        }
+        self.wernicke_cell
+            .get_or_init(|| async {
+                match crate::infer_hub::load_optional_wernicke_router().await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!(
+                            "WernickeRouter load failed ({e}) — falling back to rule_lite"
+                        );
+                        None
+                    }
+                }
+            })
+            .await
+            .clone()
+    }
+
+    /// Lazily resolve a dedicated unrotated `384d` `BAAI/bge-small-en-v1.5` encoder ONLY when
+    /// `Wernicke`/`Broca` is installed and the active `CEREBRO_EMBED_MODEL` is not standard `BGE-small`
+    /// (`MSG-033` Check #3 width/basis guard).
+    #[cfg(feature = "embeddings")]
+    pub async fn dedicated_bge_small(&self) -> Option<cerebro_infer::BgeSmallEncoder> {
+        if let Some(ov) = self
+            .dedicated_bge_override
+            .read()
+            .expect("dedicated_bge_override poisoned")
+            .clone()
+        {
+            return Some(ov);
+        }
+        self.dedicated_bge_cell
+            .get_or_init(|| async {
+                match crate::infer_hub::load_bge_small_encoder("BAAI/bge-small-en-v1.5").await {
+                    Ok(enc) => Some(enc),
+                    Err(e) => {
+                        tracing::warn!(
+                            "dedicated BGE-small load for LanguageCenter failed ({e}) — degrading to rule_lite"
+                        );
+                        None
+                    }
+                }
+            })
+            .await
+            .clone()
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelayRequest {
@@ -143,6 +235,7 @@ pub async fn execute_relay(
                 ExecMode::RelayMutate {
                     allow_guarded: true,
                 },
+                None,
                 t0,
             )
             .await;
@@ -153,15 +246,38 @@ pub async fn execute_relay(
         anyhow::bail!("relay input must not be empty");
     }
 
-    // 2. Snapshot current session registers & compile plan.
+    // 2. Snapshot current session registers & compile plan (`Wernicke-1.5M` when available, else `rule_lite`).
     let session_snap = brain.relay_sessions.snapshot(&scope, sid);
-    let raw_plan = plan_rule_lite(
+    let (raw_plan, precomputed_hub_cls) = try_plan_with_wernicke(
+        brain,
+        &scope,
         req.verb,
         trimmed_input,
         req.hint.as_deref(),
         req.agent_id.as_deref(),
         &session_snap,
-    )?;
+    )
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("Wernicke planning fallback ({e}) — using rule_lite");
+        (
+            plan_rule_lite(
+                req.verb,
+                trimmed_input,
+                req.hint.as_deref(),
+                req.agent_id.as_deref(),
+                &session_snap,
+            )
+            .unwrap_or_else(|_| {
+                BytecodePlan::single(
+                    "rule_lite",
+                    "recall",
+                    json!({"query": trimmed_input, "top_k": 5}),
+                )
+            }),
+            None,
+        )
+    });
     let mut resolved_plan = raw_plan.resolve_registers(&session_snap)?;
     for op in &mut resolved_plan.ops {
         stamp_agent_id(&mut op.args, req.agent_id.as_deref());
@@ -189,6 +305,7 @@ pub async fn execute_relay(
                 trimmed_input,
                 resolved_plan,
                 ExecMode::RelayReadOnly,
+                precomputed_hub_cls,
                 t0,
             )
             .await
@@ -215,6 +332,7 @@ pub async fn execute_relay(
                 ExecMode::RelayMutate {
                     allow_guarded: false,
                 },
+                None,
                 t0,
             )
             .await
@@ -264,6 +382,7 @@ pub async fn execute_relay(
                 ExecMode::RelayMutate {
                     allow_guarded: false,
                 },
+                precomputed_hub_cls,
                 t0,
             )
             .await
@@ -282,6 +401,7 @@ async fn run_resolved_plan(
     raw_input: &str,
     plan: BytecodePlan,
     mode: ExecMode,
+    mut precomputed_hub_cls: Option<Vec<f32>>,
     t0: Instant,
 ) -> anyhow::Result<RelayResponse> {
     let mut traces = Vec::with_capacity(plan.ops.len());
@@ -297,7 +417,32 @@ async fn run_resolved_plan(
     for op in &plan.ops {
         let tier = classify_tool_safety(&op.tool, &op.args)?;
         let op_t0 = Instant::now();
-        let out = execute_tool(brain, &op.tool, &op.args, mode).await?;
+        // Zero-duplicate-pass fast path (`RFC-BROCA-01` §1.2): if `encode_tokens_and_cls`
+        // already computed `cls_norm` on `raw_input` using the active hub BGE-small encoder,
+        // reuse it directly in `recall_readonly_with_embedding`!
+        let out = if mode == ExecMode::RelayReadOnly
+            && matches!(op.tool.as_str(), "recall" | "memory_search")
+            && op.args["query"].as_str() == Some(raw_input)
+            && precomputed_hub_cls.is_some()
+        {
+            let k = (op.args["top_k"].as_u64().unwrap_or(5) as usize).clamp(1, 200);
+            let q_scope = if op.tool == "recall" && op.args["visibility"].as_str() == Some("shared")
+            {
+                VisibilityScope::shared_only()
+            } else {
+                scope.clone()
+            };
+            let results = brain
+                .recall_readonly_with_embedding(precomputed_hub_cls.take(), raw_input, k, q_scope)
+                .await?;
+            let arr: Vec<Value> = results
+                .into_iter()
+                .map(|(node, score, _)| json!({ "memory": wire_node(&node), "score": round3(score) }))
+                .collect();
+            json!(arr)
+        } else {
+            execute_tool(brain, &op.tool, &op.args, mode).await?
+        };
         let dur = elapsed_ms(op_t0);
         traces.push(OpExecutionTrace {
             tool: op.tool.clone(),
@@ -433,6 +578,402 @@ async fn run_resolved_plan(
 
 fn elapsed_ms(t0: Instant) -> f64 {
     ((t0.elapsed().as_secs_f64() * 1000.0) * 100.0).round() / 100.0
+}
+
+// ---------------------------------------------------------------------------
+// Stage 1: Pure-Rust `WernickeRouter` (`1.5M`) Neural Reflex Planner (`Slice B1`, `D20`)
+// ---------------------------------------------------------------------------
+
+#[cfg(not(feature = "embeddings"))]
+async fn try_plan_with_wernicke(
+    _brain: &Arc<CerebroCortex>,
+    _scope: &VisibilityScope,
+    verb: SlmVerb,
+    input: &str,
+    hint: Option<&str>,
+    agent_id: Option<&str>,
+    session: &RelaySession,
+) -> anyhow::Result<(BytecodePlan, Option<Vec<f32>>)> {
+    Ok((plan_rule_lite(verb, input, hint, agent_id, session)?, None))
+}
+
+#[cfg(feature = "embeddings")]
+async fn try_plan_with_wernicke(
+    brain: &Arc<CerebroCortex>,
+    scope: &VisibilityScope,
+    verb: SlmVerb,
+    input: &str,
+    hint: Option<&str>,
+    agent_id: Option<&str>,
+    session: &RelaySession,
+) -> anyhow::Result<(BytecodePlan, Option<Vec<f32>>)> {
+    let Some(wernicke) = brain.language_center.wernicke().await else {
+        return Ok((plan_rule_lite(verb, input, hint, agent_id, session)?, None));
+    };
+
+    // Resolve an unrotated `384d` `BAAI/bge-small-en-v1.5` encoder:
+    // - Fast path (`0` extra models / `0` duplicate forward passes!): reuse the brain's active
+    //   `EmbedderHandle` when `is_standard_bge_small()`.
+    // - Width/basis guard (`MSG-033` Check #3): when `CEREBRO_EMBED_MODEL` is `768d` `Platonic-109M`
+    //   or rotated `Platonic-33M`, lazily tap `dedicated_bge_small()` for `Wernicke` while leaving
+    //   hub vector search on the active hub embedder (`can_reuse_cls_for_hub = false`).
+    let hub_embedder = brain.storage.read().await.vector.embedder_handle();
+    let (encoded, can_reuse_cls_for_hub) = match hub_embedder {
+        Some(eh) if eh.is_standard_bge_small() => {
+            let seq = eh.encode_tokens_and_cls(input.to_string()).await?;
+            (seq, true)
+        }
+        _ => {
+            let Some(ded_bge) = brain.language_center.dedicated_bge_small().await else {
+                return Ok((plan_rule_lite(verb, input, hint, agent_id, session)?, None));
+            };
+            let txt = input.to_string();
+            let seq =
+                tokio::task::spawn_blocking(move || ded_bge.encode_tokens_and_cls(&txt)).await??;
+            (seq, false)
+        }
+    };
+
+    // Peek cognitive trajectory (`s_ctx`) and Micro-JEPA `TemporalNext` lookahead (`s_pred_next`).
+    let enc_dim = wernicke.config().enc_dim;
+    let now = chrono::Utc::now();
+    let s_ctx = brain
+        .trajectory
+        .lock()
+        .expect("trajectory mutex poisoned")
+        .peek_context_vector(&scope.agent_id, now, enc_dim);
+    let s_pred_next = s_ctx.as_deref().and_then(|ctx| {
+        let st = brain
+            .jepa_snapshot()
+            .ready_associative(brain.jepa_config.min_steps)?;
+        if st.predictor.embed_dim != enc_dim {
+            return None;
+        }
+        let heads = st
+            .predictor
+            .predict(ctx, crate::jepa::TransitionCondition::TemporalNext);
+        heads.into_iter().next()
+    });
+    let session_flags = session.feature_flags(verb.code());
+
+    let raw_owned = input.to_string();
+    let enc_clone = encoded.clone();
+    let pred = tokio::task::spawn_blocking(move || {
+        wernicke.route(
+            &raw_owned,
+            &enc_clone,
+            s_ctx.as_deref(),
+            s_pred_next.as_deref(),
+            &session_flags,
+        )
+    })
+    .await??;
+
+    let reusable_cls = can_reuse_cls_for_hub.then_some(encoded.cls_norm);
+
+    if pred.needs_broca_plan {
+        // Until Stage-2 `BrocaFidDecoder` (`B2`) is installed, fall back cleanly to `rule_lite` on compound requests.
+        let mut fallback = plan_rule_lite(verb, input, hint, agent_id, session)?;
+        fallback.engine = "wernicke_1.5m".to_string();
+        return Ok((fallback, reusable_cls));
+    }
+
+    let plan = compile_wernicke_prediction(&pred, verb, input, hint, agent_id, session)?;
+    // Only reuse `cls_norm` when the query string passed to `recall` equals the full `input`!
+    let query_unchanged = plan
+        .ops
+        .first()
+        .and_then(|op| op.args.get("query"))
+        .and_then(Value::as_str)
+        == Some(input);
+    Ok((plan, if query_unchanged { reusable_cls } else { None }))
+}
+
+#[cfg(feature = "embeddings")]
+fn compile_wernicke_prediction(
+    pred: &cerebro_infer::WernickePrediction,
+    verb: SlmVerb,
+    raw_input: &str,
+    hint: Option<&str>,
+    agent_id: Option<&str>,
+    session: &RelaySession,
+) -> anyhow::Result<BytecodePlan> {
+    use cerebro_infer::{WernickeOpcode, WernickeSlotRole};
+
+    const MEM_TYPES: [&str; 6] = [
+        "episodic",
+        "semantic",
+        "procedural",
+        "affective",
+        "prospective",
+        "schematic",
+    ];
+    const LINK_TYPES: [&str; 9] = [
+        "temporal",
+        "causal",
+        "semantic",
+        "affective",
+        "contextual",
+        "contradicts",
+        "supports",
+        "derived_from",
+        "part_of",
+    ];
+
+    let primary_span = pred.spans[WernickeSlotRole::PrimaryText as usize]
+        .as_ref()
+        .map(|s| s.text.as_str())
+        .filter(|s| !s.is_empty());
+    let secondary_span = pred.spans[WernickeSlotRole::SecondaryTarget as usize]
+        .as_ref()
+        .map(|s| s.text.as_str())
+        .filter(|s| !s.is_empty());
+    let tag_span = pred.spans[WernickeSlotRole::TagList as usize]
+        .as_ref()
+        .map(|s| s.text.as_str())
+        .filter(|s| !s.is_empty());
+    let path_span = pred.spans[WernickeSlotRole::FilePath as usize]
+        .as_ref()
+        .map(|s| s.text.as_str())
+        .filter(|s| !s.is_empty());
+
+    // Select the highest-scoring opcode permissible under `verb`:
+    let chosen_tool: &str = match verb {
+        SlmVerb::Ask => {
+            // Pick highest-logit `Read` tool (`0..67`) so `cerebro_ask` never plans a mutation!
+            let mut best_tool = "recall";
+            let mut best_logit = f32::NEG_INFINITY;
+            for (idx, &tname) in ALL_67_TOOL_NAMES.iter().enumerate() {
+                if classify_tool_safety(tname, &json!({})).ok() == Some(ToolSafetyTier::Read) {
+                    let l = pred
+                        .opcode_logits
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(f32::NEG_INFINITY);
+                    if l > best_logit {
+                        best_logit = l;
+                        best_tool = tname;
+                    }
+                }
+            }
+            best_tool
+        }
+        SlmVerb::Save => match pred.opcode {
+            WernickeOpcode::Tool(idx) => {
+                let cand = ALL_67_TOOL_NAMES
+                    .get(idx as usize)
+                    .copied()
+                    .unwrap_or("remember");
+                if matches!(
+                    cand,
+                    "remember"
+                        | "memory_store"
+                        | "store_intention"
+                        | "store_procedure"
+                        | "session_save"
+                        | "create_schema"
+                ) {
+                    cand
+                } else {
+                    "remember"
+                }
+            }
+            _ => "remember",
+        },
+        SlmVerb::Act => match pred.opcode {
+            WernickeOpcode::Tool(idx) => ALL_67_TOOL_NAMES
+                .get(idx as usize)
+                .copied()
+                .unwrap_or("recall"),
+            _ => {
+                let mut fb = plan_rule_lite(verb, raw_input, hint, agent_id, session)?;
+                fb.engine = "wernicke_1.5m".to_string();
+                return Ok(fb);
+            }
+        },
+    };
+
+    let tags_vec: Vec<String> = tag_span
+        .map(|ts| {
+            ts.split(|c: char| c.is_whitespace() || c == ',')
+                .map(|w| w.trim().trim_start_matches('#'))
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let resolve_entity = |reg: cerebro_infer::WernickeRegCode,
+                          span_opt: Option<&str>,
+                          default_reg: &str|
+     -> String {
+        if let Some(sym) = reg.symbolic_placeholder() {
+            sym.to_string()
+        } else if let Some(sp) = span_opt {
+            sp.trim().trim_start_matches('#').to_string()
+        } else {
+            default_reg.to_string()
+        }
+    };
+
+    let mut args = match chosen_tool {
+        "recall" | "memory_search" | "session_recall" => json!({
+            "query": primary_span.unwrap_or(raw_input),
+            "top_k": 5,
+        }),
+        "search_vision" => json!({
+            "query": primary_span.unwrap_or(raw_input),
+            "k": 5,
+        }),
+        "cortex_stats" | "memory_health" | "memory_graph_stats" | "dream_status"
+        | "emotional_summary" | "activation_heatmap" | "audit_summary" | "list_agents"
+        | "list_tags" | "list_threads" | "purge_all_deleted" => json!({}),
+        "list_intentions"
+        | "list_procedures"
+        | "list_schemas"
+        | "list_episodes"
+        | "list_deleted"
+        | "export_memories"
+        | "query_audit"
+        | "check_inbox"
+        | "activation_at_risk"
+        | "check_near_duplicates" => json!({ "limit": 10 }),
+        "find_by_tags" => {
+            let t = if !tags_vec.is_empty() {
+                tags_vec
+            } else {
+                vec![primary_span.unwrap_or(raw_input).to_string()]
+            };
+            json!({ "tags": t, "limit": 10 })
+        }
+        "find_relevant_procedures" => json!({
+            "query": primary_span.unwrap_or(raw_input),
+            "tags": tags_vec,
+            "limit": 5,
+        }),
+        "find_matching_schemas" => json!({
+            "tags": tags_vec,
+            "concepts": [primary_span.unwrap_or(raw_input)],
+            "limit": 5,
+        }),
+        "cognitive_bootstrap" => json!({
+            "query": primary_span.unwrap_or(raw_input),
+            "mode": "standard",
+        }),
+        "get_memory"
+        | "memory_neighbors"
+        | "activation_curve"
+        | "get_memory_versions"
+        | "delete_memory"
+        | "restore_memory"
+        | "purge_memory"
+        | "resolve_intention"
+        | "share_memory" => {
+            let target = resolve_entity(pred.src_reg, primary_span, "$LAST_SAVED");
+            json!({ "memory_id": target })
+        }
+        "get_schema_sources" => {
+            let target = resolve_entity(pred.src_reg, primary_span, "$LAST_SAVED");
+            json!({ "schema_id": target })
+        }
+        "common_neighbors" => {
+            let a = resolve_entity(pred.src_reg, primary_span, "$RECALL_0");
+            let b = resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED");
+            json!({ "memory_id_a": a, "memory_id_b": b })
+        }
+        "find_path" => {
+            let a = resolve_entity(pred.src_reg, primary_span, "$RECALL_0");
+            let b = resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED");
+            json!({ "source_id": a, "target_id": b })
+        }
+        "associate" => {
+            let src = resolve_entity(pred.src_reg, primary_span, "$RECALL_0");
+            let dst = resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED");
+            let lt = LINK_TYPES
+                .get(pred.link_type_idx)
+                .copied()
+                .unwrap_or("semantic");
+            json!({
+                "source_id": src,
+                "target_id": dst,
+                "link_type": lt,
+                "weight": (pred.salience as f64).clamp(0.2, 1.0),
+            })
+        }
+        "remember" | "memory_store" | "session_save" => {
+            let body = ensure_min_content_len(primary_span.unwrap_or(raw_input));
+            let mt = MEM_TYPES
+                .get(pred.mem_type_idx)
+                .copied()
+                .unwrap_or("episodic");
+            let mut obj = json!({
+                "content": body,
+                "memory_type": mt,
+                "salience": (pred.salience as f64).clamp(0.1, 1.0),
+            });
+            if !tags_vec.is_empty() {
+                obj["tags"] = json!(tags_vec);
+            }
+            if hint.is_some_and(|h| h.to_ascii_lowercase().contains("private")) {
+                obj["visibility"] = json!("private");
+            }
+            obj
+        }
+        "store_intention" | "store_procedure" | "create_schema" => {
+            let body = ensure_min_content_len(primary_span.unwrap_or(raw_input));
+            let mut obj = json!({
+                "content": body,
+                "salience": (pred.salience as f64).clamp(0.1, 1.0),
+            });
+            if !tags_vec.is_empty() {
+                obj["tags"] = json!(tags_vec);
+            }
+            obj
+        }
+        "update_memory" => {
+            let target = resolve_entity(pred.src_reg, secondary_span, "$LAST_SAVED");
+            let mut obj = json!({ "memory_id": target });
+            if let Some(body) = primary_span {
+                obj["content"] = json!(ensure_min_content_len(body));
+            }
+            if !tags_vec.is_empty() {
+                obj["tags"] = json!(tags_vec);
+            }
+            obj
+        }
+        "episode_start" => json!({ "title": primary_span.unwrap_or(raw_input) }),
+        "episode_add_step" => {
+            let ep = resolve_entity(pred.src_reg, secondary_span, "$ACTIVE_EPISODE");
+            json!({
+                "episode_id": ep,
+                "description": primary_span.unwrap_or(raw_input),
+            })
+        }
+        "episode_end" | "get_episode" | "get_episode_memories" => {
+            let ep = resolve_entity(pred.src_reg, primary_span, "$ACTIVE_EPISODE");
+            json!({ "episode_id": ep })
+        }
+        "ingest_file" => json!({
+            "file_path": path_span.or(primary_span).unwrap_or(raw_input),
+            "tags": tags_vec,
+        }),
+        "dream_run" => {
+            let low = raw_input.to_ascii_lowercase();
+            let paid = contains_any(&low, &["with llm", "full llm", "cloud dream", "paid"]);
+            json!({ "max_llm_calls": if paid { 20 } else { 0 } })
+        }
+        "delete_tag" => json!({
+            "tag": tag_span.or(primary_span).unwrap_or(raw_input).trim_start_matches('#'),
+        }),
+        _ => {
+            let mut fb = plan_rule_lite(verb, raw_input, hint, agent_id, session)?;
+            fb.engine = "wernicke_1.5m".to_string();
+            return Ok(fb);
+        }
+    };
+
+    stamp_agent_id(&mut args, agent_id);
+    Ok(BytecodePlan::single("wernicke_1.5m", chosen_tool, args))
 }
 
 // ---------------------------------------------------------------------------
@@ -892,4 +1433,256 @@ fn infer_pair_entity_refs(
         return Ok((refs[0].clone(), fallback));
     }
     Ok(("$RECALL_0".to_string(), "$LAST_SAVED".to_string()))
+}
+
+#[cfg(all(test, feature = "embeddings"))]
+mod b1_wernicke_relay_tests {
+    use super::*;
+    use crate::config::Config;
+    use cerebro_infer::{
+        pack_safetensors_bytes_to_q8, BertActKind, BertConfig, BertJepaEncoder, BertNormKind,
+        MmapWeights, WernickeConfig, WernickeRouter, WordPieceTokenizer, WERNICKE_NUM_FAMILIES,
+        WERNICKE_NUM_LINK_TYPES, WERNICKE_NUM_MEM_TYPES, WERNICKE_NUM_OPCODES,
+        WERNICKE_NUM_PTR_SLOTS, WERNICKE_NUM_REG_CODES,
+    };
+    use std::collections::HashMap;
+    use tempfile::TempDir;
+
+    fn st_bytes(tensors: &[(&str, &[usize], &[f32])]) -> Vec<u8> {
+        let mut header = serde_json::Map::new();
+        let mut off = 0usize;
+        let mut body = Vec::new();
+        for &(name, shape, data) in tensors {
+            let end = off + data.len() * 4;
+            for &v in data {
+                body.extend_from_slice(&v.to_le_bytes());
+            }
+            header.insert(
+                name.to_string(),
+                json!({"dtype": "F32", "shape": shape, "data_offsets": [off, end]}),
+            );
+            off = end;
+        }
+        let hb = serde_json::to_vec(&Value::Object(header)).unwrap();
+        let mut out = Vec::with_capacity(8 + hb.len() + body.len());
+        out.extend_from_slice(&(hb.len() as u64).to_le_bytes());
+        out.extend_from_slice(&hb);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    fn make_synthetic_bge_and_wernicke() -> (BertJepaEncoder, WernickeRouter) {
+        let mut vmap = HashMap::new();
+        for (i, &t) in ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "stats", "cortex", "now"]
+            .iter()
+            .enumerate()
+        {
+            vmap.insert(t.to_string(), i as u32);
+        }
+        let tok = WordPieceTokenizer::from_vocab_map(vmap, 64, true).unwrap();
+        let h = 384usize;
+        let inter = 768usize;
+        let cfg = BertConfig {
+            vocab_size: 16,
+            hidden_size: h,
+            num_hidden_layers: 1,
+            num_attention_heads: 12,
+            intermediate_size: inter,
+            max_position_embeddings: 64,
+            layer_norm_eps: 1e-6,
+            norm_kind: BertNormKind::LayerNorm,
+            act_kind: BertActKind::ErfGelu,
+            has_bias: true,
+            pre_norm: false,
+            truncate_dim: None,
+        };
+        let ones_h = vec![1.0f32; h];
+        let zeros_h = vec![0.0f32; h];
+        let zeros_i = vec![0.0f32; inter];
+        let mut w_emb = vec![0.05f32; 16 * h];
+        w_emb[0] = 1.0;
+        let p_emb = vec![0.01f32; 64 * h];
+        let tt_emb = vec![0.0f32; 2 * h];
+        let z_hh = vec![0.0f32; h * h];
+        let z_ih = vec![0.0f32; inter * h];
+        let z_hi = vec![0.0f32; h * inter];
+
+        let bge_q8 = pack_safetensors_bytes_to_q8(&st_bytes(&[
+            ("embeddings.word_embeddings.weight", &[16, h], &w_emb),
+            ("embeddings.position_embeddings.weight", &[64, h], &p_emb),
+            ("embeddings.token_type_embeddings.weight", &[2, h], &tt_emb),
+            ("embeddings.LayerNorm.weight", &[h], &ones_h),
+            ("embeddings.LayerNorm.bias", &[h], &zeros_h),
+            (
+                "encoder.layer.0.attention.self.query.weight",
+                &[h, h],
+                &z_hh,
+            ),
+            ("encoder.layer.0.attention.self.query.bias", &[h], &zeros_h),
+            ("encoder.layer.0.attention.self.key.weight", &[h, h], &z_hh),
+            ("encoder.layer.0.attention.self.key.bias", &[h], &zeros_h),
+            (
+                "encoder.layer.0.attention.self.value.weight",
+                &[h, h],
+                &z_hh,
+            ),
+            ("encoder.layer.0.attention.self.value.bias", &[h], &zeros_h),
+            (
+                "encoder.layer.0.attention.output.dense.weight",
+                &[h, h],
+                &z_hh,
+            ),
+            (
+                "encoder.layer.0.attention.output.dense.bias",
+                &[h],
+                &zeros_h,
+            ),
+            (
+                "encoder.layer.0.attention.output.LayerNorm.weight",
+                &[h],
+                &ones_h,
+            ),
+            (
+                "encoder.layer.0.attention.output.LayerNorm.bias",
+                &[h],
+                &zeros_h,
+            ),
+            (
+                "encoder.layer.0.intermediate.dense.weight",
+                &[inter, h],
+                &z_ih,
+            ),
+            (
+                "encoder.layer.0.intermediate.dense.bias",
+                &[inter],
+                &zeros_i,
+            ),
+            ("encoder.layer.0.output.dense.weight", &[h, inter], &z_hi),
+            ("encoder.layer.0.output.dense.bias", &[h], &zeros_h),
+            ("encoder.layer.0.output.LayerNorm.weight", &[h], &ones_h),
+            ("encoder.layer.0.output.LayerNorm.bias", &[h], &zeros_h),
+        ]))
+        .unwrap();
+        let bge = BertJepaEncoder::new(MmapWeights::from_bytes(bge_q8).unwrap(), tok, cfg).unwrap();
+
+        let wc = WernickeConfig {
+            enc_dim: 384,
+            trunk_in_dim: 1216,
+            hidden_dim: 128,
+            mlp_dim: 256,
+            ptr_dim: 64,
+            rms_eps: 1e-6,
+        };
+        let wh = wc.hidden_dim;
+        let wm = wc.mlp_dim;
+        let wp = wc.ptr_dim;
+        let stats_idx = ALL_67_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "cortex_stats")
+            .unwrap();
+        let mut op_b = vec![0.0f32; WERNICKE_NUM_OPCODES];
+        op_b[stats_idx] = 8.0;
+        let esc_b = vec![3.0f32, -3.0];
+
+        let w_q8 = pack_safetensors_bytes_to_q8(&st_bytes(&[
+            (
+                "trunk.in_proj.weight",
+                &[wh, wc.trunk_in_dim],
+                &vec![0.0f32; wh * wc.trunk_in_dim],
+            ),
+            ("trunk.norm1.weight", &[wh], &vec![1.0f32; wh]),
+            ("trunk.gate_proj.weight", &[wm, wh], &vec![0.0f32; wm * wh]),
+            ("trunk.up_proj.weight", &[wm, wh], &vec![0.0f32; wm * wh]),
+            ("trunk.down_proj.weight", &[wh, wm], &vec![0.0f32; wh * wm]),
+            ("trunk.norm2.weight", &[wh], &vec![1.0f32; wh]),
+            (
+                "pointer.tok_proj.weight",
+                &[wp, 384],
+                &vec![0.0f32; wp * 384],
+            ),
+            (
+                "pointer.query_proj.weight",
+                &[WERNICKE_NUM_PTR_SLOTS * 2 * wp, wh],
+                &vec![0.0f32; WERNICKE_NUM_PTR_SLOTS * 2 * wp * wh],
+            ),
+            (
+                "heads.family.weight",
+                &[WERNICKE_NUM_FAMILIES, wh],
+                &vec![0.0f32; WERNICKE_NUM_FAMILIES * wh],
+            ),
+            (
+                "heads.opcode.weight",
+                &[WERNICKE_NUM_OPCODES, wh],
+                &vec![0.0f32; WERNICKE_NUM_OPCODES * wh],
+            ),
+            ("heads.opcode.bias", &[WERNICKE_NUM_OPCODES], &op_b),
+            ("heads.escalate.weight", &[2, wh], &vec![0.0f32; 2 * wh]),
+            ("heads.escalate.bias", &[2], &esc_b),
+            (
+                "heads.mem_type.weight",
+                &[WERNICKE_NUM_MEM_TYPES, wh],
+                &vec![0.0f32; WERNICKE_NUM_MEM_TYPES * wh],
+            ),
+            (
+                "heads.link_type.weight",
+                &[WERNICKE_NUM_LINK_TYPES, wh],
+                &vec![0.0f32; WERNICKE_NUM_LINK_TYPES * wh],
+            ),
+            (
+                "heads.src_reg.weight",
+                &[WERNICKE_NUM_REG_CODES, wh],
+                &vec![0.0f32; WERNICKE_NUM_REG_CODES * wh],
+            ),
+            (
+                "heads.dst_reg.weight",
+                &[WERNICKE_NUM_REG_CODES, wh],
+                &vec![0.0f32; WERNICKE_NUM_REG_CODES * wh],
+            ),
+            ("heads.salience.weight", &[1, wh], &vec![0.0f32; wh]),
+        ]))
+        .unwrap();
+        let router = WernickeRouter::new(MmapWeights::from_bytes(w_q8).unwrap(), wc).unwrap();
+        (bge, router)
+    }
+
+    #[tokio::test]
+    async fn execute_relay_routes_through_wernicke_and_dedicated_bge_fallback() {
+        let dir = TempDir::new().unwrap();
+        let brain = Arc::new(
+            CerebroCortex::new(Config {
+                db_path: dir.path().join("b1_relay.db"),
+                anthropic_key: None,
+                embed_model: "".into(), // active hub has no embedder -> exercises `dedicated_bge_small` guard!
+            })
+            .await
+            .unwrap(),
+        );
+        let (bge, router) = make_synthetic_bge_and_wernicke();
+        brain.language_center.install_dedicated_bge(bge);
+        brain.language_center.install_wernicke(router);
+
+        // Input intentionally lacks `"cortex stats"` keywords so `rule_lite` would route to `recall`,
+        // proving `wernicke_1.5m` neural opcode head drove execution to `cortex_stats`!
+        let resp = execute_relay(
+            &brain,
+            RelayRequest {
+                verb: SlmVerb::Ask,
+                input: "status overview please".into(),
+                hint: None,
+                detail: None,
+                session_id: Some("w1".into()),
+                agent_id: Some("FORGE".into()),
+                confirm: false,
+                confirm_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resp.engine, "wernicke_1.5m");
+        assert_eq!(resp.status, "ok");
+        assert_eq!(resp.ops_executed.len(), 1);
+        assert_eq!(resp.ops_executed[0].tool, "cortex_stats");
+        assert!(resp.answer.contains("memories"));
+    }
 }

@@ -29,9 +29,13 @@ pub use models::{
     extract_revin_multiscale_patches, preprocess_clip_patches, AudioJepaConfig, AudioJepaEncoder,
     AudioJepaOutput, BertActKind, BertConfig, BertJepaEncoder, BertNormKind, BgeSmallEncoder,
     ChannelVitals, ClipConfig, ClipTextConfig, ClipVisionConfig, ClipVitB32Encoder, DecodedAudio,
-    MtsJepaConfig, MtsJepaEncoder, MtsJepaOutput, MtsWindow, PlatonicVisionFeatures, VlJepaConfig,
-    VlJepaOutput, VlJepaPredictor, AUDIO_MEL_BINS, AUDIO_PATCH_DIM, AUDIO_SAMPLE_RATE,
+    EncodedTextSequence, MtsJepaConfig, MtsJepaEncoder, MtsJepaOutput, MtsWindow,
+    PlatonicVisionFeatures, VlJepaConfig, VlJepaOutput, VlJepaPredictor, WernickeConfig,
+    WernickeFamily, WernickeOpcode, WernickePrediction, WernickeRegCode, WernickeRouter,
+    WernickeSlotRole, WernickeSpan, AUDIO_MEL_BINS, AUDIO_PATCH_DIM, AUDIO_SAMPLE_RATE,
     DEFAULT_FRAME_BURST_MAX, MTS_PATCH_DIM, MTS_TOKENS_PER_CHANNEL, MTS_WINDOW_LEN,
+    WERNICKE_NUM_FAMILIES, WERNICKE_NUM_LINK_TYPES, WERNICKE_NUM_MEM_TYPES, WERNICKE_NUM_OPCODES,
+    WERNICKE_NUM_PTR_SLOTS, WERNICKE_NUM_REG_CODES, WERNICKE_TRUNK_IN_DIM,
 };
 pub use pack::{
     pack_safetensors_bytes_to_q8, pack_safetensors_file_to_q8, F16MatrixView, F32MatrixView,

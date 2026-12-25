@@ -21,7 +21,8 @@ use anyhow::{anyhow, Context, Result};
 use cerebro_infer::{
     pack_safetensors_file_to_q8, AudioJepaConfig, AudioJepaEncoder, BertConfig, BgeSmallEncoder,
     ClipBpeTokenizer, ClipConfig, ClipVitB32Encoder, MmapWeights, MtsJepaConfig, MtsJepaEncoder,
-    PrecisionMode, VlJepaConfig, VlJepaPredictor, WordPieceTokenizer,
+    PrecisionMode, VlJepaConfig, VlJepaPredictor, WernickeConfig, WernickeRouter,
+    WordPieceTokenizer,
 };
 
 const HF_BGE_BASE: &str = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main";
@@ -541,6 +542,97 @@ pub async fn load_optional_mts_jepa_encoder() -> Result<Option<MtsJepaEncoder>> 
     .await
     .context("MTS-JEPA encoder init join failed")??;
     Ok(Some(enc))
+}
+
+/// Discover and load an optional local `WernickeRouter` (`CEREBRO_WERNICKE_PATH`,
+/// `<cache_root>/wernicke-v1/model.{q8.}safetensors`, or `buckmazzta/cerebro-models`, `Slice B1`, `D20`).
+pub async fn load_optional_wernicke_router() -> Result<Option<WernickeRouter>> {
+    let root = model_cache_root();
+    let subdir = root.join("wernicke-v1");
+    let alt_subdir = root.join("cerebro-wernicke-v1");
+    let explicit = std::env::var("CEREBRO_WERNICKE_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let precision = PrecisionMode::from_env();
+    let q8_cand = subdir.join("model.q8.safetensors");
+    let alt_q8_cand = alt_subdir.join("model.q8.safetensors");
+    let raw_cands = [
+        subdir.join("model.safetensors"),
+        alt_subdir.join("model.safetensors"),
+        root.join("cerebro-wernicke-v1.q8.safetensors"),
+        root.join("cerebro-wernicke-v1.safetensors"),
+    ];
+
+    let hf_snaps = discover_cerebro_models_subdir(&subdir, "wernicke-v1");
+    let resolved_weights = if let Some(exp) = explicit {
+        if !exp.is_file() {
+            return Err(anyhow!(
+                "CEREBRO_WERNICKE_PATH does not exist: {}",
+                exp.display()
+            ));
+        }
+        exp
+    } else if precision == PrecisionMode::Q8_0 && q8_cand.is_file() {
+        q8_cand
+    } else if precision == PrecisionMode::Q8_0 && alt_q8_cand.is_file() {
+        alt_q8_cand
+    } else if precision == PrecisionMode::Q8_0
+        && find_file_in_dirs(&hf_snaps, "model.q8.safetensors").is_some()
+    {
+        find_file_in_dirs(&hf_snaps, "model.q8.safetensors").expect("checked above")
+    } else if let Some(raw_src) = raw_cands.into_iter().find(|p| p.is_file()) {
+        let is_already_q8 = raw_src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".q8.safetensors"));
+        if precision == PrecisionMode::Q8_0 && !is_already_q8 {
+            std::fs::create_dir_all(&subdir)?;
+            let src_cl = raw_src.clone();
+            let dst_cl = q8_cand.clone();
+            tokio::task::spawn_blocking(move || pack_safetensors_file_to_q8(&src_cl, &dst_cl))
+                .await
+                .context("Wernicke Q8 packer join failed")?
+                .context("packing Wernicke model.q8.safetensors")?;
+            q8_cand
+        } else {
+            raw_src
+        }
+    } else if precision == PrecisionMode::Q8_0 && auto_fetch_cerebro_models_enabled() {
+        std::fs::create_dir_all(&subdir)?;
+        let _ = download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/wernicke-v1/foundry_meta.json"),
+            &subdir.join("foundry_meta.json"),
+        )
+        .await;
+        download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/wernicke-v1/model.q8.safetensors"),
+            &q8_cand,
+        )
+        .await?;
+        q8_cand
+    } else {
+        return Ok(None);
+    };
+
+    let cfg_cand = resolved_weights
+        .parent()
+        .map(|p| p.join("config.json"))
+        .filter(|p| p.is_file());
+    let router = tokio::task::spawn_blocking(move || -> Result<WernickeRouter> {
+        let weights = MmapWeights::open(&resolved_weights)?;
+        let cfg = if let Some(cp) = cfg_cand {
+            WernickeConfig::from_json_bytes(&std::fs::read(cp)?).unwrap_or_default()
+        } else {
+            WernickeConfig::from_weights_metadata(&weights).unwrap_or_default()
+        };
+        Ok(WernickeRouter::new(weights, cfg)?)
+    })
+    .await
+    .context("WernickeRouter init join failed")??;
+    Ok(Some(router))
 }
 
 fn hf_hub_roots() -> Vec<PathBuf> {
