@@ -280,6 +280,7 @@
     <a href="#telemetry">Foundry &amp; Telemetry</a>
     <a href="#dream">8-Phase Dream</a>
     <a href="#quickstart">Quick Start</a>
+    <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 HF Models ↗</a>
     <a class="btn" href="https://github.com/buckster123/CerebroCortex-RS">GitHub Repo ↗</a>
   </nav>
 </header>
@@ -297,13 +298,14 @@
       </p>
       <div class="cta-row">
         <a class="btn" href="#quickstart">60-Second Quick Start</a>
+        <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 Model Suite (MIT)</a>
         <a class="btn secondary" href="#telemetry">Foundry &amp; Live Telemetry</a>
         <button class="btn secondary" id="pulse-btn" type="button">⚡ Pulse L5 + Simplicial Recall</button>
       </div>
       <div class="pill-strip">
         <span class="pill"><strong>6</strong> Rust Crates</span>
         <span class="pill"><strong>67/67</strong> MCP Tools</span>
-        <span class="pill"><strong>381</strong> Offline Tests</span>
+        <span class="pill"><strong>382</strong> Offline Tests</span>
         <span class="pill"><strong>12.2 ms</strong> BGE Q8_0 SIMD</span>
         <span class="pill"><strong>99.1%</strong> Matryoshka-384</span>
         <span class="pill"><strong>MIT</strong> Core License</span>
@@ -369,8 +371,8 @@
 z_mod_c = l2_norm(x_mod - mu_in);
 z_hub   = l2_norm(Q.project_to_hub(z_mod_c) + mu_out);
 
-// Analytical matched decoder noise floor:
-sigma_matched = sqrt(max(0.0, 2.0 - 2.0 * heldout_cosine));
+// Analytical matched decoder noise floor (arXiv:2610.39302 §5.1):
+sigma_matched = sqrt(max(0.0, max(heldout_cosine, 0.05)^-2 - 1.0));
 
 // Unpaired drift refinement: 25-step log-domain Sinkhorn OT (ε = 0.05)</code></pre>
       </div>
@@ -695,6 +697,9 @@ WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
 cd CerebroCortex-RS
 cargo build --release --locked
 ./scripts/install-local.sh --with-ui
+
+# Optional: mirror the full MIT Omni-Modal Platonic &amp; Stiefel v4 suite offline
+hf download buckmazzta/cerebro-models --local-dir ~/.cache/cerebro-models
 
 # Optional GPU features: --features vulkan  or  --features cuda
 # Launch Lucida 5-Lens Web Observatory on :8765

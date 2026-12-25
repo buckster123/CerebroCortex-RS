@@ -12,12 +12,14 @@ ACT-R + FSRS forgetting math · Collins &amp; Loftus spreading activation · 5-C
 <a href="Cargo.toml"><img alt="Rust Workspace" src="https://img.shields.io/badge/rust-6_crates-orange?logo=rust&logoColor=white"></a>
 <a href="https://github.com/buckster123/CerebroCortex-RS/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/buckster123/CerebroCortex-RS/ci.yml?label=ci"></a>
 <a href="#67-tool-mcp-surface"><img alt="MCP Tools" src="https://img.shields.io/badge/MCP_tools-67%2F67-22c55e"></a>
-<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-381_passing-22c55e"></a>
+<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-382_passing-22c55e"></a>
+<a href="https://huggingface.co/buckmazzta/cerebro-models"><img alt="Hugging Face Models" src="https://img.shields.io/badge/%F0%9F%A4%97_models-cerebro--models-ffb000"></a>
 <a href="https://buckster123.github.io/CerebroCortex-RS/"><img alt="Live Showcase" src="https://img.shields.io/badge/web_showcase-Lucida_Pages-3a7de0"></a>
 </p>
 
 <p>
 <a href="https://buckster123.github.io/CerebroCortex-RS/"><strong>Live Web Showcase</strong></a> ·
+<a href="https://huggingface.co/buckmazzta/cerebro-models"><strong>HF Model Suite</strong></a> ·
 <a href="#60-second-quick-start">Quick Start</a> ·
 <a href="#architecture--surfaces">Architecture</a> ·
 <a href="#cognitive-micro-jepa-layer-5--platonic-pipeline">Cognitive &amp; Platonic Hub</a> ·
@@ -128,7 +130,11 @@ Add `cerebro-cortex` to `~/.gemini/config/mcp_config.json` (or your MCP client c
 }
 ```
 
-- **First write** discovers local `$HF_HOME` / `CEREBRO_MODEL_DIR` weights or downloads `BAAI/bge-small-en-v1.5` over `rustls-tls` and atomically packs a 64-byte-aligned `model.q8.safetensors` (`45.8 MiB`) into `~/.cache/cerebro-models/`. Set `CEREBRO_EMBED_MODEL=""` for instant ~23 MB keyword + spreading-activation + flag-complex topology Nano mode.
+- **First write** discovers local `$HF_HOME` / `CEREBRO_MODEL_DIR` weights or downloads `BAAI/bge-small-en-v1.5` (or official Platonic encoders from [`buckmazzta/cerebro-models`](https://huggingface.co/buckmazzta/cerebro-models)) over `rustls-tls` into `~/.cache/cerebro-models/`. To mirror the full omni-modal Platonic + Stiefel `v4` suite offline in one shot:
+  ```bash
+  hf download buckmazzta/cerebro-models --local-dir ~/.cache/cerebro-models
+  ```
+  Set `CEREBRO_EMBED_MODEL=""` for instant ~23 MB keyword + spreading-activation + flag-complex topology Nano mode.
 - **Launch the Lucida Web Observatory:**
   ```bash
   CEREBRO_DATA_DIR=/path/to/brain-data ./target/release/cerebro-api
@@ -229,7 +235,7 @@ flowchart LR
   Candidates sort by unclamped $S_{\text{base}} \cdot g_{\text{L5}} \cdot g_{\text{topo}}$ and clamp to $[0.0, 1.0]$ on the wire.
 - **Closed-Form Stiefel Orthogonal Procrustes + Sinkhorn OT (`jepa/procrustes.rs`, `jepa/sinkhorn.rs`, `D19`):**
   - Cone-centered paired representations $\tilde{Z}_{\text{mod}} = \operatorname{norm}(Z_{\text{mod}} - \mu_{\text{in}})$ and $\tilde{Z}_{\text{hub}} = \operatorname{norm}(Z_{\text{hub}} - \mu_{\text{out}})$ align via pure-Rust tall `f64` One-Sided Jacobi Thin SVD:
-    $$Q^\star = \arg\min_{Q \in \mathcal{V}_d(\mathbb{R}^D)} \|\tilde{Z}_{\text{mod}} Q - \tilde{Z}_{\text{hub}}\|_F^2, \qquad Q^\top Q = I_d, \qquad \sigma = \sqrt{\max(0, 2 - 2\bar{c})}$$
+    $$Q^\star = \arg\min_{Q \in \mathcal{V}_d(\mathbb{R}^D)} \|\tilde{Z}_{\text{mod}} Q - \tilde{Z}_{\text{hub}}\|_F^2, \qquad Q^\top Q = I_d, \qquad \sigma = \sqrt{\max(\bar{c}, 0.05)^{-2} - 1}$$
   - Unpaired drift refines via 25-step log-domain Sinkhorn optimal transport ($\varepsilon = 0.05$) over the transport plan $P^\star = \operatorname{Sinkhorn}(\tilde{Z}_{\text{mod}} Q_0 \tilde{Z}_{\text{hub}}^\top / \varepsilon)$ followed by weighted Stiefel projection (`CJEP` `arch_version = 4`).
 - **Micro-JEPA & Epps–Pulley `SIGReg` (`jepa/mlp.rs`, `jepa/sigreg.rs`, `jepa/cerebellum_mlp.rs`):**
   - `associative_v1`: 2-layer residual MLP (`384 + 16 cond → 512 → K=3` gated skip heads $\tilde{y}_k = s_x + \alpha_k v_k$), trained with max-logit symmetric InfoNCE ($\tau = 0.07$), Boltzmann Soft-WTA ($\tau_{\text{wta}} = 0.08$), diversity margin $m_{\text{div}} = 0.85$, and 17-point Epps–Pulley characteristic-function `SIGReg` isotropic Gaussian regularization.
@@ -336,8 +342,9 @@ All **67 tools** ship fully implemented over newline-delimited JSON-RPC 2.0 (`"2
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `CEREBRO_DATA_DIR` | `~/.cerebro-cortex/` | Directory containing `cerebro.db` |
-| `CEREBRO_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | `cerebro-infer` text model (`BAAI/bge-small-en-v1.5`, `cerebro-platonic-text-33m`/`109m`, or `""` = ~23 MB Nano tier) |
-| `CEREBRO_MODEL_DIR` | `~/.cache/cerebro-models/` | Local `.q8.safetensors` &amp; `stiefel-bridges/` model cache (also honors `$HF_HOME`) |
+| `CEREBRO_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | `cerebro-infer` text model (`BAAI/bge-small-en-v1.5`, `buckmazzta/cerebro-models/cerebro-platonic-text-33m`/`109m`, or `""` = ~23 MB Nano tier) |
+| `CEREBRO_MODEL_DIR` | `~/.cache/cerebro-models/` | Local `.q8.safetensors` &amp; `stiefel-bridges/` model cache (mirrors [`buckmazzta/cerebro-models`](https://huggingface.co/buckmazzta/cerebro-models) &amp; `$HF_HOME`) |
+| `CEREBRO_AUTO_FETCH_MODELS` | `false` | When `true`, auto-fetches `audio-jepa-v1` &amp; `mts-jepa-v1` from `buckmazzta/cerebro-models` over `rustls-tls` on first `.wav` / `.mts` ingest |
 | `CEREBRO_BRAIN_TIER` | `auto` | `auto` \| `nano` \| `edge` \| `workstation` \| `foundry` hardware dispatch &amp; batch-throttling profile (`P2`) |
 | `CEREBRO_INFER_PRECISION` / `_DEVICE` | `q8_0` / `auto` | `q8_0` \| `f16` \| `f32` precision; `auto` \| `cpu` \| `gpu_force` (`--features cuda` or `--features vulkan`, `CUDA -> Vulkan -> CpuSimd`) |
 | `CEREBRO_VISION_MODE` | `auto` | `platonic` (`1536d` unit-RMS `[CLS ; mean_patch]` + `StiefelBridge` `v4`) \| `auto` \| `vl_jepa` (`384d`) \| `clip` (`512d`) |
@@ -369,13 +376,13 @@ cargo test --workspace --locked
 | Suite | Passing Tests | What It Gates |
 | :--- | :---: | :--- |
 | `cerebro-infer` | **21** | 64-byte `mmap` `.q8.safetensors` (`__metadata__`-preserving), `WordPiece` &amp; `CLIP-BPE` Unicode/Norwegian parity, `AVX512_VNNI`/`AVX2`/`NEON`/`Scalar` Q8 GEMM, 100-memory `BgeSmallEncoder` ONNX parity, multi-width Matryoshka `BertJepaEncoder` (`out_proj.{weight,bias}`), `ClipVitB32Encoder` `512d` + `1536d` Platonic tap + 8-frame burst, `AudioJepaEncoder` `.wav` &amp; `MtsJepaEncoder` `RevIN`, Vulkan UMA &amp; CUDA `DispatchPolicy`, Python Foundry ↔ Rust `CJEP` `v4` roundtrip |
-| `cerebro` (unit) | **182** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading frontier, Layer-5 apical math, Micro-JEPA &amp; 17-point `SIGReg` (16× batch-scale invariance + `f64` grad clipping), tall `f64` One-Sided Jacobi Thin SVD `StiefelBridge` (`v4`) &amp; 25-step log-domain Sinkhorn OT, `u128` flag-complex $(\beta_0, \beta_1)$ mod-2 homology &amp; cavity scanner, 9 engines, LLM SSE parser, 9-format ingest, vision |
+| `cerebro` (unit) | **183** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading frontier, Layer-5 apical math, Micro-JEPA &amp; 17-point `SIGReg` (16× batch-scale invariance + `f64` grad clipping), tall `f64` One-Sided Jacobi Thin SVD `StiefelBridge` (`v4`) &amp; 25-step log-domain Sinkhorn OT, `u128` flag-complex $(\beta_0, \beta_1)$ mod-2 homology &amp; cavity scanner, `buckmazzta/cerebro-models` alias resolution, 9 engines, LLM SSE parser, 9-format ingest, vision |
 | `cerebro` (integration) | **100** | Cosine `vec0` migration, scope &amp; write-ownership isolation, `J1`–`J4` Micro-JEPA, `L1`–`L4` apical recall/LTP/BTSP/RPE/IT-PT routing, `T0`–`T3` cavity `Schematic` cones, opposite-pole REM chords &amp; waking simplicial recall, `P0`–`P4` `StiefelBridge` `v3 → v4` upgrade, bidirectional `Modality ↔ Hub` docking, `.wav` acoustic &amp; `RevIN` somatic BTSP hazard ingestion |
 | `cerebro-mcp` | **55** | `agy` `server/discover` + `initialize` handshake, byte-safe 32 MiB framing, all 67 tool contracts, caller-alias strictness, panic isolation, audit trail |
 | `cerebro-api` | **10** | Loopback/CSRF/token security guards, PCA 2D layout, `/stats` top-level `jepa`, `l5`, `topology` &amp; `platonic` telemetry, SSE &amp; recall filtering |
 | `cerebro-cli` | **3** | Subcommand argument parsing &amp; non-destructive soft-delete / session / procedure CLI contracts |
 | `ui-slint` (`cerebro-ui`) | **10** | UTF-16 FNV-1a star placement parity with `ui-web/`, star/edge ranking, 2-hop trace preparation |
-| **Workspace Total** | **381** | Enforced on every PR via GitHub Actions CI |
+| **Workspace Total** | **382** | Enforced on every PR via GitHub Actions CI |
 
 ---
 
@@ -384,6 +391,7 @@ cargo test --workspace --locked
 | Document | Scope |
 | :--- | :--- |
 | [**Live Web Showcase (`GitHub Pages`)**](https://buckster123.github.io/CerebroCortex-RS/) | Interactive Lucida night-sky architecture explorer, 5-column Platonic board &amp; live telemetry (`site/`) |
+| [**Hugging Face Model Suite (`buckmazzta/cerebro-models`)**](https://huggingface.co/buckmazzta/cerebro-models) | MIT `Separated Q8_0` `.safetensors` (`Platonic-33M`/`109M`, `Audio-JEPA`, `MTS-JEPA`) &amp; 17 `CJEP` `v4` Stiefel bridges |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Deep cognitive math, 5-column Stiefel hub, 13-table SQLite schema, 8-phase Dream &amp; 67-tool map |
 | [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural &amp; licensing decisions (`D1`–`D19`) |
 | [`docs/platonic/`](docs/platonic/) | `RFC-PLATONIC-00..02` Omni-Modal Stiefel Procrustes, Somatic Columns &amp; Blackwell CUDA Foundry specs |
