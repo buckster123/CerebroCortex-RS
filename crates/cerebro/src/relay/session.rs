@@ -240,6 +240,13 @@ impl RelaySessionStore {
         Self::default()
     }
 
+    pub fn active_count(&self) -> usize {
+        let now = Instant::now();
+        let mut map = self.inner.lock().expect("relay session store poisoned");
+        map.retain(|_, s| now.saturating_duration_since(s.updated_at) <= SESSION_TTL);
+        map.len()
+    }
+
     fn scope_key(scope: &VisibilityScope) -> String {
         if scope.shared_only {
             "shared_only".to_string()
