@@ -54,10 +54,23 @@ def build_multiview_record(
         return None
 
     g1_src, g2_src = rng.sample(unique_obs, 2)
-    global_views = [
-        sample_contiguous_span(g1_src, 0.55, 1.00, rng),
-        sample_contiguous_span(g2_src, 0.55, 1.00, rng),
-    ]
+    # `MSG-031` §2 Asymmetric-Length Guard (~30% of tuples): pair a short `4..14`-word keyword/header
+    # query span against an untrimmed full multi-paragraph view so `[CLS]` attention entropy (`ln L`)
+    # cancels out as a modality nuisance under Proposition 3 (`arXiv:2610.39302`)!
+    if rng.random() < 0.30:
+        w1 = g1_src.strip().split()
+        q_len = min(len(w1), rng.randint(4, 14))
+        q_start = rng.randint(0, max(0, len(w1) - q_len))
+        short_query_view = " ".join(w1[q_start : q_start + q_len])
+        global_views = [
+            short_query_view if len(short_query_view) >= 8 else g1_src.strip(),
+            g2_src.strip(),
+        ]
+    else:
+        global_views = [
+            sample_contiguous_span(g1_src, 0.55, 1.00, rng),
+            sample_contiguous_span(g2_src, 0.55, 1.00, rng),
+        ]
     local_views = []
     for idx in range(6):
         src = unique_obs[idx % len(unique_obs)]
