@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CerebroCortex-RS — Pure-Rust Cognitive &amp; Predictive Memory Substrate</title>
-  <meta name="description" content="Pure-Rust brain-analogous memory substrate for AI agents: ACT-R + FSRS forgetting math, spreading activation, Micro-JEPA latent predictors, Layer-5 pyramidal cortical plasticity, 8-phase Dream consolidation, and Lucida observatory.">
+  <title>CerebroCortex-RS — Pure-Rust Cognitive, Topological &amp; Omni-Modal Predictive Memory Substrate</title>
+  <meta name="description" content="Pure-Rust brain-analogous memory substrate for AI agents: 5-Column Platonic Stiefel Hub, zero-C++ Q8_0 SIMD/Vulkan/CUDA inference, ACT-R + FSRS forgetting math, Micro-JEPA, Layer-5 cortical plasticity, directed flag-complex topology, 8-phase Dream consolidation, and Lucida observatory.">
   <style>
     :root {
       --ground: #070b12;
@@ -99,7 +99,7 @@
     }
     .eyebrow {
       display: inline-flex; align-items: center; gap: 8px;
-      font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.13em;
       text-transform: uppercase; color: #9fc3ff;
       background: rgba(58, 125, 224, 0.13);
       border: 1px solid rgba(58, 125, 224, 0.34);
@@ -135,6 +135,7 @@
       padding: 10px 14px; border-bottom: 1px solid var(--line);
       background: rgba(11, 18, 32, 0.85);
       font-family: var(--mono); font-size: 11px; color: var(--ink-2);
+      gap: 8px;
     }
     .atlas-head .live-dot {
       display: inline-block; width: 7px; height: 7px; border-radius: 50%;
@@ -162,11 +163,11 @@
       text-transform: uppercase; color: #7db1ff; margin-bottom: 6px;
     }
     h2 { margin: 0 0 8px; font-size: 1.7rem; letter-spacing: -0.015em; }
-    .sec-sub { margin: 0; color: var(--ink-2); max-width: 72ch; }
+    .sec-sub { margin: 0; color: var(--ink-2); max-width: 74ch; }
 
     /* KPI Telemetry Cards */
     .kpi-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
       gap: 14px; margin-bottom: 22px;
     }
     .kpi {
@@ -178,7 +179,7 @@
       text-transform: uppercase; color: var(--ink-3); margin-bottom: 6px;
     }
     .kpi .val {
-      font-family: var(--mono); font-size: 1.5rem; font-weight: 700; color: var(--ink);
+      font-family: var(--mono); font-size: 1.42rem; font-weight: 700; color: var(--ink);
     }
     .kpi .note { font-size: 12px; color: var(--ink-2); margin-top: 4px; }
 
@@ -198,8 +199,8 @@
       display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px;
     }
     .tab-btn {
-      font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em;
-      padding: 8px 14px; border-radius: 6px;
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
+      padding: 8px 13px; border-radius: 6px;
       border: 1px solid var(--line); background: rgba(13, 20, 34, 0.7);
       color: var(--ink-2); cursor: pointer;
     }
@@ -214,7 +215,7 @@
     }
     .tab-panel.active { display: block; }
     .two-col {
-      display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 22px; align-items: start;
+      display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 22px; align-items: start;
     }
     @media (max-width: 860px) { .two-col { grid-template-columns: 1fr; } }
 
@@ -232,22 +233,23 @@
 
     /* Pillars Grid */
     .cards {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;
     }
     .card {
       background: var(--panel); border: 1px solid var(--line);
       border-radius: 10px; padding: 20px;
     }
     .card h3 {
-      margin: 0 0 8px; font-size: 1.05rem; display: flex; align-items: center; gap: 8px;
+      margin: 0 0 8px; font-size: 1.03rem; display: flex; align-items: center; gap: 8px;
     }
-    .card p { margin: 0; color: var(--ink-2); font-size: 0.94rem; }
+    .card p { margin: 0; color: var(--ink-2); font-size: 0.93rem; }
 
     /* Tables */
     .table-wrap {
       overflow-x: auto; border: 1px solid var(--line); border-radius: 10px;
-      background: var(--panel);
+      background: var(--panel); margin-bottom: 22px;
     }
+    .table-wrap:last-child { margin-bottom: 0; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td {
       text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line);
@@ -271,11 +273,11 @@
 <header class="topbar">
   <div class="wordmark">
     <span class="brand">CEREBROCORTEX-RS</span>
-    <span class="tag">Pure-Rust Cognitive &amp; Predictive Substrate</span>
+    <span class="tag">Pure-Rust Cognitive · Topological · Platonic Substrate</span>
   </div>
   <nav class="topnav">
-    <a href="#layers">Architecture</a>
-    <a href="#telemetry">Field Telemetry</a>
+    <a href="#layers">5 Layers</a>
+    <a href="#telemetry">Foundry &amp; Telemetry</a>
     <a href="#dream">8-Phase Dream</a>
     <a href="#quickstart">Quick Start</a>
     <a class="btn" href="https://github.com/buckster123/CerebroCortex-RS">GitHub Repo ↗</a>
@@ -285,32 +287,33 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div>
-      <div class="eyebrow">ACT-R · FSRS · Micro-JEPA · Layer-5 Pyramidal Plasticity</div>
-      <h1>Memories that rehearse, predict, compete, and dream in one Rust binary.</h1>
+      <div class="eyebrow">5-Column Platonic Hub · Zero-C++ Q8_0 SIMD/Vulkan/CUDA · Layer-5 · Flag-Complex Topology</div>
+      <h1>Memories that rehearse, predict, dock across senses, and dream in one Rust binary.</h1>
       <p class="lead">
-        Drop-in <strong>67-tool MCP</strong> cognitive memory substrate backed by a single SQLite WAL file.
-        Pure-Rust <code>f32</code> latent predictors and Layer-5 apical-basal coincidence gating connect
-        bottom-up recall to your agent's live trajectory and open goals — at <strong>$0 API cost</strong> and <strong>23&nbsp;MB</strong> idle Nano RSS.
+        Drop-in <strong>67-tool MCP</strong> cognitive substrate backed by a single SQLite WAL file.
+        Closed-form <strong>Stiefel Procrustes</strong> omni-modal bridges, pure-Rust <code>Separated Q8_0</code> inference,
+        Layer-5 apical coincidence, and directed flag-complex topology — in a <strong>13&nbsp;MiB</strong> zero-C++ binary
+        (<strong>23&nbsp;MB</strong> idle Nano RSS, <strong>$0</strong> waking API cost).
       </p>
       <div class="cta-row">
         <a class="btn" href="#quickstart">60-Second Quick Start</a>
-        <a class="btn secondary" href="#telemetry">Live Micro-JEPA Telemetry</a>
-        <button class="btn secondary" id="pulse-btn" type="button">⚡ Pulse L5 Recall Trace</button>
+        <a class="btn secondary" href="#telemetry">Foundry &amp; Live Telemetry</a>
+        <button class="btn secondary" id="pulse-btn" type="button">⚡ Pulse L5 + Simplicial Recall</button>
       </div>
       <div class="pill-strip">
-        <span class="pill"><strong>5</strong> Rust Crates</span>
+        <span class="pill"><strong>6</strong> Rust Crates</span>
         <span class="pill"><strong>67/67</strong> MCP Tools</span>
-        <span class="pill"><strong>338</strong> Offline Tests</span>
-        <span class="pill"><strong>737 µs</strong> JEPA Forward</span>
-        <span class="pill"><strong>58 µs</strong> Cerebellum Forward</span>
+        <span class="pill"><strong>381</strong> Offline Tests</span>
+        <span class="pill"><strong>12.2 ms</strong> BGE Q8_0 SIMD</span>
+        <span class="pill"><strong>99.1%</strong> Matryoshka-384</span>
         <span class="pill"><strong>MIT</strong> Core License</span>
       </div>
     </div>
 
-    <div class="atlas-card" aria-label="Interactive Lucida spreading activation and Layer-5 coincidence preview">
+    <div class="atlas-card" aria-label="Interactive Lucida spreading activation, Layer-5 coincidence, and simplicial topology preview">
       <div class="atlas-head">
         <span><i class="live-dot"></i>LUCIDA ATLAS · CLICK ANY STAR TO FIRE RECALL</span>
-        <span id="trace-readout">seed: ready · g_L5: 1.00×</span>
+        <span id="trace-readout">seed: ready · g_L5 · g_topo</span>
       </div>
       <canvas id="starfield" width="540" height="340"></canvas>
       <div class="atlas-foot">
@@ -322,7 +325,7 @@
           <span><i class="swatch" style="background:#2fa8a0"></i>affective</span>
           <span><i class="swatch" style="background:#cf5d96"></i>schematic</span>
         </div>
-        <span>solid = mature · dashed = nascent REM spine</span>
+        <span>shaded △ = 2-simplex · dashed = nascent spine</span>
       </div>
     </div>
   </div>
@@ -332,18 +335,74 @@
   <div class="wrap">
     <div class="sec-head">
       <div class="sec-kicker">Interactive Substrate Explorer</div>
-      <h2>Four Interlocking Biological Layers</h2>
-      <p class="sec-sub">Every mechanism is implemented in pure deterministic Rust over a single SQLite file — no Python daemon, no external vector DB, and no ML framework bloat.</p>
+      <h2>Five Interlocking Biological &amp; Geometric Layers</h2>
+      <p class="sec-sub">Every encoder, SVD solver, homology reducer, and predictor runs in 100% pure MIT/Apache-2.0 Rust over one SQLite file — zero ONNX Runtime, zero OpenSSL, zero BLAS/LAPACK, zero Python daemon.</p>
     </div>
 
     <div class="tabs" role="tablist">
-      <button class="tab-btn" role="tab" aria-selected="true" data-tab="t-l5">1 · Layer-5 Cortical Plasticity (D16)</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-jepa">2 · Pure-Rust Micro-JEPA (J1–J4)</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-actr">3 · ACT-R + FSRS + Spreading</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-scope">4 · Multi-Agent Scope &amp; Multimodal</button>
+      <button class="tab-btn" role="tab" aria-selected="true" data-tab="t-platonic">1 · 5-Column Platonic Hub (D19)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-infer">2 · Pure-Rust Inference SIMD/GPU (D18)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-l5">3 · Layer-5 Cortical Plasticity (D16)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-topo">4 · Simplicial &amp; Cavity Topology (D17)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-jepa">5 · Micro-JEPA, ACT-R / FSRS &amp; Scope</button>
     </div>
 
-    <div class="tab-panel active" id="t-l5">
+    <div class="tab-panel active" id="t-platonic">
+      <div class="two-col">
+        <div>
+          <h3>Omni-Modal Stiefel Procrustes + Sinkhorn OT Hub</h3>
+          <p style="color:var(--ink-2)">
+            Five cortical columns dock isothermally into a single shared <code>sqlite-vec</code> cosine hub via closed-form
+            tall <code>f64</code> One-Sided Jacobi Thin SVD (<code>QᵀQ = I_d</code>, <code>‖QᵀQ - I‖_F &lt; 10⁻⁶</code>) and 25-step log-domain Sinkhorn OT:
+          </p>
+          <ul style="color:var(--ink-2); padding-left:18px">
+            <li><strong>Matryoshka Text Mesh (<code>384d ⊂ 768d</code>):</strong> Top-384 spectral coordinates of <code>Platonic-109M</code> capture <strong>99.07%</strong> of total variance; folded <code>encoder.out_proj.{weight,bias}</code> gives <strong>97.0% zero-bridge R@1</strong> (<strong>100% R@5</strong>) between <code>33M</code> edge and <code>109M</code> workstation models.</li>
+            <li><strong>Platonic Vision Tap (<code>1536d</code>):</strong> Independent unit-RMS <code>[CLS ; mean_patch]</code> + 8-frame burst hits <strong>50.1% COCO 1,000-way R@1</strong> / <strong>81.1% R@5</strong> (<code>+7.6%</code> over BGE-small).</li>
+            <li><strong>Acoustic &amp; Somatic Columns (<code>P3</code>):</strong> Zero-crate <code>AudioJepaEncoder</code> (<code>16 kHz</code> <code>.wav</code> log-mel ViT, <code>audio_bridge_v1</code>) and <code>RevIN</code> <code>MtsJepaEncoder</code> (<code>*.mts.json</code> / <code>*.vitals.json</code>, <code>soma_bridge_v1</code>, <code>cos(hazard, nominal) = 0.0288</code> acute BTSP trigger).</li>
+          </ul>
+        </div>
+        <pre><code>// crates/cerebro/src/jepa/procrustes.rs (CJEP arch_version = 4)
+// Closed-form Stiefel Orthogonal Procrustes:
+//   Q* = argmin_{Q ∈ V_d(R^D)} ||Z_mod · Q - Z_hub||_F^2
+//   s.t. Q^T Q = I_d   (zero collapse, exact local angle preservation)
+
+z_mod_c = l2_norm(x_mod - mu_in);
+z_hub   = l2_norm(Q.project_to_hub(z_mod_c) + mu_out);
+
+// Analytical matched decoder noise floor:
+sigma_matched = sqrt(max(0.0, 2.0 - 2.0 * heldout_cosine));
+
+// Unpaired drift refinement: 25-step log-domain Sinkhorn OT (ε = 0.05)</code></pre>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="t-infer">
+      <div class="two-col">
+        <div>
+          <h3>Zero-C++ <code>cerebro-infer</code> — CPU SIMD, Vulkan UMA &amp; Blackwell CUDA</h3>
+          <p style="color:var(--ink-2)">
+            <code>fastembed</code> (<code>ort-sys</code> C++ ONNX Runtime, <code>tokenizers</code>, <code>openssl-sys</code>) is completely gone.
+            Stripped binaries dropped from <code>38 MiB → 13 MiB</code> (<code>-66%</code>) while hitting bit-exact / <code>0.99985+</code> cosine parity:
+          </p>
+          <ul style="color:var(--ink-2); padding-left:18px">
+            <li><strong>64-Byte <code>mmap</code> Separated <code>Q8_0</code>:</strong> Precomputes <code>i16</code> 32-element block sums for zero-overhead asymmetric uint8/int8 dot products + 4-slot zero-alloc <code>ScratchArena</code>.</li>
+            <li><strong>4-Tier CPU SIMD:</strong> Runtime-dispatched <code>AVX512_VNNI</code> (<code>VPDPBUSD</code>, <strong>12.24 ms</strong> 12L BGE <code>seq=32</code>), <code>AVX2+FMA</code>, ARM64 <code>NEON</code> (<code>vcvtnq_s32_f32</code> + <code>vdotq_s32</code> outer-<code>r</code> tiling), and online-softmax <code>flash_attention_cpu&lt;32/64&gt;</code>.</li>
+            <li><strong>CubeCL GPU Shaders:</strong> Opt-in <code>--features vulkan</code> (Radeon 840M UMA <code>cos = 1.000000</code>, <code>llvmpipe</code>-guarded) and <code>--features cuda</code> (verified live on <strong>NVIDIA RTX 5090 Blackwell <code>sm_120</code></strong> at <code>cos = 0.999997..1.000000</code> with runtime <code>dlopen("libcuda.so")</code> fallback).</li>
+          </ul>
+        </div>
+        <pre><code>// Hardware fallback chain (zero hard link against libcuda.so):
+//   CudaDiscrete / CudaUnified  (--features cuda)
+//     -&gt; VulkanHardware         (--features vulkan, rejects llvmpipe)
+//     -&gt; CpuSimd                (AVX512_VNNI / AVX2 / ARM64 NEON / Scalar)
+
+BgeSmallEncoder  (Q8_0, 45.8 MiB mmap) : 12.24 ms · 0.999846 ONNX cos
+ClipVitB32Encoder(Q8_0, 184 MiB mmap)  : 65.65 ms · 0.999810 512d cos
+RTX 5090 CUDA PTX vs CPU SIMD (109M)   : 0.999997 cos
+RTX 5090 CUDA PTX vs CPU (Audio / MTS) : 1.000000 cos</code></pre>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="t-l5">
       <div class="two-col">
         <div>
           <h3>Apical-Basal Coincidence, Two-Stage Spines &amp; BTSP</h3>
@@ -353,9 +412,9 @@
           </p>
           <ul style="color:var(--ink-2); padding-left:18px">
             <li><strong>Anti-Hallucination Basal Floor (<code>0.18</code>):</strong> Top-down context cannot fabricate matches out of noise; above <code>0.18</code>, aligned candidates burst up to <code>1.35×</code> (<code>RecallTrace.apical_bursts</code>).</li>
-            <li><strong>Two-Stage Nascent REM Spines:</strong> Tentative REM bridges (<code>weight &le; 0.35</code>, <code>traversal_count == 0</code>) ignore 2-hop BFS splash, graduate to <code>&ge; 0.50</code> on direct or 2-hop-assist <code>top-k</code> recall (<code>l5_spine_ltp</code>), or prune after <code>7</code> days.</li>
-            <li><strong>One-Shot BTSP &amp; Procedural RPE:</strong> High-surprise (<code>z &ge; 2.5</code>) + high-arousal (<code>&ge; 0.65</code>) events consolidate to <code>LongTerm</code> on trial 1 with <code>3.5×</code> stability; unexpected champion failures stamp <code>l5_rpe_alert</code>.</li>
-            <li><strong>IT vs. PT Bootstrap Routing:</strong> <code>cognitive_bootstrap</code> reserves budget for <strong>PT Action Directives</strong> (intentions, BTSP/RPE alerts, context-ranked procedures) ahead of verbose <strong>IT World Context</strong>.</li>
+            <li><strong>Two-Stage Nascent REM Spines:</strong> Tentative REM bridges (<code>weight &le; 0.35</code>, <code>traversal_count == 0</code>) ignore 2-hop BFS splash and graduate on direct or 2-hop-assist <code>top-k</code> recall (<code>l5_spine_ltp</code>).</li>
+            <li><strong>One-Shot BTSP &amp; Procedural RPE:</strong> High-surprise (<code>z &ge; 2.5</code>) + high-arousal (<code>&ge; 0.65</code>) events and somatic hazards consolidate to <code>LongTerm</code> on trial 1 with <code>3.5×</code> stability; unexpected champion failures stamp <code>l5_rpe_alert</code>.</li>
+            <li><strong>IT vs. PT Bootstrap Routing:</strong> <code>cognitive_bootstrap</code> reserves budget for <strong>PT Action Directives</strong> ahead of verbose <strong>IT World Context</strong>.</li>
           </ul>
         </div>
         <pre><code>// crates/cerebro/src/activation/l5.rs
@@ -378,72 +437,45 @@ pub fn apical_burst_multiplier(
       </div>
     </div>
 
+    <div class="tab-panel" id="t-topo">
+      <div class="two-col">
+        <div>
+          <h3>Directed Flag-Complex Homology &amp; Cavity Contraction</h3>
+          <p style="color:var(--ink-2)">
+            Memory graphs aren't flat bags of edges — higher-order directed cliques (simplices) and hollow conceptual
+            cavities reveal causal synthesis and missing abstractions, even in the ~23 MB FTS5 Nano tier:
+          </p>
+          <ul style="color:var(--ink-2); padding-left:18px">
+            <li><strong>Zero-I/O Waking Coherence (<code>g_topo</code>):</strong> Projects up to <code>128</code> active recalled nodes onto a bitset <code>u128</code> directed flag complex, computes exact mod-2 <code>(β₀, β₁)</code> Betti homology, and boosts higher-order (<code>d_max &ge; 2</code>) positional sinks (<code>1.35×</code>) and source-apexes (<code>1.25×</code>).</li>
+            <li><strong>Sleep Cavity Source-Cones &amp; REM Chords:</strong> Target-wedge scanning detects unconed 1D diamonds, 3-cycles, and 2D octahedra; Dream Phase 3 synthesizes self-terminating <code>Schematic</code> source-cones (<code>DerivedFrom</code>) while Phase 8 mints opposite-pole REM chords.</li>
+            <li><strong>Simplex-Shielded Pruning:</strong> Triangle-shielded nascent spines enjoy a <code>3×</code> survival TTL (<code>10.5d</code> vs. <code>3.5d</code>) while stale <code>&le; 0.40</code> maximal 1-simplex weeds are pruned safely.</li>
+          </ul>
+        </div>
+        <pre><code>// Live FORGE Workstation Brain Topology (/stats.topology):
+simplex_counts : [1487 (0D), 16120 (1D), 59911 (2D), 164115 (3D), 296663 (4D)]
+euler_char     : 177,826
+unconed_cavs   : 720  (self-terminating Schematic cone targets)
+
+// Waking unclamped rank order -&gt; wire clamp:
+S_rank  = S_base * g_L5 * g_topo;
+S_final = S_rank.clamp(0.0, 1.0);</code></pre>
+      </div>
+    </div>
+
     <div class="tab-panel" id="t-jepa">
       <div class="two-col">
         <div>
-          <h3>Three Self-Supervised <code>CJEP</code> Predictors Inside SQLite</h3>
-          <p style="color:var(--ink-2)">
-            Instead of burning cloud LLM tokens to guess related concepts, Cerebro trains compact pure-Rust MLPs
-            during Dream consolidation over frozen 384-dim <code>BAAI/bge-small-en-v1.5</code> embeddings:
-          </p>
+          <h3>Micro-JEPA Predictors, ACT-R / FSRS Rehearsal &amp; Scope</h3>
           <ul style="color:var(--ink-2); padding-left:18px">
-            <li><strong><code>associative_v1</code> (<code>736.6 µs</code> forward):</strong> 3-head gated residual predictor (<code>384 + 16 cond → 512 → 3×384</code>) trained with symmetric InfoNCE + Boltzmann Soft-WTA (<code>m_div = 0.85</code>). Powers Channel B phantom-hop recall, trajectory surprise salience, 1-step anticipatory intentions, and zero-LLM offline REM.</li>
-            <li><strong><code>cerebellum_v1</code> (<code>57.9 µs</code> forward):</strong> Action-conditioned <code>[s_ctx; s_proc] 768 → 128 → 1</code> BCE-with-logits predictor trained on <code>procedure_outcomes</code> to rank context-specialized procedures.</li>
-            <li><strong><code>vision_bridge_v1</code>:</strong> Cross-modal <code>384 → 512</code> text-to-CLIP bridge over <code>vision_embeddings</code>.</li>
+            <li><strong><code>associative_v1</code> (<code>736.6 µs</code>) &amp; <code>cerebellum_v1</code> (<code>57.9 µs</code>):</strong> 3-head gated residual transition predictor (InfoNCE + Soft-WTA + 17-point Epps–Pulley <code>SIGReg</code>) for phantom-hop recall &amp; trajectory surprise, plus BCE-with-logits procedural <code>p_win</code> ranker.</li>
+            <li><strong>Fixture-Exact ACT-R &amp; FSRS:</strong> <code>B(t) = ln(Σ t_k^-0.5)</code> + power-law forgetting <code>R(t, S) = (1 + t/9S)^-1</code> + 2-hop Collins &amp; Loftus BFS, verified within <code>±1e-4</code> against Python fixtures.</li>
+            <li><strong>SQL-Compiled Scope &amp; 9-Format Ingest:</strong> Read commons vs. strict write-ownership (<code>write_sql_filter</code>), <code>0.62</code> cross-agent boot floor, Google Gemini <code>v1beta</code> SSE dreamer, and reversible 9-format <code>ingest_file</code> (docs, code, PDF, images, <code>.wav</code>, <code>RevIN</code> <code>MTS</code>).</li>
           </ul>
         </div>
-        <pre><code>// Dual-Channel Recall + Offline REM
-Channel A: sqlite-vec cosine ANN + FTS5 BM25
-Channel B: γ_mat · max_k cos(JEPA_k(q, SemanticPeer), m)
-
-// Working Trajectory Ring Buffer (per-agent, W = 4, Δt ≤ 1800s)
-z_surprise = (1 - max_k cos(ŷ_k, s_new) - μ_e) / max(σ_e, 0.05)
-
-// Stored atomically in SQLite `jepa_models` as little-endian CJEP blobs
-// with cross-process hot-reload via PRAGMA data_version + step_count.</code></pre>
-      </div>
-    </div>
-
-    <div class="tab-panel" id="t-actr">
-      <div class="two-col">
-        <div>
-          <h3>Fixture-Verified Cognitive Forgetting &amp; Rehearsal</h3>
-          <p style="color:var(--ink-2)">
-            Every recall is also a rehearsal. Frequently retrieved memories harden into <code>LongTerm</code> / <code>Cortex</code>
-            stability while neglected ones drift smoothly onto <code>activation_at_risk</code>:
-          </p>
-          <ul style="color:var(--ink-2); padding-left:18px">
-            <li><strong>ACT-R Base-Level Activation:</strong> <code>B(t) = ln(Σ t_k^-0.5)</code> across the 50 most recent accesses, combined with associative spread through a logistic retrieval curve (<code>s = 0.4</code>).</li>
-            <li><strong>FSRS Power-Law Forgetting:</strong> <code>R(t, S) = (1 + t / 9S)^-1</code> with stability <code>S ∈ [0.1, 365.0]</code> days and difficulty-aware recall/lapse updates.</li>
-            <li><strong>Collins &amp; Loftus 2-Hop Spreading:</strong> Deterministic frontier BFS (<code>0.6</code> hop decay, 50-node cap, <code>&ge; 0.05</code> seed guard, 30-day link half-life) with fail-closed visibility filtering.</li>
-          </ul>
-        </div>
-        <pre><code>S_base = 0.35 · vector_sim
+        <pre><code>S_base = 0.35 · max(vec_sim, γ_mat · phantom_jepa_sim)
        + 0.30 · sigmoid((B_actr + A_spread) / 0.4)
        + 0.20 · (1 + elapsed_days / (9 · S_fsrs))^-1
        + 0.15 · salience
-
-S_final = clamp(S_base · g_L5, 0.0, 1.0)
-
-// Verified within ±1e-4 against Python ground-truth fixtures
-// across 338 offline unit &amp; integration tests.</code></pre>
-      </div>
-    </div>
-
-    <div class="tab-panel" id="t-scope">
-      <div class="two-col">
-        <div>
-          <h3>SQL-Compiled Multi-Agent Isolation, Gemini SSE &amp; Vision</h3>
-          <ul style="color:var(--ink-2); padding-left:18px">
-            <li><strong>Read vs. Write Scope Locks:</strong> Agents share the <code>Shared</code> commons while keeping <code>Private</code> diaries invisible even to graph spreading; mutating calls enforce strict owner match (<code>write_sql_filter</code>), and <code>cognitive_bootstrap</code> enforces a <code>&ge; 0.62</code> cosine floor on foreign <code>Shared</code> items.</li>
-            <li><strong>Gemini-First Streaming LLM:</strong> Pure-Rust <code>llm.rs</code> speaks Google Gemini <code>v1beta :streamGenerateContent?alt=sse</code> (with reasoning <code>thought</code>-part filtering), OpenAI-compatible <code>ApexRouter</code>, Ollama, and Anthropic.</li>
-            <li><strong>Multimodal Vision &amp; 7-Format Ingest:</strong> Tiered VLM captioning + 512-dim CLIP <code>search_vision</code>, plus provenance-tagged reversible <code>ingest_file</code> across Markdown, code, JSON, CSV, HTML, PDF, and images.</li>
-          </ul>
-        </div>
-        <pre><code>-- Compiled VisibilityScope (read):
-WHERE (visibility = 'shared'
-   OR (visibility = 'private' AND agent_id = ?1))
-  AND deleted_at IS NULL
 
 -- Compiled Write-Ownership Guard (mutate/delete):
 WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
@@ -456,44 +488,44 @@ WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
   <div class="wrap">
     <div class="sec-head">
       <div class="sec-kicker">Field Truth &amp; Reproducible Benchmarks</div>
-      <h2>Live Micro-JEPA &amp; Layer-5 Telemetry Ledger</h2>
+      <h2>Blackwell Foundry &amp; Live Colony Brain Telemetry</h2>
       <p class="sec-sub">
-        Tracked directly from live workstation usage (<span id="brain-label">FORGE Colony Workstation Brain</span> ·
-        <span id="bench-hw">AMD Ryzen AI 5 340, pure-Rust CPU, $0 API</span>). Refresh anytime via
+        Tracked directly from live workstation &amp; Foundry runs (<span id="brain-label">FORGE Colony Workstation Brain</span> ·
+        <span id="bench-hw">AMD Ryzen AI 5 340 (Zen 5 AVX512_VNNI + Radeon 840M UMA) · 2× RTX 5090 Foundry ($1.16)</span>). Refresh anytime via
         <code>./scripts/telemetry-snapshot.sh --write-site</code>.
       </p>
     </div>
 
     <div class="kpi-grid">
       <div class="kpi">
-        <div class="label">associative_v1 Forward</div>
-        <div class="val" id="kpi-jepa-us">736.6 µs</div>
-        <div class="note">384 → 512 → 3×384 (1 CPU thread)</div>
+        <div class="label">BGE Q8_0 / JEPA Forward</div>
+        <div class="val" id="kpi-jepa-us">12.2 ms / 737 µs</div>
+        <div class="note">Zen 5 AVX512_VNNI · 0.99985 ONNX cos</div>
       </div>
       <div class="kpi">
-        <div class="label">cerebellum_v1 Forward</div>
-        <div class="val" id="kpi-cereb-us">57.9 µs</div>
-        <div class="note">768 → 128 → 1 procedural p_win</div>
+        <div class="label">Matryoshka-384 &amp; Mesh</div>
+        <div class="val" id="kpi-matryoshka">99.1% / 97.0%</div>
+        <div class="note">Top-384 var · zero-bridge 33M↔109M R@1</div>
       </div>
       <div class="kpi">
-        <div class="label">Live JEPA Steps</div>
-        <div class="val" id="kpi-steps">96</div>
-        <div class="note" id="kpi-loss-note">Batch loss 2.062 → 1.630 (-20.9%)</div>
+        <div class="label">COCO 1536d Stiefel</div>
+        <div class="val" id="kpi-coco">50.1% / 81.1%</div>
+        <div class="note">1,000-way R@1 / R@5 (+7.6% vs BGE)</div>
       </div>
       <div class="kpi">
         <div class="label">Colony Graph Scale</div>
-        <div class="val" id="kpi-scale">1,356 / 18.8k</div>
+        <div class="val" id="kpi-scale">1,487 / 20.4k</div>
         <div class="note">Live memories / typed links</div>
       </div>
       <div class="kpi">
-        <div class="label">Surprise Baseline</div>
-        <div class="val" id="kpi-surprise">0.667 ± 0.068</div>
-        <div class="note">Calibrated μ_e ± σ_e (5.08 MiB CJEP)</div>
+        <div class="label">Simplicial Topology</div>
+        <div class="val" id="kpi-topo">296.7k / 720</div>
+        <div class="note">4-simplices (d=4) / unconed cavities</div>
       </div>
       <div class="kpi">
-        <div class="label">Idle Memory Footprint</div>
-        <div class="val">23 / 275 MB</div>
-        <div class="note">Nano (FTS5) / Standard (BGE-384)</div>
+        <div class="label">Stiefel v4 Docks &amp; Size</div>
+        <div class="val" id="kpi-platonic">3 Columns / 13 MiB</div>
+        <div class="note">Vision · Audio · Soma · 23 MB Nano RSS</div>
       </div>
     </div>
 
@@ -502,24 +534,69 @@ WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
         <span style="font-family:var(--mono); font-size:11px; letter-spacing:0.1em; text-transform:uppercase; color:var(--ink-2)">
           Live Memory Type Distribution (FORGE Brain)
         </span>
-        <span id="updated-stamp" style="font-family:var(--mono); font-size:11px; color:var(--ink-3)">Updated: 2026-12-21T09:20:50Z</span>
+        <span id="updated-stamp" style="font-family:var(--mono); font-size:11px; color:var(--ink-3)">Updated: 2026-12-25T00:56:48Z</span>
       </div>
       <div class="dist-bar" id="dist-bar">
-        <div style="width:54.1%; background:var(--episodic)" title="episodic: 734"></div>
-        <div style="width:20.1%; background:var(--semantic)" title="semantic: 273"></div>
-        <div style="width:14.1%; background:var(--prospective)" title="prospective: 191"></div>
-        <div style="width:11.4%; background:var(--procedural)" title="procedural: 154"></div>
+        <div style="width:50.8%; background:var(--episodic)" title="episodic: 755"></div>
+        <div style="width:19.4%; background:var(--semantic)" title="semantic: 288"></div>
+        <div style="width:15.8%; background:var(--procedural)" title="procedural: 235"></div>
+        <div style="width:13.4%; background:var(--prospective)" title="prospective: 199"></div>
+        <div style="width:0.5%; background:var(--schematic)" title="schematic: 7"></div>
         <div style="width:0.2%; background:var(--affective)" title="affective: 3"></div>
-        <div style="width:0.1%; background:var(--schematic)" title="schematic: 1"></div>
       </div>
       <div class="legend" id="dist-legend" style="font-family:var(--mono); font-size:11px; color:var(--ink-2)">
-        <span><i class="swatch" style="background:var(--episodic)"></i>episodic 734</span>
-        <span><i class="swatch" style="background:var(--semantic)"></i>semantic 273</span>
-        <span><i class="swatch" style="background:var(--prospective)"></i>prospective 191</span>
-        <span><i class="swatch" style="background:var(--procedural)"></i>procedural 154</span>
+        <span><i class="swatch" style="background:var(--episodic)"></i>episodic 755</span>
+        <span><i class="swatch" style="background:var(--semantic)"></i>semantic 288</span>
+        <span><i class="swatch" style="background:var(--procedural)"></i>procedural 235</span>
+        <span><i class="swatch" style="background:var(--prospective)"></i>prospective 199</span>
+        <span><i class="swatch" style="background:var(--schematic)"></i>schematic 7</span>
         <span><i class="swatch" style="background:var(--affective)"></i>affective 3</span>
-        <span><i class="swatch" style="background:var(--schematic)"></i>schematic 1</span>
       </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Platonic Foundry &amp; Cross-Hardware Benchmark</th>
+            <th>Hardware / Corpus</th>
+            <th>Empirical Result</th>
+            <th>Key Invariant Verified</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Matryoshka Spectral Coordinate Slice (<code>384d ⊂ 768d</code>)</strong></td>
+            <td>2× RTX 5090 · 144,802 Rust + COCO Good-Views</td>
+            <td class="mono"><strong>99.07% variance</strong></td>
+            <td>Folded into <code>encoder.out_proj.{weight,bias}</code>; <strong>97.0% R@1 / 100% R@5</strong> zero-bridge <code>33M ↔ 109M</code> mesh</td>
+          </tr>
+          <tr>
+            <td><strong>Stiefel Tier Bridge (<code>Q_tier_384_to_768.cjep</code>)</strong></td>
+            <td>25,000 paired embeddings (1,000-way held-out)</td>
+            <td class="mono"><strong>99.6% R@1 · 100.0% R@5</strong></td>
+            <td><code>heldout_cos = 0.99995</code> · <code>σ = 0.0095</code> · <code>‖QᵀQ - I‖_F = 6.8e-7</code></td>
+          </tr>
+          <tr>
+            <td><strong>Platonic Vision Dock (<code>CLIP 1536d [CLS ; mean_patch]</code>)</strong></td>
+            <td>COCO val2017 (5,000 real photos, 1,000-way)</td>
+            <td class="mono"><strong>50.1% R@1 · 81.1% R@5</strong></td>
+            <td><strong>+7.6% R@1</strong> over <code>bge-small</code> (42.5%); <code>Platonic-33M</code> hits <strong>49.3% R@1</strong> (<code>cos = 0.875</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>CubeCL GPU Parity (Vulkan UMA &amp; Blackwell CUDA PTX)</strong></td>
+            <td>Radeon 840M UMA &amp; RTX 5090 (<code>sm_120</code>, CUDA 13.5)</td>
+            <td class="mono"><strong>cos = 0.999997..1.000000</strong></td>
+            <td><code>Separated Q8_0</code> GPU shaders match CPU SIMD across Text, Audio-JEPA &amp; MTS-JEPA</td>
+          </tr>
+          <tr>
+            <td><strong>Acoustic &amp; Somatic Columns (<code>Audio-JEPA</code> / <code>MTS-JEPA</code>)</strong></td>
+            <td>2,000 ESC-50 <code>.wav</code> · 12,000 <code>RevIN</code> MTS windows</td>
+            <td class="mono"><strong>15.0% R@5 · cos = 0.0288</strong></td>
+            <td><code>3.9 MiB</code> &amp; <code>3.8 MiB</code> <code>Q8_0</code> ViTs; near-orthogonal somatic hazard separation triggers acute <code>L3</code> BTSP</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
 
     <div class="table-wrap">
@@ -551,14 +628,25 @@ WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
           </tr>
           <tr>
             <td class="mono">2026-12-21</td>
-            <td><strong>Day-0 Cycle 2 (&ge;64 Mature)</strong></td>
+            <td>Day-0 Cycle 2 (&ge;64 Mature)</td>
             <td class="mono">1,356 / 18,819</td>
-            <td class="mono"><strong>96</strong></td>
-            <td class="mono"><strong>1.630 / 1.932</strong></td>
+            <td class="mono">96</td>
+            <td class="mono">1.630 / 1.932</td>
             <td class="mono">0.667 ± 0.068</td>
             <td class="mono">0 / 0</td>
             <td class="mono">0 / 0</td>
             <td>-20.9% batch InfoNCE loss; crossed 64-step maturity gate; eta_rem=1.29 minted 0 spurious bridges</td>
+          </tr>
+          <tr>
+            <td class="mono">2026-12-25</td>
+            <td><strong>Phase G 5-Column Platonic Hub &amp; Foundry (D19)</strong></td>
+            <td class="mono">1,487 / 20,417</td>
+            <td class="mono"><strong>48</strong></td>
+            <td class="mono">2.251 / 2.251</td>
+            <td class="mono">0.742 ± 0.062</td>
+            <td class="mono">13 / 0</td>
+            <td class="mono">2 / 0</td>
+            <td>Spain 2× RTX 5090 Foundry ($1.16): 99.07% Matryoshka-384, 97.0% zero-bridge 33M↔109M R@1, 50.1% COCO R@1, 3 Stiefel v4 columns live, 7 Schematic cones, 13 nascent spines, 2 BTSP</td>
           </tr>
         </tbody>
       </table>
@@ -569,26 +657,26 @@ WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
 <section class="block" id="dream">
   <div class="wrap">
     <div class="sec-head">
-      <div class="sec-kicker">Sleep Consolidation &amp; Darwinian Competence</div>
+      <div class="sec-kicker">Sleep Consolidation, Cavity Contraction &amp; Darwinian Competence</div>
       <h2>8-Phase Dream Engine</h2>
       <p class="sec-sub">Algorithmic phases run completely offline at $0 cost; LLM phases stream over Google Gemini <code>v1beta</code> SSE (or local routers) and skip cleanly when unset.</p>
     </div>
     <div class="cards">
       <div class="card">
-        <h3>① SWS Replay &amp; JEPA Training</h3>
-        <p>Replays unconsolidated episodes, strengthens temporal edges, trains <code>associative_v1</code> &amp; <code>vision_bridge_v1</code>, and calibrates surprise <code>(μ_e, σ_e²)</code>.</p>
+        <h3>① SWS Replay, JEPA &amp; Stiefel Fit</h3>
+        <p>Replays unconsolidated episodes, strengthens temporal edges, trains <code>associative_v1</code> (with 17-pt <code>SIGReg</code>), fits closed-form Stiefel + Sinkhorn <code>vision_bridge_v1</code>, and calibrates surprise <code>(μ_e, σ_e²)</code>.</p>
       </div>
       <div class="card">
-        <h3>②–④ Extraction, Schemas &amp; Variation</h3>
-        <p>Extracts procedures (with a <code>&ge; 0.86</code> semantic rediscovery gate), distills <code>skill</code> schemas, mutates struggling procedures, and merges strong rivals.</p>
+        <h3>②–④ Extraction, Cavity Cones &amp; Variation</h3>
+        <p>Extracts procedures (<code>&ge; 0.86</code> rediscovery gate + <code>DerivedFrom</code> cones), distills <code>skill</code> schemas, synthesizes self-terminating <code>Schematic</code> source-cones over topological cavities, and mutates/merges skills.</p>
       </div>
       <div class="card">
         <h3>⑤–⑥ Emotion &amp; Wilson LB Competition</h3>
-        <p>Re-balances episodic arousal, crowns niche <code>skill_champion</code>s via 95% Wilson lower bound, decays dominated rivals, and trains <code>cerebellum_v1</code>.</p>
+        <p>Re-balances episodic arousal, crowns niche <code>skill_champion</code>s via 95% Wilson lower bound, decays dominated rivals, and trains action-conditioned <code>cerebellum_v1</code>.</p>
       </div>
       <div class="card">
-        <h3>⑦–⑧ Spine Turnover &amp; Adaptive REM</h3>
-        <p>Prunes stale isolated sensory rows &amp; untouched 7-day nascent spines, then runs neuromodulatory 2/3-hop (<code>η_rem ∈ [1.0, 1.8]</code>) latent rollouts to discover cross-domain bridges.</p>
+        <h3>⑦–⑧ Simplex Shielding &amp; Adaptive REM</h3>
+        <p>Prunes stale sensory rows, simplex-shielded expired spines (<code>3.5d</code> vs. <code>10.5d</code>), and <code>&le; 0.40</code> maximal 1-simplex weeds, then closes opposite-pole cavity chords &amp; runs 2/3-hop (<code>η_rem ∈ [1.0, 1.8]</code>) JEPA rollouts.</p>
       </div>
     </div>
   </div>
@@ -597,17 +685,18 @@ WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
 <section class="block" id="quickstart">
   <div class="wrap">
     <div class="sec-head">
-      <div class="sec-kicker">Deploy Anywhere — Pi Zero 2W to Ryzen Workstation</div>
+      <div class="sec-kicker">Deploy Anywhere — Pi Zero 2W to Ryzen UMA to Blackwell RTX 5090</div>
       <h2>60-Second Quick Start</h2>
     </div>
     <div class="two-col">
       <div>
-        <p style="margin:0 0 8px; font-family:var(--mono); font-size:11px; color:var(--ink-2); text-transform:uppercase">1 · Build &amp; Install Release Binaries</p>
+        <p style="margin:0 0 8px; font-family:var(--mono); font-size:11px; color:var(--ink-2); text-transform:uppercase">1 · Build &amp; Install Pure-Rust Binaries</p>
         <pre><code>git clone https://github.com/buckster123/CerebroCortex-RS.git
 cd CerebroCortex-RS
 cargo build --release --locked
 ./scripts/install-local.sh --with-ui
 
+# Optional GPU features: --features vulkan  or  --features cuda
 # Launch Lucida 5-Lens Web Observatory on :8765
 CEREBRO_DATA_DIR=~/.cerebro-cortex cerebro-api</code></pre>
       </div>
@@ -619,6 +708,8 @@ CEREBRO_DATA_DIR=~/.cerebro-cortex cerebro-api</code></pre>
       "command": "/path/to/target/release/cerebro-mcp",
       "env": {
         "CEREBRO_DATA_DIR": "/path/to/brain-data",
+        "CEREBRO_MODEL_DIR": "/path/to/cerebro-models",
+        "CEREBRO_VISION_MODE": "platonic",
         "GEMINI_API_KEY": "optional-for-llm-dream"
       }
     }
@@ -631,7 +722,7 @@ CEREBRO_DATA_DIR=~/.cerebro-cortex cerebro-api</code></pre>
 
 <footer>
   <div class="wrap">
-    CEREBROCORTEX-RS · MIT CORE · BUILT IN PURE RUST FOR THE APEX COLONY ECOSYSTEM
+    CEREBROCORTEX-RS · MIT CORE · 100% PURE RUST FOR THE APEX COLONY ECOSYSTEM
     (<a href="https://github.com/buckster123/ApexOS-RS">ApexOS-RS</a> ·
     <a href="https://github.com/buckster123/Hadron-RS">Hadron-RS</a> ·
     <a href="https://github.com/buckster123/Prefrontal-RS">Prefrontal-RS</a>)
@@ -652,29 +743,64 @@ CEREBRO_DATA_DIR=~/.cerebro-cortex cerebro-api</code></pre>
   });
 
   // 2. Live Telemetry JSON Hydration (works on GitHub Pages; gracefully keeps inline baseline on file://)
+  const TYPE_ORDER = [
+    ['episodic', 'var(--episodic)'],
+    ['semantic', 'var(--semantic)'],
+    ['procedural', 'var(--procedural)'],
+    ['prospective', 'var(--prospective)'],
+    ['schematic', 'var(--schematic)'],
+    ['affective', 'var(--affective)']
+  ];
+
   fetch('./telemetry.json', { cache: 'no-store' })
     .then(r => r.ok ? r.json() : null)
     .then(data => {
       if (!data) return;
       const h = data.headline || {};
       const lb = data.latest_brain || {};
-      const j = lb.jepa || {};
+      const topo = lb.topology || {};
+      const plat = lb.platonic || {};
       const set = (id, txt) => { const el = document.getElementById(id); if (el && txt != null) el.textContent = txt; };
 
       set('brain-label', data.brain_label);
       set('bench-hw', data.hardware_bench);
-      if (h.jepa_forward_us) set('kpi-jepa-us', `${h.jepa_forward_us} µs`);
-      if (h.cerebellum_forward_us) set('kpi-cereb-us', `${h.cerebellum_forward_us} µs`);
-      if (j.step_count != null) set('kpi-steps', String(j.step_count));
-      if (j.ema_loss != null) set('kpi-loss-note', `EMA loss ${j.ema_loss.toFixed(3)} · target ≥${j.maturity_target || 64} steps`);
+      if (h.bge_q8_ms && h.jepa_forward_us) {
+        set('kpi-jepa-us', `${h.bge_q8_ms.toFixed(1)} ms / ${Math.round(h.jepa_forward_us)} µs`);
+      }
+      if (h.matryoshka_384_var_pct && h.zero_bridge_mesh_r1_pct) {
+        set('kpi-matryoshka', `${h.matryoshka_384_var_pct.toFixed(1)}% / ${h.zero_bridge_mesh_r1_pct.toFixed(1)}%`);
+      }
+      if (h.coco_platonic_r1_pct && h.coco_platonic_r5_pct) {
+        set('kpi-coco', `${h.coco_platonic_r1_pct.toFixed(1)}% / ${h.coco_platonic_r5_pct.toFixed(1)}%`);
+      }
       if (lb.total_memories != null) {
         const lk = lb.total_links >= 1000 ? `${(lb.total_links / 1000).toFixed(1)}k` : lb.total_links;
         set('kpi-scale', `${lb.total_memories.toLocaleString()} / ${lk}`);
       }
-      if (j.ema_surprise != null) {
-        set('kpi-surprise', `${j.ema_surprise.toFixed(3)} ± ${(j.std_surprise || 0).toFixed(3)}`);
+      if (Array.isArray(topo.simplex_counts) && topo.simplex_counts.length >= 5) {
+        const s4 = (topo.simplex_counts[4] / 1000).toFixed(1);
+        set('kpi-topo', `${s4}k / ${topo.unconed_cavities ?? 0}`);
+      }
+      if (Array.isArray(plat.bridges_loaded) && plat.bridges_loaded.length) {
+        set('kpi-platonic', `${plat.bridges_loaded.length} Columns / ${h.stripped_mcp_mib || 13} MiB`);
       }
       if (data.updated_at) set('updated-stamp', `Updated: ${data.updated_at}`);
+
+      if (lb.by_type && lb.total_memories > 0) {
+        const bar = document.getElementById('dist-bar');
+        const leg = document.getElementById('dist-legend');
+        if (bar && leg) {
+          bar.innerHTML = TYPE_ORDER.map(([k, col]) => {
+            const cnt = lb.by_type[k] || 0;
+            const pct = ((cnt / lb.total_memories) * 100).toFixed(2);
+            return `<div style="width:${pct}%; background:${col}" title="${k}: ${cnt}"></div>`;
+          }).join('');
+          leg.innerHTML = TYPE_ORDER.map(([k, col]) => {
+            const cnt = lb.by_type[k] || 0;
+            return `<span><i class="swatch" style="background:${col}"></i>${k} ${cnt}</span>`;
+          }).join('');
+        }
+      }
 
       if (Array.isArray(data.history) && data.history.length) {
         const tbody = document.getElementById('telemetry-rows');
@@ -696,7 +822,7 @@ CEREBRO_DATA_DIR=~/.cerebro-cortex cerebro-api</code></pre>
     })
     .catch(() => {});
 
-  // 3. Interactive Lucida Canvas2D Starfield + 2-Hop Spreading + Layer-5 Apical Burst Simulator
+  // 3. Interactive Lucida Canvas2D Starfield + 2-Hop Spreading + Layer-5 Apical Burst + 2-Simplex Glow
   const canvas = document.getElementById('starfield');
   const ctx = canvas.getContext('2d');
   const readout = document.getElementById('trace-readout');
@@ -736,15 +862,29 @@ CEREBRO_DATA_DIR=~/.cerebro-cortex cerebro-api</code></pre>
   });
 
   const edges = [];
+  const adj = Array.from({ length: N }, () => new Set());
   for (let i = 0; i < N; i++) {
     const dists = nodes
       .map((n, j) => ({ j, d: Math.hypot(n.x - nodes[i].x, n.y - nodes[i].y) }))
       .filter(o => o.j !== i)
       .sort((a, b) => a.d - b.d)
-      .slice(0, 2);
+      .slice(0, 3);
     for (const { j, d } of dists) {
-      if (d < 135 && !edges.some(e => (e.a === i && e.b === j) || (e.a === j && e.b === i))) {
-        edges.push({ a: i, b: j, nascent: rand() > 0.76, glow: 0 });
+      if (d < 130 && !adj[i].has(j)) {
+        adj[i].add(j);
+        adj[j].add(i);
+        edges.push({ a: i, b: j, nascent: rand() > 0.78, glow: 0 });
+      }
+    }
+  }
+
+  const triangles = [];
+  for (let i = 0; i < N; i++) {
+    for (const j of adj[i]) {
+      if (j <= i) continue;
+      for (const k of adj[j]) {
+        if (k <= j || !adj[i].has(k)) continue;
+        triangles.push({ a: i, b: j, c: k, glow: 0 });
       }
     }
   }
@@ -752,6 +892,7 @@ CEREBRO_DATA_DIR=~/.cerebro-cortex cerebro-api</code></pre>
   function fireRecall(seedIdx) {
     nodes.forEach(n => { n.act = 0; n.hop = -1; n.burst = 1.0; });
     edges.forEach(e => { e.glow = 0; });
+    triangles.forEach(t => { t.glow = 0; });
 
     const s = nodes[seedIdx];
     s.act = 1.0; s.hop = 0;
@@ -780,12 +921,23 @@ CEREBRO_DATA_DIR=~/.cerebro-cortex cerebro-api</code></pre>
             nodes[nb].act = 0.36;
             nodes[nb].hop = 2;
             if (nodes[nb].apicalGoal) { nodes[nb].burst = 1.21; bursts++; }
+          } else if (nodes[nb].hop >= 0) {
+            e.glow = Math.max(e.glow, 0.72);
           }
         }
       });
     });
 
-    readout.textContent = `seed #${seedIdx} (${s.type}) · 2-hop spread · apical bursts: ${bursts} (max ${s.burst.toFixed(2)}×)`;
+    let activeSimplices = 0;
+    triangles.forEach(t => {
+      if (nodes[t.a].hop >= 0 && nodes[t.b].hop >= 0 && nodes[t.c].hop >= 0) {
+        t.glow = 1.0;
+        activeSimplices++;
+      }
+    });
+
+    const gTopo = activeSimplices > 0 ? '1.35×' : '1.00×';
+    readout.textContent = `seed #${seedIdx} (${s.type}) · bursts: ${bursts} (${s.burst.toFixed(2)}×) · △ simplices: ${activeSimplices} (g_topo ${gTopo})`;
   }
 
   canvas.addEventListener('click', ev => {
@@ -815,6 +967,21 @@ CEREBRO_DATA_DIR=~/.cerebro-cortex cerebro-api</code></pre>
       if (n.y < 24 || n.y > canvas.height - 24) n.vy *= -1;
       n.act *= 0.994;
     }
+
+    for (const t of triangles) {
+      t.glow *= 0.992;
+      if (t.glow > 0.04) {
+        const a = nodes[t.a], b = nodes[t.b], c = nodes[t.c];
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(c.x, c.y);
+        ctx.closePath();
+        ctx.fillStyle = `rgba(207, 93, 150, ${t.glow * 0.16})`;
+        ctx.fill();
+      }
+    }
+
     for (const e of edges) {
       e.glow *= 0.992;
       const a = nodes[e.a], b = nodes[e.b];

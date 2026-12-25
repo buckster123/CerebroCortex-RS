@@ -1,18 +1,18 @@
 <div align="center">
 
-<img src="assets/banner.png" alt="CerebroCortex-RS — Pure-Rust cognitive & predictive memory substrate" width="840"/>
+<img src="assets/banner.png" alt="CerebroCortex-RS — Pure-Rust cognitive, topological &amp; omni-modal predictive memory substrate" width="840"/>
 
 <h1>CerebroCortex-RS</h1>
 
-<p><strong>Pure-Rust cognitive &amp; predictive memory substrate for autonomous AI agents.</strong><br>
-ACT-R + FSRS forgetting math · Collins &amp; Loftus spreading activation · Pure-Rust Micro-JEPA latent predictors · Layer-5 pyramidal cortical plasticity · Directed flag-complex &amp; cavity topology · 8-phase Dream consolidation · Lucida dual-observatory — one binary, one SQLite file.</p>
+<p><strong>Pure-Rust cognitive, topological &amp; omni-modal predictive memory substrate for autonomous AI agents.</strong><br>
+ACT-R + FSRS forgetting math · Collins &amp; Loftus spreading activation · 5-Column Platonic Stiefel Hub &amp; Pure-Rust Micro-JEPA · Layer-5 pyramidal cortical plasticity · Directed flag-complex &amp; cavity topology · Zero-C++ SIMD / Vulkan / CUDA inference · 8-phase Dream consolidation · Lucida dual-observatory — one binary, one SQLite file.</p>
 
 <p>
 <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/core_license-MIT-blue"></a>
 <a href="Cargo.toml"><img alt="Rust Workspace" src="https://img.shields.io/badge/rust-6_crates-orange?logo=rust&logoColor=white"></a>
 <a href="https://github.com/buckster123/CerebroCortex-RS/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/buckster123/CerebroCortex-RS/ci.yml?label=ci"></a>
 <a href="#67-tool-mcp-surface"><img alt="MCP Tools" src="https://img.shields.io/badge/MCP_tools-67%2F67-22c55e"></a>
-<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-365_passing-22c55e"></a>
+<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-381_passing-22c55e"></a>
 <a href="https://buckster123.github.io/CerebroCortex-RS/"><img alt="Live Showcase" src="https://img.shields.io/badge/web_showcase-Lucida_Pages-3a7de0"></a>
 </p>
 
@@ -20,9 +20,9 @@ ACT-R + FSRS forgetting math · Collins &amp; Loftus spreading activation · Pur
 <a href="https://buckster123.github.io/CerebroCortex-RS/"><strong>Live Web Showcase</strong></a> ·
 <a href="#60-second-quick-start">Quick Start</a> ·
 <a href="#architecture--surfaces">Architecture</a> ·
-<a href="#cognitive-micro-jepa--layer-5-pipeline">Micro-JEPA &amp; Layer-5</a> ·
+<a href="#cognitive-micro-jepa-layer-5--platonic-pipeline">Cognitive &amp; Platonic Hub</a> ·
 <a href="#8-phase-dream-consolidation--skill-evolution">Dream &amp; Evolution</a> ·
-<a href="#live-field-telemetry--micro-jepa-ledger">Field Telemetry</a> ·
+<a href="#live-field-telemetry--platonic-foundry-ledger">Field Telemetry</a> ·
 <a href="#67-tool-mcp-surface">67 MCP Tools</a> ·
 <a href="#documentation-map">Docs</a>
 </p>
@@ -32,27 +32,26 @@ ACT-R + FSRS forgetting math · Collins &amp; Loftus spreading activation · Pur
 ---
 
 > [!NOTE]
-> **100% Pure-Rust Cognitive &amp; Inference Substrate (`D18`):** Every activation curve, 2-hop graph spread, multi-head Micro-JEPA predictor, Layer-5 dendritic gate, directed flag-complex cavity scanner, **and neural embedding encoder** (`BAAI/bge-small-en-v1.5`, OpenAI `CLIP ViT-B/32`, and `384d` `VL-JEPA`) executes in **100% pure MIT/Apache-2.0 Rust** (`crates/cerebro-infer` `Separated Q8_0` `mmap` + `AVX512_VNNI` / `AVX2` / `NEON` SIMD + opt-in `CubeCL` Vulkan UMA) — **zero C++ ONNX Runtime (`ort-sys`), zero `tokenizers` / `onig_sys`, zero `openssl-sys`, zero Python/PyTorch**. Stripped binaries weigh just **`11–13 MiB`** (`-66%` vs. ONNX), idling at **~23 MB RSS** in Nano tier (`CEREBRO_EMBED_MODEL=""`) or `mmap`-backed **`45.8 MiB`** packed `Q8_0` BGE weights.
+> **100% Pure-Rust Cognitive, Omni-Modal &amp; Inference Substrate (`D18`, `D19`):** Every activation curve, 2-hop graph spread, multi-head Micro-JEPA predictor, Layer-5 dendritic gate, directed flag-complex cavity scanner, closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT bridge, **and neural encoder** (`BAAI/bge-small-en-v1.5`, Matryoshka `Platonic-33M`/`109M` `384d ⊂ 768d`, `CLIP ViT-B/32` `512d`/`1536d`, `384d` `VL-JEPA`, `AudioJepaEncoder` `.wav`, and `MtsJepaEncoder` `RevIN` somatic telemetry) executes in **100% pure MIT/Apache-2.0 Rust** (`crates/cerebro-infer` `Separated Q8_0` `mmap` + `AVX512_VNNI` / `AVX2` / ARM64 `NEON` `vdotq_s32` SIMD + opt-in `CubeCL` Vulkan UMA &amp; NVIDIA Blackwell `sm_120` CUDA PTX) — **zero C++ ONNX Runtime (`ort-sys`), zero `tokenizers` / `onig_sys`, zero `openssl-sys`, zero BLAS/LAPACK, zero Python/PyTorch**. Stripped binaries weigh **`11–13 MiB`** (`-66%` vs. ONNX), idling at **~23 MB RSS** in Nano tier (`CEREBRO_EMBED_MODEL=""`) or `mmap`-backed **`45.8 MiB`** packed `Q8_0` BGE weights.
 
 ## Why CerebroCortex-RS Exists
 
-Most "agent memory" wrappers are flat vector stores where old mistakes never decay, cross-agent notes pollute boot prompts, and retrieval has zero awareness of the agent's active trajectory or goals. **CerebroCortex-RS** models memory as an evolving biological substrate:
+Most "agent memory" wrappers are flat vector stores where old mistakes never decay, cross-agent notes pollute boot prompts, and retrieval has zero awareness of the agent's active trajectory, topological gaps, or non-text senses. **CerebroCortex-RS** models memory as an evolving biological and geometric substrate:
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
 ### 🧠 Classical Cognitive Math (`ACT-R` + `FSRS`)
-Six memory types (`episodic`, `semantic`, `procedural`, `affective`, `prospective`, `schematic`) across four consolidation layers (`sensory` → `working` → `long_term` → `cortex`). Every recall is a genuine rehearsal that updates ACT-R access history and FSRS stability (`±1e-4` fixture parity).
+Six memory types (`episodic`, `semantic`, `procedural`, `affective`, `prospective`, `schematic`) across four consolidation layers (`sensory` → `working` → `long_term` → `cortex`). Every recall is a genuine rehearsal that updates ACT-R access history and FSRS stability (`±1e-4` Python fixture parity).
 
 </td>
 <td width="50%" valign="top">
 
-### 🔮 Pure-Rust Micro-JEPA (`J1`–`J4`)
-Self-supervised `CJEP` predictors trained directly on frozen 384-dim vectors during sleep:
-- **`associative_v1`** (`737 µs`) — 3-head conditional transition predictor powering phantom-hop recall, trajectory surprise, 1-step anticipatory intentions, and zero-LLM offline REM.
-- **`cerebellum_v1`** (`58 µs`) — context-conditioned procedural `p_win` ranker trained on `procedure_outcomes`.
-- **`vision_bridge_v1`** — `384 → 512` cross-modal text-to-CLIP bridge.
+### 🌐 5-Column Platonic Hub &amp; Micro-JEPA (`D13`, `D19`)
+Self-supervised `CJEP` predictors + closed-form isometric **Stiefel Orthogonal Procrustes + Sinkhorn OT** docks (`arch_version = 4`, $\|Q^\top Q - I\|_F < 10^{-6}$) inside SQLite:
+- **`associative_v1`** (`737 µs`) &amp; **`cerebellum_v1`** (`58 µs`) — 3-head phantom-hop transition predictor + procedural `p_win` ranker (`SIGReg`-regularized).
+- **Vision, Audio &amp; Soma Docks** — `vision_bridge_v1` (`1536d` `[CLS ; mean_patch]`), `audio_bridge_v1` (`16 kHz` `.wav` log-mel ViT), and `soma_bridge_v1` (`RevIN` somatic telemetry) project straight into the shared `vec0` cosine hub (`384d ⊂ 768d` Matryoshka captures **`99.07%`** variance; **`97.0%`** zero-bridge `33M ↔ 109M` `R@1`).
 
 </td>
 </tr>
@@ -61,16 +60,17 @@ Self-supervised `CJEP` predictors trained directly on frozen 384-dim vectors dur
 
 ### ⚡ Layer-5 Pyramidal Plasticity (`D16`, `L0`–`L4`)
 Zero-DDL cortical integration connecting bottom-up evidence to top-down context:
-- **Apical-basal coincidence** (`basal_floor = 0.18` anti-hallucination gate) boosts candidates aligned with the live trajectory &amp; open goals.
-- **Two-stage nascent REM spines** graduate via 2-hop-assist waking LTP (`l5_spine_ltp`) or prune after 7 days.
-- **One-shot BTSP plateau** (`3.5×` FSRS stability on high-surprise + high-arousal anomalies) &amp; signed **Procedural RPE** (`l5_rpe_alert`).
-- **IT/PT `cognitive_bootstrap` routing** reserves budget for **PT Action Directives** so verbose **IT World Context** notes never starve procedures or alerts.
+- **Apical-basal coincidence** (`basal_floor = 0.18` anti-hallucination gate) boosts candidates aligned with the live trajectory &amp; open goals ($g_{\text{L5}}$).
+- **Two-stage nascent REM spines** graduate via 2-hop-assist waking LTP (`l5_spine_ltp`) or prune cleanly.
+- **One-shot BTSP plateau** (`3.5×` FSRS stability on high-surprise + high-arousal anomalies &amp; somatic hazards) &amp; signed **Procedural RPE** (`l5_rpe_alert`).
+- **IT/PT `cognitive_bootstrap` routing** reserves budget for **PT Action Directives** ahead of verbose **IT World Context**.
 
 </td>
 <td valign="top">
 
-### 🌙 8-Phase Dream, Topology &amp; Darwinian Skills
-`dream_run` replays unconsolidated episodes, trains Micro-JEPA predictors, closes unconed **directed flag-complex cavities** (`D17` — synthesizing self-terminating `Schematic` source-cones &amp; opposite-pole REM chords), ranks same-niche procedures by **95% Wilson lower bound** (`skill_champion`), prunes stale sensory nodes, simplex-shielded nascent spines (`3.5d` vs. `10.5d`), and `<= 0.40` maximal 1-simplex weeds, and runs adaptive $\eta_{\text{rem}} \in [1.0, 1.8]$ 3-hop REM recombination.
+### 🌙 8-Phase Dream, Topology &amp; Darwinian Skills (`D17`)
+- **Waking Simplicial Coherence ($g_{\text{topo}}$):** Zero-I/O `u128` active-subgraph flag complex computes exact $\mathbb{F}_2$ $(\beta_0, \beta_1)$ homology and boosts causal sinks (`1.35×`) &amp; source-apexes (`1.25×`) even in ~23 MB Nano tier.
+- **Sleep Cavity Contraction &amp; Evolution:** `dream_run` replays episodes, fits `StiefelBridge` docks, synthesizes self-terminating `Schematic` source-cones &amp; opposite-pole REM chords over unconed topological cavities, crowns **95% Wilson LB** `skill_champion`s, prunes simplex-shielded spines (`3.5d` vs. `10.5d`) &amp; `<= 0.40` maximal 1-simplex weeds, and runs adaptive $\eta_{\text{rem}} \in [1.0, 1.8]$ 3-hop REM rollouts.
 
 </td>
 </tr>
@@ -78,13 +78,13 @@ Zero-DDL cortical integration connecting bottom-up evidence to top-down context:
 <td valign="top">
 
 ### 🔭 Lucida Dual-Observatory (`Web` + `Slint`)
-Inspect the night-sky memory atlas, live 2-hop spreading traces, apical bursts, FSRS risk curves, and dream reports through the zero-build Canvas2D web observatory (`cerebro-api` on `:8765`) or its native desktop mirror (`cerebro-ui`, star-for-star UTF-16 FNV-1a parity).
+Inspect the night-sky memory atlas, live 2-hop spreading traces, apical bursts, topological cavities, FSRS risk curves, and dream reports through the zero-build Canvas2D web observatory (`cerebro-api` on `:8765`) or its native desktop mirror (`cerebro-ui`, star-for-star UTF-16 FNV-1a parity).
 
 </td>
 <td valign="top">
 
-### 🛡 Multi-Agent Scope, Vision &amp; Ingest
-`VisibilityScope` (`Private` / `Shared` / `Thread`) is compiled directly into SQL with strict write-ownership enforcement (`write_sql_filter`), a `0.62` cross-agent cosine floor on boot priming, tiered VLM + 512-dim CLIP `search_vision`, reversible 7-format `ingest_file`, and an append-only `audit_log`.
+### 🛡 Multi-Agent Scope &amp; 9-Format Omni-Modal Ingest
+`VisibilityScope` (`Private` / `Shared` / `Thread`) is compiled directly into SQL with strict write-ownership enforcement (`write_sql_filter`), a `0.62` cross-agent cosine floor on boot priming, `1536d` Platonic / `512d` CLIP `search_vision` (+ 8-frame video burst), reversible **9-format `ingest_file`** (Markdown, code, JSON, CSV, HTML, PDF, images, `.wav` audio, and `*.mts.json`/`*.vitals.json`/`.mts` somatic telemetry), and an append-only `audit_log`.
 
 </td>
 </tr>
@@ -95,10 +95,14 @@ Inspect the night-sky memory atlas, live 2-hop spreading traces, apical bursts, 
 ## 60-Second Quick Start
 
 ```bash
-# 1. Clone & build the release binaries
+# 1. Clone & build the release binaries (100% pure Rust, zero C++ ML runtime needed)
 git clone https://github.com/buckster123/CerebroCortex-RS.git
 cd CerebroCortex-RS
 cargo build --release --locked
+
+# Optional GPU backends (Radeon/Intel/Apple Vulkan UMA or NVIDIA CUDA / Blackwell sm_120):
+# cargo build --release --locked -p cerebro-mcp --features vulkan
+# cargo build --release --locked -p cerebro-mcp --features cuda
 
 # Optional: install cerebro-mcp, cerebro-api, cerebro, and cerebro-ui into ~/.local/bin/
 ./scripts/install-local.sh --with-ui
@@ -115,6 +119,8 @@ Add `cerebro-cortex` to `~/.gemini/config/mcp_config.json` (or your MCP client c
       "command": "/path/to/CerebroCortex-RS/target/release/cerebro-mcp",
       "env": {
         "CEREBRO_DATA_DIR": "/path/to/brain-data",
+        "CEREBRO_MODEL_DIR": "/path/to/cerebro-models",
+        "CEREBRO_VISION_MODE": "platonic",
         "GEMINI_API_KEY": "optional-for-llm-dream-phases"
       }
     }
@@ -122,7 +128,7 @@ Add `cerebro-cortex` to `~/.gemini/config/mcp_config.json` (or your MCP client c
 }
 ```
 
-- **First write** discovers local `$HF_HOME` weights or downloads `BAAI/bge-small-en-v1.5` over `rustls-tls` and atomically packs a 64-byte-aligned `model.q8.safetensors` (`45.8 MiB`) into `~/.cache/cerebro-models/`. Set `CEREBRO_EMBED_MODEL=""` for instant ~23 MB keyword + spreading-activation Nano mode.
+- **First write** discovers local `$HF_HOME` / `CEREBRO_MODEL_DIR` weights or downloads `BAAI/bge-small-en-v1.5` over `rustls-tls` and atomically packs a 64-byte-aligned `model.q8.safetensors` (`45.8 MiB`) into `~/.cache/cerebro-models/`. Set `CEREBRO_EMBED_MODEL=""` for instant ~23 MB keyword + spreading-activation + flag-complex topology Nano mode.
 - **Launch the Lucida Web Observatory:**
   ```bash
   CEREBRO_DATA_DIR=/path/to/brain-data ./target/release/cerebro-api
@@ -130,11 +136,11 @@ Add `cerebro-cortex` to `~/.gemini/config/mcp_config.json` (or your MCP client c
   ```
 
 > [!TIP]
-> **Drop-in Python DB Migration:** Point `CEREBRO_DATA_DIR` at an existing Python [`CerebroCortex`](https://github.com/buckster123/CerebroCortex) directory and start the binary. Legacy schemas (`version < 100`) and Euclidean `vec0` indexes are migrated and rebuilt to `distance_metric=cosine` automatically in place. Run `./scripts/backup-cerebro.sh --tag pre-upgrade` anytime for a verified `zstd` WAL-safe backup capsule.
+> **Drop-in Python DB Migration:** Point `CEREBRO_DATA_DIR` at an existing Python [`CerebroCortex`](https://github.com/buckster123/CerebroCortex) directory and start the binary. Legacy schemas (`version < 100`), Euclidean `vec0` indexes, and `v3` vision bridges migrate and upgrade automatically in place. Run `./scripts/backup-cerebro.sh --tag pre-upgrade` anytime for a verified `zstd` WAL-safe backup capsule.
 
 ---
 
-## Architecture &amp; Surfaces
+## Architecture & Surfaces
 
 Six workspace crates + embedded `ui-web/` sharing a single SQLite WAL file (`PRAGMA data_version` keeps `petgraph` and `jepa_models` synchronized across concurrent processes):
 
@@ -144,8 +150,8 @@ Six workspace crates + embedded `ui-web/` sharing a single SQLite WAL file (`PRA
 | **REST + Lucida Web** | `cerebro-api` (`crates/cerebro-api` + `ui-web/`) | `axum` 0.8 HTTP/SSE server (`127.0.0.1:8765`, `11 MiB` stripped) + embedded 5-lens Canvas2D observatory (`Atlas`, `Thought`, `Dream`, `Health`, `Live`) |
 | **Terminal CLI** | `cerebro` (`crates/cerebro-cli`) | `clap` CLI (`12 MiB` stripped — `remember`, `recall`, `stats`, `dream`, `procedure`, `session`, `agents`, `backfill`) |
 | **Native Observatory** | `cerebro-ui` (`ui-slint/`) | Isolated desktop Slint mirror of Lucida (never linked by MIT core crates) |
-| **Cognitive Core** | `cerebro` (`crates/cerebro`) | 100% MIT library — ACT-R/FSRS/spreading/L5 math, 9 engines, pure-Rust `jepa/` (+ Epps–Pulley `SIGReg`), `topology/`, SQLite/`vec0`/`petgraph`, `infer_hub`, `llm.rs`, `vision`, `ingest` |
-| **Inference Substrate** | `cerebro-infer` (`crates/cerebro-infer`) | 100% MIT zero-C++ neural encoder runtime (`Separated Q8_0` `mmap`, `WordPiece` &amp; `CLIP-BPE`, `AVX512_VNNI`/`AVX2`/`NEON`, opt-in `CubeCL` Vulkan UMA, `BgeSmallEncoder`, `ClipVitB32Encoder`, `384d` `VlJepaPredictor`) |
+| **Cognitive Core** | `cerebro` (`crates/cerebro`) | 100% MIT library — ACT-R/FSRS/spreading/L5 math, 9 engines, pure-Rust `jepa/` (`StiefelBridge` `v4` + `Sinkhorn` + `SIGReg`), `topology/`, SQLite/`vec0`/`petgraph`, `infer_hub`, `llm.rs`, `vision`, 9-format `ingest` |
+| **Inference Substrate** | `cerebro-infer` (`crates/cerebro-infer`) | 100% MIT zero-C++ neural encoder runtime (`Separated Q8_0` `mmap`, `WordPiece` &amp; `CLIP-BPE`, `AVX512_VNNI`/`AVX2`/`NEON`, opt-in `CubeCL` Vulkan UMA &amp; CUDA, `BgeSmallEncoder`, `BertJepaEncoder`, `ClipVitB32Encoder`, `VlJepaPredictor`, `AudioJepaEncoder`, `MtsJepaEncoder`) |
 
 ```mermaid
 flowchart TB
@@ -156,127 +162,146 @@ flowchart TB
         UI["cerebro-ui<br/>Native Slint Mirror"]
     end
 
-    subgraph Core["crates/cerebro (Pure-Rust Cognitive Core)"]
-        CTX["CerebroCortex Coordinator<br/>Per-Agent Working Trajectory (W=4)"]
+    subgraph Infer["crates/cerebro-infer (Zero-C++ Q8_0 SIMD / Vulkan / CUDA)"]
+        ENC["5-Column Neural Encoders<br/>BGE / Matryoshka BERT-JEPA · CLIP 1536d · Audio-JEPA (.wav) · MTS-JEPA (RevIN)"]
+    end
+
+    subgraph Core["crates/cerebro (Pure-Rust Cognitive & Geometric Core)"]
+        CTX["CerebroCortex Coordinator<br/>Per-Agent Working Trajectory (W=4) · BrainTier"]
         BOOT["cognitive_bootstrap<br/>L5 IT/PT Budget Router · 0.62 Foreign Floor"]
         subgraph Engines["9 Brain-Region Engines"]
             E1["Thalamus (Gate + BTSP) · Amygdala (Emotion) · Temporal (Concepts)"]
             E2["Hippocampus (Episodes) · Association (Graph) · Cerebellum (Procedures + RPE)"]
             E3["Prefrontal (Ranking + Intentions) · Neocortex (Schemas) · Dream (8 Phases)"]
         end
-        JEPA["Pure-Rust Micro-JEPA (jepa/)<br/>associative_v1 · cerebellum_v1 · vision_bridge_v1"]
-        L5["Layer-5 Cortical Gating (activation/l5.rs)<br/>Apical-Basal Burst · Two-Stage Spines"]
-        MM["Multimodal &amp; LLM<br/>Gemini v1beta SSE · ApexRouter · Ollama · CLIP · 7-Format Ingest"]
+        JEPA["Micro-JEPA & Platonic Hub (jepa/)<br/>associative_v1 · cerebellum_v1 · Stiefel v4 + Sinkhorn Bridges"]
+        TOPO["Layer-5 & Simplicial Topology<br/>Apical-Basal g_L5 · u128 Flag-Complex g_topo & Cavity Scanner"]
+        MM["Omni-Modal & Streaming LLM<br/>Gemini v1beta SSE · ApexRouter · Ollama · 9-Format Ingest"]
     end
 
     subgraph Storage["Single-File Storage Coordinator"]
         SQ[("SQLite WAL (cerebro.db)<br/>memories · links · jepa_models · procedure_outcomes · audit_log")]
-        VEC["sqlite-vec (vec0 cosine)<br/>+ FTS5 BM25 + vision_embeddings"]
+        VEC["sqlite-vec (vec0 cosine hub)<br/>+ FTS5 BM25 + vision_embeddings"]
         GR["petgraph<br/>Rebuildable In-Memory Graph"]
     end
 
     MCP & API & CLI --> CTX
     UI --> API
-    CTX --> BOOT & Engines & JEPA & L5 & MM
+    CTX --> ENC & BOOT & Engines & JEPA & TOPO & MM
     CTX --> Storage
     VEC & GR --> SQ
 ```
 
 ---
 
-## Cognitive, Micro-JEPA &amp; Layer-5 Pipeline
+## Cognitive, Micro-JEPA, Layer-5 & Platonic Pipeline
 
-### 1. Encoding (`remember`) — Predictive Surprise &amp; One-Shot BTSP
-1. **Thalamus, Amygdala &amp; Temporal:** Validates bounds (`10 B – 64 KiB`), deduplicates exact matches, scores emotional valence/arousal, and extracts concepts &amp; bigrams.
-2. **Lock-Free 384-d Embedding &amp; Trajectory Surprise (`J3`, `D18`):** Embeds via pure-Rust `cerebro-infer` (`Separated Q8_0` `AVX512_VNNI` / `AVX2` / `NEON`) outside the storage lock, evaluates prediction error against the caller's $W=4$ working trajectory (`associative_v1`), and modulates auto-salience via standardized surprise $z$.
-3. **Behavioral Time-Scale Synaptic Plasticity (`L3`):** When an auto-salience write hits both high surprise ($z \ge 2.5$) and high arousal ($\ge 0.65$), a trial-1 **BTSP plateau potential** promotes the memory straight to `LongTerm` with `3.5×` FSRS stability (`[7.0, 365.0]` days, `metadata.l5_plasticity = "btsp_plateau"`).
+### 1. Omni-Modal Encoding (`remember` / `ingest_file`) — Stiefel Docking, Predictive Surprise & BTSP
+1. **Thalamus, Amygdala & Temporal:** Validates bounds (`10 B – 64 KiB`), deduplicates exact matches, scores emotional valence/arousal, and extracts concepts & bigrams.
+2. **Lock-Free 5-Column Encoding & Stiefel Hub Docking (`D18`, `D19`):** Encodes text (`BgeSmallEncoder` / Matryoshka `BertJepaEncoder`), images/bursts (`1536d` unit-RMS `[CLS ; mean_patch]` $\to$ `vision_bridge_v1`), `16 kHz` `.wav` audio (`AudioJepaEncoder` $\to$ `audio_bridge_v1`), or `RevIN` somatic telemetry (`MtsJepaEncoder` $\to$ `soma_bridge_v1`) outside the storage lock into the unified `vec0` cosine hub, then scores trajectory prediction error (`associative_v1`).
+3. **Behavioral Time-Scale Synaptic Plasticity (`L3`, `P3`):** When an auto-salience write hits high surprise ($z \ge 2.5$) + high arousal ($\ge 0.65$) — or an acute `RevIN` somatic telemetry hazard — a trial-1 **BTSP plateau potential** promotes the memory straight to `LongTerm` with `3.5×` FSRS stability (`[7.0, 365.0]` days, `metadata.l5_plasticity = "btsp_plateau"`).
 
-### 2. Retrieval (`recall`) — Dual-Channel Phantom Hop &amp; Apical-Basal Coincidence
+### 2. Retrieval (`recall`) — Phantom Hop, Apical-Basal Coincidence & Simplicial Coherence
 
 ```mermaid
 flowchart LR
-    Q([Query + Scope]) --> CA["Channel A<br/>vec0 cosine ANN + FTS5"]
+    Q(["Query + Scope"]) --> CA["Channel A<br/>vec0 cosine ANN + FTS5"]
     Q --> CB["Channel B (J2)<br/>associative_v1 Phantom Hop<br/>γ_mat-discounted"]
     CA & CB --> SPR["2-Hop Spreading Activation<br/>≥0.05 seed guard · scope-closed"]
     SPR --> BAS["Basal Feed-Forward Score<br/>S_base (vec · ACT-R · FSRS · salience)"]
     BAS --> L5G["Layer-5 Apical Coincidence (L1)<br/>Trajectory + Open Goals → g_L5"]
-    L5G --> TOP["Top-k Rehearsal + Waking Spine LTP (L2)<br/>Direct &amp; 2-Hop-Assist Graduation"]
+    L5G --> TOPOG["Flag-Complex Topology (T2)<br/>u128 (β0, β1) Coherence → g_topo"]
+    TOPOG --> TOP["Top-k Rehearsal + Waking Spine LTP (L2)<br/>Direct & 2-Hop-Assist Graduation"]
 ```
 
-- **Anti-Hallucination Basal Gate (`L0`/`L1`):** Top-down apical tuft context ($A_{\text{traj}}$ working trajectory + $A_{\text{goal}}$ open `Prospective` goals) **cannot ignite noise on its own**. Below `basal_floor = 0.18`, $g_{\text{L5}} = 1.0$ identically; above it, candidates aligned with both bottom-up retrieval and top-down goals receive a smooth burst multiplier $g_{\text{L5}} \in [1.0, 1.35]$ (`RecallTrace.apical_bursts`).
-- **Two-Stage Dendritic Spine Maturation (`L2`):** Tentative REM bridges enter as *nascent spines* (`weight <= 0.35`, `traversal_count == 0`, `last_traversed != None`). Nearby 2-hop BFS splash leaves non-`top-k` nascent spines untouched so they expire cleanly after `7` days unless a direct or 2-hop-assist `top-k` retrieval graduates them via waking LTP (`+0.22` weight jump, logged to `audit_log` as `l5_spine_ltp`).
+- **Anti-Hallucination Basal Gate (`L0`/`L1`):** Top-down apical tuft context ($A_{\text{traj}}$ working trajectory + $A_{\text{goal}}$ open `Prospective` goals) **cannot ignite noise on its own**. Below `basal_floor = 0.18`, $g_{\text{L5}} = 1.0$ identically; above it, aligned candidates burst smoothly (`RecallTrace.apical_bursts`).
+- **Waking Simplicial Coherence (`T2`):** Projects up to `128` active recalled vertices onto a zero-I/O `u128` directed flag complex (`!Affective && !Contradicts`, `WAKING_SEMANTIC_MIN_RAW_WEIGHT = 0.50`), computes exact $\mathbb{F}_2$ $(\beta_0, \beta_1)$ homology (`RecallTrace.topology`), and boosts higher-order ($d_{\max} \ge 2$) causal sinks (`1.35×`) and source-apexes (`1.25×`).
+- **Two-Stage Dendritic Spine Maturation (`L2`, `T3`):** Tentative REM bridges enter as *nascent spines* (`weight <= 0.35`, `traversal_count == 0`, `last_traversed != None`). Nearby 2-hop BFS splash leaves non-`top-k` spines untouched so unshielded maximal 1-simplices expire after `3.5` days (vs. `10.5` days when triangle-shielded) unless a direct or 2-hop-assist `top-k` retrieval graduates them via waking LTP (`l5_spine_ltp`).
 
 <details>
-<summary><b>Exact Mathematical Contracts (ACT-R, FSRS, Micro-JEPA, Layer-5)</b></summary>
+<summary><b>Exact Mathematical Contracts (ACT-R, FSRS, Micro-JEPA, Layer-5, Topology, Stiefel Procrustes)</b></summary>
 
 - **Basal Recall Score (`activation/mod.rs`):**
   $$S_{\text{base}} = 0.35 \cdot s_{\text{vec}} + 0.30 \cdot \sigma\!\left(\frac{B(t) + A_{\text{spread}} - \tau}{0.4}\right) + 0.20 \cdot \left(1 + \frac{t}{9S}\right)^{-1} + 0.15 \cdot \text{salience}$$
   where $B(t) = \ln\!\left(\sum_{k=1}^{\le 50} t_k^{-0.5}\right)$ (`ACT-R`) and $S \in [0.1, 365.0]$ days (`FSRS`).
-- **Layer-5 Apical-Basal Coincidence (`activation/l5.rs`):**
+- **Layer-5 Apical-Basal Coincidence & Simplicial Coherence (`activation/l5.rs`, `topology/complex.rs`):**
   $$g_{\text{L5}}(S_{\text{base}}, c_{\text{apical}}) = \begin{cases} 1.0 & \text{if } S_{\text{base}} \le 0.18 \text{ or } c_{\text{apical}} \le 0 \\ 1.0 + \lambda_{\text{burst}} \cdot \operatorname{clamp}\!\left(\frac{S_{\text{base}} - 0.18}{0.27}, 0, 1\right) \cdot c_{\text{apical}} & \text{otherwise} \end{cases}$$
-  Candidates sort by unclamped $S_{\text{base}} \cdot g_{\text{L5}}$ and clamp to $[0.0, 1.0]$ on the wire.
-- **Micro-JEPA (`jepa/mlp.rs`, `jepa/loss.rs`, `jepa/cerebellum_mlp.rs`):**
-  - `associative_v1`: 2-layer residual MLP (`384 + 16 cond → 512 → K=3` gated skip heads $\tilde{y}_k = s_x + \alpha_k v_k$, L2-normalized), trained with max-logit-stabilized symmetric InfoNCE ($\tau = 0.07$), Boltzmann Soft-WTA ($\tau_{\text{wta}} = 0.08$, batch win-share tie-break), and inter-head diversity margin $m_{\text{div}} = 0.85$.
+  Candidates sort by unclamped $S_{\text{base}} \cdot g_{\text{L5}} \cdot g_{\text{topo}}$ and clamp to $[0.0, 1.0]$ on the wire.
+- **Closed-Form Stiefel Orthogonal Procrustes + Sinkhorn OT (`jepa/procrustes.rs`, `jepa/sinkhorn.rs`, `D19`):**
+  - Cone-centered paired representations $\tilde{Z}_{\text{mod}} = \operatorname{norm}(Z_{\text{mod}} - \mu_{\text{in}})$ and $\tilde{Z}_{\text{hub}} = \operatorname{norm}(Z_{\text{hub}} - \mu_{\text{out}})$ align via pure-Rust tall `f64` One-Sided Jacobi Thin SVD:
+    $$Q^\star = \arg\min_{Q \in \mathcal{V}_d(\mathbb{R}^D)} \|\tilde{Z}_{\text{mod}} Q - \tilde{Z}_{\text{hub}}\|_F^2, \qquad Q^\top Q = I_d, \qquad \sigma = \sqrt{\max(0, 2 - 2\bar{c})}$$
+  - Unpaired drift refines via 25-step log-domain Sinkhorn optimal transport ($\varepsilon = 0.05$) over the transport plan $P^\star = \operatorname{Sinkhorn}(\tilde{Z}_{\text{mod}} Q_0 \tilde{Z}_{\text{hub}}^\top / \varepsilon)$ followed by weighted Stiefel projection (`CJEP` `arch_version = 4`).
+- **Micro-JEPA & Epps–Pulley `SIGReg` (`jepa/mlp.rs`, `jepa/sigreg.rs`, `jepa/cerebellum_mlp.rs`):**
+  - `associative_v1`: 2-layer residual MLP (`384 + 16 cond → 512 → K=3` gated skip heads $\tilde{y}_k = s_x + \alpha_k v_k$), trained with max-logit symmetric InfoNCE ($\tau = 0.07$), Boltzmann Soft-WTA ($\tau_{\text{wta}} = 0.08$), diversity margin $m_{\text{div}} = 0.85$, and 17-point Epps–Pulley characteristic-function `SIGReg` isotropic Gaussian regularization.
   - `cerebellum_v1`: action-conditioned MLP (`[s_ctx; s_proc] 768 → 128 → 1`) trained via numerically stable BCE-with-logits over `procedure_outcomes`; drives signed procedural RPE $\delta_{\text{rpe}} = \text{actual} - \hat{p}_{\text{win}}$ (`±0.65` thresholds).
 
 </details>
 
 ---
 
-## 8-Phase Dream Consolidation &amp; Skill Evolution
+## 8-Phase Dream Consolidation & Skill Evolution
 
 `dream_run` executes in a strict consolidation-to-selection sequence (`skill_competition` runs immediately before `pruning` so newly-dominated rivals at the `0.25` salience floor can be retired in the same cycle):
 
 ```mermaid
 flowchart LR
-    P1["① SWS Replay<br/>Episodes + JEPA Train"] --> P2["② Pattern Extraction<br/>LLM + 0.86 Rediscovery"]
-    P2 --> P3["③ Schema Formation<br/>LLM Episodes + Skills"]
+    P1["① SWS Replay<br/>Episodes + JEPA + Stiefel"] --> P2["② Pattern Extraction<br/>LLM + 0.86 Rediscovery"]
+    P2 --> P3["③ Schema Formation<br/>Episodes + Skills + Cavities"]
     P3 --> P4["④ Variation<br/>LLM Mutate + Merge"]
     P4 --> P5["⑤ Emotional Reproc.<br/>Algorithmic"]
     P5 --> P6["⑥ Skill Competition<br/>Wilson LB + cerebellum_v1"]
-    P6 --> P7["⑦ Pruning<br/>Sensory + 7d Spines"]
-    P7 --> P8["⑧ REM Recombination<br/>Adaptive 3-Hop JEPA + LLM"]
+    P6 --> P7["⑦ Pruning<br/>Simplex-Shielded Spines"]
+    P7 --> P8["⑧ REM Recombination<br/>Cavity Chords + 3-Hop JEPA"]
 ```
 
 | Exec # | Phase | Mode | Core Role |
 | :---: | :--- | :--- | :--- |
-| **1** | `sws_replay` | Algorithmic | Replays unconsolidated episodes (`episodes.consolidated` watermark), strengthens temporal links, trains `associative_v1` (+ `vision_bridge_v1`), and calibrates surprise $(\mu_e, \sigma_e^2)$ |
-| **2** | `pattern_extraction` | LLM | Clusters topical memories into reusable `Procedural` memories (≥ `0.86` cosine reinforces existing procedures rather than minting duplicates) |
-| **3** | `schema_formation` | LLM | Abstracts episodic sequences into `Schematic` principles and distills winning procedure clusters into `skill`-tagged schemas |
+| **1** | `sws_replay` | Algorithmic | Replays unconsolidated episodes (`episodes.consolidated` watermark), strengthens temporal links, trains `associative_v1`, fits closed-form Stiefel + Sinkhorn `vision_bridge_v1` (`D19`), and calibrates surprise $(\mu_e, \sigma_e^2)$ |
+| **2** | `pattern_extraction` | LLM | Clusters topical memories into reusable `Procedural` memories (`≥ 0.86` cosine reinforces existing procedures with `DerivedFrom` cone links) |
+| **3** | `schema_formation` | LLM | Abstracts episodic sequences into `Schematic` principles, distills winning procedure clusters into `skill` schemas, and synthesizes self-terminating `Schematic` source-cones over unconed topological cavities (`cavity_schemas_formed`) |
 | **4** | `variation` | LLM | Refines underperforming procedures (`dream_mutated`) and merges strong same-niche pairs (`dream_merged`) |
 | **5** | `emotional_reprocessing` | Algorithmic | Re-evaluates valence/arousal markers across recent episodic memories |
 | **6** | `skill_competition` | Algorithmic | Ranks same-niche procedures by **95% Wilson lower bound** (`skill_champion` vs. demotion) and trains `cerebellum_v1` on `procedure_outcomes` |
-| **7** | `pruning` | Algorithmic | Soft-deletes stale isolated `Sensory` rows, `prune_candidate` procedures, and untouched nascent REM spines older than `7` days (`spines_pruned`) |
-| **8** | `rem_recombination` | Algorithmic + LLM | Runs 2-hop / neuromodulatory 3-hop ($\eta_{\text{rem}} \in [1.0, 1.8]$) Micro-JEPA latent rollouts to mint tentative `0.24..0.28` nascent bridges offline, plus LLM synthesis when configured |
+| **7** | `pruning` | Algorithmic | Soft-deletes stale isolated `Sensory` rows, `prune_candidate` procedures, simplex-shielded expired nascent spines (`3.5d` maximal 1-simplex vs. `10.5d` triangle-shielded), and stale `<= 0.40` `Semantic` maximal 1-simplex weeds (`D5` owner-guarded) |
+| **8** | `rem_recombination` | Algorithmic + LLM | Closes opposite-pole topological cavities (`cavity_chords_minted`) and runs 2/3-hop ($\eta_{\text{rem}} \in [1.0, 1.8]$) Micro-JEPA latent rollouts to mint tentative `0.24..0.28` nascent bridges offline, plus LLM synthesis when configured |
 
 ---
 
-## Live Field Telemetry &amp; Micro-JEPA Ledger
+## Live Field Telemetry & Platonic Foundry Ledger
 
-We track how the pure-Rust Micro-JEPA predictors and Layer-5 plasticity rules behave on real production agent brains over time — not just synthetic benchmarks. Run `./scripts/telemetry-snapshot.sh` anytime to print a fresh Markdown row from your active brain (or `--write-site` to refresh the GitHub Pages telemetry feed).
+We track how `cerebro-infer`, the 5-column Platonic Stiefel bridges, Micro-JEPA predictors, Layer-5 plasticity, and flag-complex topology behave across real hardware and live production brains. Run `./scripts/telemetry-snapshot.sh` anytime to print a fresh Markdown row from your active brain (or `--write-site` to refresh [`site/telemetry.json`](site/telemetry.json) for GitHub Pages).
 
-### Engine &amp; Predictor Latency / Footprint
+### 1. Engine, Inference & Cross-Hardware Parity
 
 | Benchmark / Footprint | Hardware | Result | Notes |
 | :--- | :--- | :--- | :--- |
 | `BgeSmallEncoder` (`Q8_0`, `seq=32`, 12L BERT) | Ryzen AI 5 340 (Zen 5 `AVX512_VNNI`, 1 thread) | **`12.24 ms`** | **`0.999846` median ONNX parity** (`1.000000` in `F32`; `45.78 MiB` `.q8.safetensors`) |
-| `ClipVitB32Encoder` (`Q8_0` vision + `[50×768]` patches) | Ryzen AI 5 340 (Zen 5 `AVX512_VNNI`, 1 thread) | **`65.65 ms`** | **`0.99981` `512d` &amp; `0.99900` patch parity** (`184.1 MiB` dual-tower `mmap`) |
+| `ClipVitB32Encoder` (`Q8_0` vision + `1536d` Platonic tap) | Ryzen AI 5 340 (Zen 5 `AVX512_VNNI`, 1 thread) | **`65.65 ms`** | **`0.99981` `512d` &amp; `0.99900` patch parity** (`184.1 MiB` dual-tower `mmap`) |
 | `CubeCL` Vulkan UMA (`Q8_0` / `F32` / E2E transformer) | AMD Radeon 840M (`RADV KRACKAN1`, `20 GiB` UMA) | **`cos = 1.000000`** | Opt-in `--features vulkan`, `llvmpipe`-guarded `4-CU` `DispatchPolicy` |
-| `associative_v1` forward (`384 → 512 → 3×384`) | Ryzen AI 5 340 (CPU, 1 thread) | **`736.6 µs`** | Criterion `jepa_predict_384x512x3` (`$0` API, zero GPU) |
-| `cerebellum_v1` forward (`768 → 128 → 1`) | Ryzen AI 5 340 (CPU, 1 thread) | **`57.9 µs`** | Criterion `cerebellum_predict_768x128x1` |
-| `associative_v1` 1-epoch train (`64` pairs, `384`-d) | Ryzen AI 5 340 (CPU, 1 thread) | **`76.7 ms`** | InfoNCE + Boltzmann Soft-WTA + AdamW |
-| Full `dream_run` SWS JEPA pass (`1,024` pairs, `48` steps) | Ryzen AI 5 340 (CPU) | **`3.57 s`** | Includes 128-pair $(\mu_e, \sigma_e^2)$ calibration + `CJEP` SQLite save |
+| `CubeCL` NVIDIA Blackwell CUDA (`Q8_0` PTX vs. CPU SIMD) | `2× NVIDIA GeForce RTX 5090` (`sm_120`, CUDA 13.5) | **`cos = 0.999997`** | `109M` (`0.999917` on `33M`; **`1.00000000`** on `Audio-JEPA` &amp; `MTS-JEPA`) |
+| `associative_v1` / `cerebellum_v1` forward | Ryzen AI 5 340 (CPU, 1 thread) | **`736.6 µs` / `57.9 µs`** | Criterion pure-Rust `f32` (`$0` API, `3.57 s` full `1,024`-pair SWS train) |
 | Stripped binary size (`cerebro-mcp` / `cerebro-api`) | Linux `x86_64` (`LTO=thin`, zero ONNX/OpenSSL) | **`13 MiB` / `11 MiB`** | **`-66%` to `-69%`** vs. legacy `38 MiB` `ort-sys` build |
-| Nano Tier idle footprint (`CEREBRO_EMBED_MODEL=""`) | ARM64 Pi Zero 2W / Pi 5 / x86_64 | **`~23 MB RSS`** | FTS5 BM25 + 2-hop spreading + flag-complex topology |
+| Nano Tier idle footprint (`CEREBRO_EMBED_MODEL=""`) | ARM64 Pi Zero 2W / Pi 5 / x86_64 | **`~23 MB RSS`** | FTS5 BM25 + 2-hop spreading + flag-complex topology (`D17`) |
 
-### Rolling Colony Brain Field Log (`FORGE` Workstation Brain)
+### 2. Platonic 5-Column & Stiefel Procrustes Empirical Benchmarks (`2× RTX 5090` Foundry, `$1.16` Total Compute)
 
-> **Target Calibration Bands (`D16`):** REM spine graduation `mature_rem_spines / (nascent_spines + spines_pruned + mature_rem_spines)` in **`5%–25%`** · BTSP flashbulb write sparsity `btsp_memories / total_memories` **`< 5%`** · `associative_v1` maturity unlocked at **`step_count ≥ 64`**.
+| Evaluation / Cross-Modal Bridge (`CJEP` `v4`) | Dataset / Corpus | Empirical Result | Geometric & Operational Significance |
+| :--- | :--- | :--- | :--- |
+| **Matryoshka Spectral Coordinate Ordering (`384d ⊂ 768d`)** | `144,802` Rust code + COCO Good-View tuples | **`99.07%` variance** | Top-`384` PCA-ordered coordinates capture `99.07%` of `Platonic-109M` `768d` energy |
+| **Stiefel Tier Dock (`Q_tier_384_to_768.cjep`)** | `25,000` paired `33M ↔ 109M` vectors (`1k` val) | **`99.6%` `R@1` / `100.0%` `R@5`** | `heldout_cos = 0.99995`, $\sigma = 0.0095$, $\|Q^\top Q - I\|_F = 6.8 \times 10^{-7}$ |
+| **Zero-Bridge Edge ↔ Workstation Mesh (`33M ↔ 109M[0..384]`)** | `200`-way cross-tier `.q8.safetensors` recall | **`97.0%` `R@1` / `100.0%` `R@5`** | Cone-centering + Stiefel rotation folded directly into `encoder.out_proj.{weight,bias}` (`0.99986` Q8 parity) |
+| **Vision → Text (`CLIP 1536d [CLS ; mean_patch]`)** | `COCO val2017` (`5,000` real photos, `1k`-way) | **`50.1%` `R@1` / `81.1%` `R@5`** | **`+7.6%` `R@1`** over `bge-small` (`42.5%`); `Platonic-33M` hits **`49.3%` `R@1`** (`cos = 0.875`) |
+| **Acoustic & Somatic Columns (`Audio-JEPA` & `MTS-JEPA`)** | `2,000` `ESC-50` `.wav` + `12,000` `RevIN` `MTS` | **`15.0%` `R@5` · `cos = 0.0288`** | `3.9 MiB` / `3.8 MiB` `Q8_0` ViTs; near-orthogonal somatic hazard separation (`0.0288` cos) triggers `L3` BTSP |
 
-| Date (UTC) | Milestone | Memories / Links | `associative_v1` Steps | InfoNCE Loss (Batch / EMA) | Surprise ($\mu_e \pm \sigma_e$) | L5 Spines (Nascent / Mature LTP) | BTSP / RPE Alerts | Field Observation |
+### 3. Rolling Colony Brain Field Log (`FORGE` Workstation Brain)
+
+> **Target Calibration Bands (`D16`, `D17`, `D19`):** REM spine graduation in **`5%–25%`** · BTSP flashbulb write sparsity **`< 5%`** · `associative_v1` maturity unlocked at **`step_count ≥ 64`** · Stiefel orthogonality error **`< 1e-5`**.
+
+| Date (UTC) | Milestone | Memories / Links | `associative_v1` Steps | InfoNCE Loss | Surprise ($\mu_e \pm \sigma_e$) | L5 Spines (Nascent / LTP) | BTSP / RPE Alerts | Field Observation |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | `2026-12-21` | Day-0 Cycle 1 (Cold Boot) | `1,356` / `18,819` | `48` | `2.062` / `2.062` | `0.657 ± 0.071` | `0` / `0` | `0` / `0` | First `1,024`-pair harvest + 3 consolidated episodes (`3.68 s` CPU) |
-| `2026-12-21` | Day-0 Cycle 2 (`≥ 64` Mature) | `1,356` / `18,819` | **`96`** | **`1.630`** / **`1.932`** | `0.667 ± 0.068` | `0` / `0` | `0` / `0` | **`-20.9%` batch loss**; crossed `64`-step maturity gate; $\eta_{\text{rem}} = 1.29$ minted `0` spurious bridges; `procedure_outcomes = 1` |
+| `2026-12-21` | Day-0 Cycle 2 (`≥ 64` Mature) | `1,356` / `18,819` | **`96`** | **`1.630`** / **`1.932`** | `0.667 ± 0.068` | `0` / `0` | `0` / `0` | **`-20.9%` batch loss**; crossed `64`-step maturity gate; $\eta_{\text{rem}} = 1.29$ minted `0` spurious bridges |
+| `2026-12-25` | Phase G 5-Column Platonic Hub &amp; Foundry (`D19`) | **`1,487` / `20,417`** | `48` | `2.251` (EMA) | `0.742 ± 0.062` | **`13` / `0`** | **`2` / `0`** | Spain `2× RTX 5090` Foundry (`$1.16`): `99.07%` Matryoshka-384, `97.0%` zero-bridge `33M↔109M` `R@1`, `50.1%` COCO `R@1`, **3 Stiefel `v4` columns live**, **`296,663` 4-simplices**, **`7` `Schematic` cones**, `13` nascent spines, `2` BTSP (`0.13%` sparsity) |
 
 ---
 
@@ -306,18 +331,20 @@ All **67 tools** ship fully implemented over newline-delimited JSON-RPC 2.0 (`"2
 </details>
 
 <details>
-<summary><b>Environment Variables (Storage, Gemini/LLM, Micro-JEPA, Layer-5, API)</b></summary>
+<summary><b>Environment Variables (Storage, Inference/GPU, Platonic Columns, Gemini/LLM, JEPA, L5, Topology, API)</b></summary>
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `CEREBRO_DATA_DIR` | `~/.cerebro-cortex/` | Directory containing `cerebro.db` |
-| `CEREBRO_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | `cerebro-infer` 384-d model (`""` = ~23 MB FTS5 Nano tier) |
-| `CEREBRO_MODEL_DIR` | `~/.cache/cerebro-models/` | Local `.q8.safetensors` model cache (also honors legacy `FASTEMBED_CACHE_DIR` &amp; `$HF_HOME`) |
-| `CEREBRO_INFER_PRECISION` / `_DEVICE` | `q8_0` / `auto` | `q8_0` \| `f16` \| `f32` precision; `auto` \| `cpu` \| `vulkan_force` (`--features vulkan`) |
-| `CEREBRO_VISION_MODE` | `auto` | `auto` \| `vl_jepa` (`384d` BGE target space) \| `clip` (`512d` OpenAI CLIP dual-tower) |
+| `CEREBRO_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | `cerebro-infer` text model (`BAAI/bge-small-en-v1.5`, `cerebro-platonic-text-33m`/`109m`, or `""` = ~23 MB Nano tier) |
+| `CEREBRO_MODEL_DIR` | `~/.cache/cerebro-models/` | Local `.q8.safetensors` &amp; `stiefel-bridges/` model cache (also honors `$HF_HOME`) |
+| `CEREBRO_BRAIN_TIER` | `auto` | `auto` \| `nano` \| `edge` \| `workstation` \| `foundry` hardware dispatch &amp; batch-throttling profile (`P2`) |
+| `CEREBRO_INFER_PRECISION` / `_DEVICE` | `q8_0` / `auto` | `q8_0` \| `f16` \| `f32` precision; `auto` \| `cpu` \| `gpu_force` (`--features cuda` or `--features vulkan`, `CUDA -> Vulkan -> CpuSimd`) |
+| `CEREBRO_VISION_MODE` | `auto` | `platonic` (`1536d` unit-RMS `[CLS ; mean_patch]` + `StiefelBridge` `v4`) \| `auto` \| `vl_jepa` (`384d`) \| `clip` (`512d`) |
+| `CEREBRO_AUDIO_JEPA_PATH` / `_MTS_JEPA_PATH` | `<MODEL_DIR>/{audio,mts}-jepa-v1` | Optional override directories for Column 3 `.wav` `AudioJepaEncoder` &amp; Column 4 `RevIN` `MtsJepaEncoder` (`P3`) |
 | `GEMINI_API_KEY` / `GOOGLE_API_KEY` | — | Primary Google Gemini `v1beta` SSE provider for Dream LLM phases |
 | `CEREBRO_LLM_PROVIDER` / `_URL` / `_MODEL` | `auto` | `gemini` \| `openai` (`ApexRouter` `:8888`) \| `ollama` \| `anthropic` \| `off` |
-| `CEREBRO_VISION_BACKEND` / `_URL` / `_MODEL` | `auto` | Tiered VLM captioning (`ollama` local/LAN → cloud fallback) + 512-d CLIP |
+| `CEREBRO_VISION_BACKEND` / `_URL` / `_MODEL` | `auto` | Tiered VLM captioning (`ollama` local/LAN → cloud fallback) |
 | `CEREBRO_JEPA_ENABLED` | `true` | Enable/disable Micro-JEPA training, phantom-hop recall &amp; offline REM (`_MIN_STEPS=64`, `_PHANTOM_WEIGHT=0.65`, `_SURPRISE_GAIN=0.20`) |
 | `CEREBRO_L5_ENABLED` | `true` | Enable/disable Layer-5 cortical plasticity (`_BASAL_FLOOR=0.22`, `_APICAL_GAIN=0.30`, `_NASCENT_TTL_DAYS=7.0`, `_BTSP_SURPRISE_Z=2.5`, `_BTSP_AROUSAL=0.65`) |
 | `CEREBRO_TOPO_ENABLED` | `true` | Enable/disable pure-Rust directed flag-complex &amp; cavity topology even in Nano tier (`_GAIN=0.15`, `_MAX_CAVITY_SCHEMAS=3`, `_MAX_1SIMPLEX_TTL_DAYS=30.0`, `_MAX_1SIMPLEX_MAX_WEIGHT=0.40`) |
@@ -328,7 +355,7 @@ All **67 tools** ship fully implemented over newline-delimited JSON-RPC 2.0 (`"2
 
 ---
 
-## Verification &amp; Test Matrix
+## Verification & Test Matrix
 
 Every test runs **100% offline** with zero network calls and zero paid API spend:
 
@@ -341,14 +368,14 @@ cargo test --workspace --locked
 
 | Suite | Passing Tests | What It Gates |
 | :--- | :---: | :--- |
-| `cerebro-infer` | **12** | 64-byte `mmap` `.q8.safetensors` alignment, `WordPiece` &amp; `CLIP-BPE` Unicode/Norwegian parity, `AVX512_VNNI`/`AVX2`/`NEON`/`Scalar` Q8 GEMM, 100-memory `BgeSmallEncoder` ONNX parity, `ClipVitB32Encoder`, `4-CU` Vulkan UMA `DispatchPolicy` &amp; Radeon 840M parity, `64`-aligned `VlJepaPredictor` |
-| `cerebro` (unit) | **177** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading frontier, Layer-5 apical math, Micro-JEPA &amp; 17-point Epps–Pulley `SIGReg` finite-diff grad checks, `u128` flag-complex $(\beta_0, \beta_1)$ mod-2 homology &amp; cavity scanner, 9 engines, LLM SSE parser, ingest, vision |
-| `cerebro` (integration) | **98** | Cosine `vec0` migration, scope &amp; write-ownership isolation, `J1`–`J4` Micro-JEPA, `L1`–`L4` apical recall/LTP/BTSP/RPE/IT-PT routing, `T0`–`T3` cavity `Schematic` cones, opposite-pole REM chords, waking simplicial recall &amp; simplex-shielded pruning |
+| `cerebro-infer` | **21** | 64-byte `mmap` `.q8.safetensors` (`__metadata__`-preserving), `WordPiece` &amp; `CLIP-BPE` Unicode/Norwegian parity, `AVX512_VNNI`/`AVX2`/`NEON`/`Scalar` Q8 GEMM, 100-memory `BgeSmallEncoder` ONNX parity, multi-width Matryoshka `BertJepaEncoder` (`out_proj.{weight,bias}`), `ClipVitB32Encoder` `512d` + `1536d` Platonic tap + 8-frame burst, `AudioJepaEncoder` `.wav` &amp; `MtsJepaEncoder` `RevIN`, Vulkan UMA &amp; CUDA `DispatchPolicy`, Python Foundry ↔ Rust `CJEP` `v4` roundtrip |
+| `cerebro` (unit) | **182** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading frontier, Layer-5 apical math, Micro-JEPA &amp; 17-point `SIGReg` (16× batch-scale invariance + `f64` grad clipping), tall `f64` One-Sided Jacobi Thin SVD `StiefelBridge` (`v4`) &amp; 25-step log-domain Sinkhorn OT, `u128` flag-complex $(\beta_0, \beta_1)$ mod-2 homology &amp; cavity scanner, 9 engines, LLM SSE parser, 9-format ingest, vision |
+| `cerebro` (integration) | **100** | Cosine `vec0` migration, scope &amp; write-ownership isolation, `J1`–`J4` Micro-JEPA, `L1`–`L4` apical recall/LTP/BTSP/RPE/IT-PT routing, `T0`–`T3` cavity `Schematic` cones, opposite-pole REM chords &amp; waking simplicial recall, `P0`–`P4` `StiefelBridge` `v3 → v4` upgrade, bidirectional `Modality ↔ Hub` docking, `.wav` acoustic &amp; `RevIN` somatic BTSP hazard ingestion |
 | `cerebro-mcp` | **55** | `agy` `server/discover` + `initialize` handshake, byte-safe 32 MiB framing, all 67 tool contracts, caller-alias strictness, panic isolation, audit trail |
-| `cerebro-api` | **10** | Loopback/CSRF/token security guards, PCA 2D layout, `/stats` top-level `jepa`, `l5` &amp; `topology` telemetry, SSE &amp; recall filtering |
+| `cerebro-api` | **10** | Loopback/CSRF/token security guards, PCA 2D layout, `/stats` top-level `jepa`, `l5`, `topology` &amp; `platonic` telemetry, SSE &amp; recall filtering |
 | `cerebro-cli` | **3** | Subcommand argument parsing &amp; non-destructive soft-delete / session / procedure CLI contracts |
 | `ui-slint` (`cerebro-ui`) | **10** | UTF-16 FNV-1a star placement parity with `ui-web/`, star/edge ranking, 2-hop trace preparation |
-| **Workspace Total** | **365** | Enforced on every PR via GitHub Actions CI |
+| **Workspace Total** | **381** | Enforced on every PR via GitHub Actions CI |
 
 ---
 
@@ -356,13 +383,14 @@ cargo test --workspace --locked
 
 | Document | Scope |
 | :--- | :--- |
-| [**Live Web Showcase (`GitHub Pages`)**](https://buckster123.github.io/CerebroCortex-RS/) | Interactive Lucida night-sky architecture explorer &amp; live telemetry board (`site/`) |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Deep cognitive math, 13-table SQLite schema, 8-phase Dream reference &amp; 67-tool map |
-| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural &amp; licensing decisions (`D1`–`D18`) |
+| [**Live Web Showcase (`GitHub Pages`)**](https://buckster123.github.io/CerebroCortex-RS/) | Interactive Lucida night-sky architecture explorer, 5-column Platonic board &amp; live telemetry (`site/`) |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Deep cognitive math, 5-column Stiefel hub, 13-table SQLite schema, 8-phase Dream &amp; 67-tool map |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural &amp; licensing decisions (`D1`–`D19`) |
+| [`docs/platonic/`](docs/platonic/) | `RFC-PLATONIC-00..02` Omni-Modal Stiefel Procrustes, Somatic Columns &amp; Blackwell CUDA Foundry specs |
 | [`docs/UI-DESIGN.md`](docs/UI-DESIGN.md) | Lucida 5-lens Canvas2D web &amp; native Slint observatory specification |
 | [`docs/jepa/GROUNDING_MAP.md`](docs/jepa/GROUNDING_MAP.md) | Micro-JEPA `CJEP` binary codec, 8-slot `TransitionCondition` &amp; numerical guards |
-| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering invariants across MCP, `sqlite-vec`, JEPA, L5, Topology, Inference &amp; UI |
-| [`BACKLOG.md`](BACKLOG.md) | Shipped slice execution ledger (`S0..S2d`, `J0..J4`, `L0..L4`, `T0..T3`, `I0..I4`) |
+| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering invariants across MCP, `sqlite-vec`, JEPA, L5, Topology, Inference, Foundry &amp; UI |
+| [`BACKLOG.md`](BACKLOG.md) | Shipped slice execution ledger (`S0..S2d`, `J0..J4`, `L0..L4`, `T0..T3`, `I0..I4`, `P0..P4`) |
 
 ## Colony Ecosystem
 

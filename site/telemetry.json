@@ -1,47 +1,131 @@
 {
-  "updated_at": "2026-12-21T09:20:50Z",
+  "updated_at": "2026-12-25T00:56:48Z",
   "brain_label": "FORGE Colony Workstation Brain",
-  "hardware_bench": "AMD Ryzen AI 5 340 (Pure-Rust CPU, f32, $0 API)",
+  "hardware_bench": "AMD Ryzen AI 5 340 (Zen 5 AVX512_VNNI + Radeon 840M UMA) · 2× RTX 5090 Foundry ($1.16)",
   "headline": {
+    "crates": 6,
     "mcp_tools": 67,
-    "passing_tests": 338,
+    "passing_tests": 381,
     "nano_rss_mb": 23,
-    "standard_rss_mb": 275,
+    "bge_q8_mib": 45.78,
+    "stripped_mcp_mib": 13,
+    "bge_q8_ms": 12.24,
+    "clip_q8_ms": 65.65,
     "jepa_forward_us": 736.6,
     "cerebellum_forward_us": 57.9,
     "jepa_epoch64_ms": 76.7,
-    "sws_1024_train_s": 3.57
+    "sws_1024_train_s": 3.57,
+    "matryoshka_384_var_pct": 99.07,
+    "zero_bridge_mesh_r1_pct": 97.0,
+    "stiefel_tier_r1_pct": 99.6,
+    "coco_platonic_r1_pct": 50.1,
+    "coco_platonic_r5_pct": 81.1,
+    "cuda_sm120_parity_cos": 0.999997
   },
   "latest_brain": {
-    "total_memories": 1356,
-    "total_links": 18819,
+    "total_memories": 1487,
+    "total_links": 20417,
     "by_type": {
-      "episodic": 734,
-      "semantic": 273,
-      "prospective": 191,
-      "procedural": 154,
       "affective": 3,
-      "schematic": 1
+      "episodic": 755,
+      "procedural": 235,
+      "prospective": 199,
+      "schematic": 7,
+      "semantic": 288
     },
     "jepa": {
       "model_key": "associative_v1",
       "embed_model_id": "BAAI/bge-small-en-v1.5",
       "embed_dim": 384,
-      "step_count": 96,
+      "step_count": 48,
       "maturity_target": 64,
-      "batch_loss": 1.630,
-      "ema_loss": 1.932,
-      "ema_surprise": 0.667,
-      "std_surprise": 0.068,
+      "batch_loss": 2.251,
+      "ema_loss": 2.251,
+      "ema_surprise": 0.742,
+      "std_surprise": 0.062,
       "blob_mib": 5.08,
-      "procedure_outcomes": 1
+      "procedure_outcomes": 3
     },
     "l5": {
-      "nascent_spines": 0,
+      "enabled": true,
+      "nascent_spines": 13,
       "mature_rem_spines": 0,
-      "btsp_memories": 0,
+      "btsp_memories": 2,
       "rpe_alerts": 0
-    }
+    },
+    "topology": {
+      "directed_3_cycles": 20,
+      "enabled": true,
+      "euler_char": 177826,
+      "max_dim": 4,
+      "maximal_1_simplices": 2037,
+      "raw_structural_edges": 16193,
+      "simplex_counts": [
+        1487,
+        16120,
+        59911,
+        164115,
+        296663
+      ],
+      "structural_edges": 16120,
+      "unconed_cavities": 720
+    },
+    "platonic": {
+      "bridges_loaded": [
+        "vision_bridge_v1",
+        "audio_bridge_v1",
+        "soma_bridge_v1"
+      ],
+      "compute_backend": "cpu_simd",
+      "gpu_adapter": null,
+      "matched_decoder_sigma": 0.6700000166893005,
+      "tier": "workstation",
+      "vision_arch_version": 4,
+      "vision_heldout_cosine": 0.8309999704360962,
+      "vision_modality_dim": 1536
+    },
+    "stiefel_bridges": [
+      {
+        "model_key": "audio_bridge_v1",
+        "arch_version": 4,
+        "in_dim": 512,
+        "out_dim": 384,
+        "heldout_cosine": 0.68932,
+        "matched_decoder_sigma": 1.05097,
+        "step_count": 2000,
+        "blob_kib": 771.5
+      },
+      {
+        "model_key": "soma_bridge_v1",
+        "arch_version": 4,
+        "in_dim": 256,
+        "out_dim": 384,
+        "heldout_cosine": 0.71745,
+        "matched_decoder_sigma": 0.97096,
+        "step_count": 4000,
+        "blob_kib": 386.5
+      },
+      {
+        "model_key": "tier_bridge_384_768_v1",
+        "arch_version": 4,
+        "in_dim": 384,
+        "out_dim": 768,
+        "heldout_cosine": 0.81463,
+        "matched_decoder_sigma": 0.71195,
+        "step_count": 25000,
+        "blob_kib": 1156.5
+      },
+      {
+        "model_key": "vision_bridge_v1",
+        "arch_version": 4,
+        "in_dim": 1536,
+        "out_dim": 384,
+        "heldout_cosine": 0.83078,
+        "matched_decoder_sigma": 0.66997,
+        "step_count": 5000,
+        "blob_kib": 2311.5
+      }
+    ]
   },
   "history": [
     {
@@ -63,12 +147,25 @@
       "memories": 1356,
       "links": 18819,
       "jepa_steps": 96,
-      "batch_loss": 1.630,
+      "batch_loss": 1.63,
       "ema_loss": 1.932,
       "surprise": "0.667 ± 0.068",
       "spines": "0 / 0",
       "btsp_rpe": "0 / 0",
       "note": "-20.9% batch InfoNCE loss; crossed 64-step maturity gate; eta_rem=1.29 minted 0 spurious bridges"
+    },
+    {
+      "date": "2026-12-25",
+      "milestone": "Phase G 5-Column Platonic Hub & Foundry (D19)",
+      "memories": 1487,
+      "links": 20417,
+      "jepa_steps": 48,
+      "batch_loss": 2.251,
+      "ema_loss": 2.251,
+      "surprise": "0.742 ± 0.062",
+      "spines": "13 / 0",
+      "btsp_rpe": "2 / 0",
+      "note": "Spain 2× RTX 5090 Foundry ($1.16): 99.07% Matryoshka-384, 97.0% zero-bridge 33M↔109M R@1, 50.1% COCO R@1, 3 Stiefel v4 columns live, 7 Schematic cones, 13 nascent spines, 2 BTSP"
     }
   ]
 }
