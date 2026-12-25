@@ -86,6 +86,8 @@ pub struct CerebroCortex {
     pub trajectory: std::sync::Mutex<crate::jepa::TrajectoryBuffer>,
     /// Multi-agent-isolated SLM relay session & `PendingGuardedPlan` register store (`B0`, `D20`).
     pub relay_sessions: crate::relay::RelaySessionStore,
+    /// Lazy / test-injectable onboard `Wernicke-1.5M` (+ `B2` `Broca-32M`) handle (`B1`, `D20`).
+    pub language_center: crate::relay::LanguageCenterHandle,
     // Engines
     pub thalamus: GatingEngine,
     pub amygdala: AffectEngine,
@@ -157,6 +159,7 @@ impl CerebroCortex {
             jepa: std::sync::RwLock::new(Arc::new(initial_jepa)),
             trajectory: std::sync::Mutex::new(crate::jepa::TrajectoryBuffer::new()),
             relay_sessions: crate::relay::RelaySessionStore::new(),
+            language_center: crate::relay::LanguageCenterHandle::new(),
             thalamus: GatingEngine::new(),
             amygdala: AffectEngine::new(),
             temporal: SemanticEngine::new(),
@@ -1286,12 +1289,29 @@ impl CerebroCortex {
         k: usize,
         scope: VisibilityScope,
     ) -> Result<Vec<(MemoryNode, f32, f32)>> {
+        self.recall_readonly_with_embedding(None, query, k, scope)
+            .await
+    }
+
+    /// Non-rehearsing `recall_readonly` accepting an already-computed `[CLS]` query vector
+    /// from `BertJepaEncoder::encode_tokens_and_cls` so `Wernicke` / `Broca` run zero
+    /// duplicate 12-layer BGE passes (`Slice B1`, `RFC-BROCA-01` §1.2).
+    pub async fn recall_readonly_with_embedding(
+        &self,
+        precomputed_query_vec: Option<Vec<f32>>,
+        query: &str,
+        k: usize,
+        scope: VisibilityScope,
+    ) -> Result<Vec<(MemoryNode, f32, f32)>> {
         if k == 0 {
             return Ok(vec![]);
         }
         let k = k.min(200);
         self.refresh_graph_if_stale().await?;
-        let query_vec = self.embed_lockfree(query).await;
+        let query_vec = match precomputed_query_vec {
+            Some(v) if !v.is_empty() => Some(v),
+            _ => self.embed_lockfree(query).await,
+        };
         let qv_norm = query_vec
             .as_deref()
             .and_then(crate::jepa::l2_normalize_checked);
