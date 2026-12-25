@@ -299,8 +299,11 @@ def run_pytorch_foundry_training(args: argparse.Namespace) -> None:
                     + (n_g2 - z_center).pow(2).sum(dim=-1).mean()
                     + (n_l1 - z_center).pow(2).sum(dim=-1).mean()
                 ) / 3.0
+                # `MSG-031` §1: explicitly anchor encoder weights near zero mean (`0.1 * ||batch_mu||^2`)
+                # so the backbone itself avoids building a `||mu|| -> 0.9999` DC carrier!
+                zero_mean_loss = 0.10 * batch_mu.float().pow(2).sum(dim=-1).mean()
             sig_loss = 0.5 * (sigreg_batch_invariant(z_g1) + sigreg_batch_invariant(z_g2))
-            loss = inv_loss + args.sigreg_lambda * sig_loss
+            loss = inv_loss + zero_mean_loss + args.sigreg_lambda * sig_loss
             loss.backward()
             # Table 8 collapse guard: mandatory global L2 gradient norm clipping at `1.0`!
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
