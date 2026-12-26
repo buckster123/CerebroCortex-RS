@@ -1250,6 +1250,9 @@ where
     // decoder drifts into ungrounded surface priors on unseen numbers/identifiers, anchor onto
     // Broca's selected `<CITE_k>` indices and stream exact extractive MMR spans!
     if is_real_wp && !is_broca_chat_faithful(&full_text, raw_input, &raw_bodies) {
+        if !query_overlaps_passages(raw_input, &raw_bodies) {
+            return Ok(Some((String::new(), true, Vec::new())));
+        }
         let selected_items: Vec<Value> = if !out.cited_indices.is_empty() {
             out.cited_indices
                 .iter()
@@ -1337,6 +1340,35 @@ fn is_broca_chat_faithful(answer: &str, query: &str, passages: &[String]) -> boo
 }
 
 #[cfg(feature = "embeddings")]
+fn query_overlaps_passages(query: &str, passages: &[String]) -> bool {
+    const Q_STOP: &[&str] = &[
+        "what", "when", "where", "which", "who", "whom", "whose", "why", "how", "does", "did",
+        "the", "and", "for", "that", "this", "with", "from", "are", "was", "were", "been", "have",
+        "has", "into", "over", "under", "about", "tell", "give", "show", "much", "many", "point",
+    ];
+    let mut corpus = String::new();
+    for p in passages {
+        corpus.push(' ');
+        corpus.push_str(&p.to_ascii_lowercase());
+    }
+    let q_low = query.to_ascii_lowercase();
+    let mut has_query_terms = false;
+    for tok in q_low.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if tok.is_empty() {
+            continue;
+        }
+        let is_num = tok.chars().any(|c| c.is_ascii_digit());
+        if is_num || (tok.len() >= 3 && !Q_STOP.contains(&tok)) {
+            has_query_terms = true;
+            if corpus.contains(tok) {
+                return true;
+            }
+        }
+    }
+    !has_query_terms
+}
+
+#[cfg(feature = "embeddings")]
 fn extract_full_save_body<'a>(raw_input: &'a str, primary_span: Option<&'a str>) -> &'a str {
     let trimmed = raw_input.trim();
     let low = trimmed.to_ascii_lowercase();
@@ -1409,23 +1441,121 @@ fn compile_wernicke_prediction(
         .map(|s| s.text.as_str())
         .filter(|s| !s.is_empty());
 
+    let low_input = raw_input.to_ascii_lowercase();
+
     // Select the highest-scoring opcode permissible under `verb`:
     let chosen_tool: &str = match verb {
         SlmVerb::Ask => {
-            // Pick highest-logit `Read` tool (`0..67`) so `cerebro_ask` never plans a mutation!
+            // Pick highest-logit `Read` tool (`0..67`) while gating specialist non-recall tools
+            // (`cognitive_bootstrap`, `search_vision`, `find_matching_schemas`, `session_recall`)
+            // so general factual questions route cleanly to `recall` + `Broca-32M` FiD synthesis!
             let mut best_tool = "recall";
             let mut best_logit = f32::NEG_INFINITY;
             for (idx, &tname) in ALL_67_TOOL_NAMES.iter().enumerate() {
-                if classify_tool_safety(tname, &json!({})).ok() == Some(ToolSafetyTier::Read) {
-                    let l = pred
-                        .opcode_logits
-                        .get(idx)
-                        .copied()
-                        .unwrap_or(f32::NEG_INFINITY);
-                    if l > best_logit {
-                        best_logit = l;
-                        best_tool = tname;
+                if classify_tool_safety(tname, &json!({})).ok() != Some(ToolSafetyTier::Read) {
+                    continue;
+                }
+                let specialist_allowed = match tname {
+                    "cognitive_bootstrap" => contains_any(
+                        &low_input,
+                        &[
+                            "bootstrap",
+                            "orient",
+                            "context block",
+                            "boot block",
+                            "session boot",
+                        ],
+                    ),
+                    "search_vision" => contains_any(
+                        &low_input,
+                        &[
+                            "image",
+                            "images",
+                            "photo",
+                            "photos",
+                            "screenshot",
+                            "picture",
+                            "visual search",
+                            "search vision",
+                        ],
+                    ),
+                    "find_matching_schemas" => contains_any(
+                        &low_input,
+                        &["schema", "schemas", "principle", "principles"],
+                    ),
+                    "session_recall" => contains_any(
+                        &low_input,
+                        &[
+                            "session",
+                            "handover",
+                            "yesterday",
+                            "last time",
+                            "where was i",
+                        ],
+                    ),
+                    "cortex_stats" | "memory_graph_stats" => contains_any(
+                        &low_input,
+                        &[
+                            "stat", "status", "how many", "total", "count", "overview", "topology",
+                            "platonic", "jepa", "graph",
+                        ],
+                    ),
+                    "memory_health" | "activation_at_risk" => contains_any(
+                        &low_input,
+                        &["health", "isolated", "risk", "decay", "forget", "stale"],
+                    ),
+                    "dream_status" => low_input.contains("dream"),
+                    "emotional_summary" => contains_any(
+                        &low_input,
+                        &["emotion", "valence", "arousal", "affect", "mood"],
+                    ),
+                    "activation_heatmap" => {
+                        contains_any(&low_input, &["heatmap", "layer distribution", "activation"])
                     }
+                    "audit_summary" | "query_audit" => low_input.contains("audit"),
+                    "list_agents" => low_input.contains("agent"),
+                    "list_tags" | "find_by_tags" => contains_any(&low_input, &["tag", "#"]),
+                    "list_threads" | "get_thread_memories" => low_input.contains("thread"),
+                    "list_intentions" => {
+                        contains_any(&low_input, &["intention", "goal", "todo", "pending"])
+                    }
+                    "list_procedures" | "find_relevant_procedures" => {
+                        contains_any(&low_input, &["procedure", "skill", "workflow", "how to"])
+                    }
+                    "list_episodes" | "get_episode" | "get_episode_memories" => {
+                        low_input.contains("episode")
+                    }
+                    "list_deleted" => contains_any(&low_input, &["deleted", "trash"]),
+                    "check_inbox" => contains_any(&low_input, &["inbox", "message"]),
+                    "check_near_duplicates" => low_input.contains("duplicate"),
+                    "export_memories" => low_input.contains("export"),
+                    "get_memory" => {
+                        raw_input.contains('$')
+                            || contains_any(&low_input, &["get memory", "inspect ", "memory #"])
+                    }
+                    "memory_neighbors" | "common_neighbors" => contains_any(
+                        &low_input,
+                        &["neighbor", "connected", "linked", "shared link"],
+                    ),
+                    "find_path" => contains_any(&low_input, &["path", "route between"]),
+                    "activation_curve" => contains_any(&low_input, &["curve", "forgetting curve"]),
+                    "get_memory_versions" => contains_any(&low_input, &["version", "history"]),
+                    "get_schema_sources" => {
+                        contains_any(&low_input, &["schema source", "sources of schema"])
+                    }
+                    _ => true,
+                };
+                if !specialist_allowed {
+                    continue;
+                }
+                let l = pred
+                    .opcode_logits
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(f32::NEG_INFINITY);
+                if l > best_logit {
+                    best_logit = l;
+                    best_tool = tname;
                 }
             }
             best_tool
@@ -1463,10 +1593,47 @@ fn compile_wernicke_prediction(
             _ => "remember",
         },
         SlmVerb::Act => match pred.opcode {
-            WernickeOpcode::Tool(idx) => ALL_67_TOOL_NAMES
-                .get(idx as usize)
-                .copied()
-                .unwrap_or("recall"),
+            WernickeOpcode::Tool(idx) => {
+                let cand = ALL_67_TOOL_NAMES
+                    .get(idx as usize)
+                    .copied()
+                    .unwrap_or("recall");
+                let explicit_act_cmd = contains_any(
+                    &low_input,
+                    &[
+                        "delete ",
+                        "purge ",
+                        "forget ",
+                        "remove ",
+                        "trash ",
+                        "empty trash",
+                        "rename tag",
+                        "merge tag",
+                        "restore ",
+                        "dream",
+                        "ingest ",
+                        "prune ",
+                    ],
+                );
+                if explicit_act_cmd
+                    && matches!(
+                        cand,
+                        "remember"
+                            | "memory_store"
+                            | "session_save"
+                            | "store_intention"
+                            | "store_procedure"
+                            | "create_schema"
+                            | "recall"
+                            | "memory_search"
+                    )
+                {
+                    let mut fb = plan_rule_lite(verb, raw_input, hint, agent_id, session)?;
+                    fb.engine = "wernicke_1.5m".to_string();
+                    return Ok(fb);
+                }
+                cand
+            }
             _ => {
                 let mut fb = plan_rule_lite(verb, raw_input, hint, agent_id, session)?;
                 fb.engine = "wernicke_1.5m".to_string();
@@ -1512,10 +1679,47 @@ fn compile_wernicke_prediction(
             && t.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
     };
 
-    let resolve_entity = |reg: cerebro_infer::WernickeRegCode,
-                          span_opt: Option<&str>,
-                          default_reg: &str|
+    let explicit_regs: Vec<&'static str> = {
+        const KNOWN_REGS: &[&str] = &[
+            "$LAST_SAVED",
+            "$ACTIVE_EPISODE",
+            "$RECALL_0",
+            "$RECALL_1",
+            "$RECALL_2",
+            "$RECALL_3",
+            "$RECALL_4",
+            "$RECALL_5",
+            "$RECALL_6",
+            "$RECALL_7",
+            "$INTENT_0",
+            "$INTENT_1",
+            "$INTENT_2",
+            "$INTENT_3",
+        ];
+        let up = raw_input.to_ascii_uppercase();
+        let mut hits: Vec<(usize, &'static str)> = Vec::new();
+        for &kr in KNOWN_REGS {
+            for (pos, _) in up.match_indices(kr) {
+                let after = up[pos + kr.len()..].chars().next();
+                if !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    hits.push((pos, kr));
+                }
+            }
+        }
+        hits.sort_by_key(|&(pos, _)| pos);
+        hits.into_iter().map(|(_, kr)| kr).collect()
+    };
+
+    let resolve_entity_with_explicit = |explicit_opt: Option<&str>,
+                                        reg: cerebro_infer::WernickeRegCode,
+                                        span_opt: Option<&str>,
+                                        default_reg: &str|
      -> Option<String> {
+        if let Some(exp) = explicit_opt {
+            if session_has_reg(exp) {
+                return Some(exp.to_string());
+            }
+        }
         if let Some(sym) = reg.symbolic_placeholder() {
             if session_has_reg(sym) {
                 return Some(sym.to_string());
@@ -1539,6 +1743,58 @@ fn compile_wernicke_prediction(
         }
         None
     };
+
+    let resolve_entity = |reg: cerebro_infer::WernickeRegCode,
+                          span_opt: Option<&str>,
+                          default_reg: &str|
+     -> Option<String> {
+        resolve_entity_with_explicit(explicit_regs.first().copied(), reg, span_opt, default_reg)
+    };
+
+    let resolve_distinct_pair =
+        |span_a: Option<&str>, span_b: Option<&str>| -> Option<(String, String)> {
+            let a = resolve_entity_with_explicit(
+                explicit_regs.first().copied(),
+                pred.src_reg,
+                span_a,
+                "$RECALL_0",
+            )?;
+            let mut b = resolve_entity_with_explicit(
+                explicit_regs.get(1).copied(),
+                pred.dst_reg,
+                span_b,
+                "$LAST_SAVED",
+            )?;
+            let resolve_val = |tok: &str| -> Option<&str> {
+                match tok {
+                    "$LAST_SAVED" => session.last_saved.as_ref().map(|m| m.0.as_str()),
+                    _ => tok
+                        .strip_prefix("$RECALL_")
+                        .and_then(|r| r.parse::<usize>().ok())
+                        .and_then(|k| session.last_recalled.get(k).map(|m| m.0.as_str())),
+                }
+            };
+            let same_target = a == b
+                || match (resolve_val(&a), resolve_val(&b)) {
+                    (Some(va), Some(vb)) => va == vb,
+                    _ => false,
+                };
+            if same_target {
+                let va = resolve_val(&a).unwrap_or(a.as_str());
+                for cand in ["$LAST_SAVED", "$RECALL_0", "$RECALL_1", "$RECALL_2"] {
+                    if session_has_reg(cand) && resolve_val(cand).is_some_and(|vc| vc != va) {
+                        b = cand.to_string();
+                        break;
+                    }
+                }
+            }
+            let still_same = a == b
+                || match (resolve_val(&a), resolve_val(&b)) {
+                    (Some(va), Some(vb)) => va == vb,
+                    _ => false,
+                };
+            (!still_same).then_some((a, b))
+        };
 
     let fallback_for_missing_entity = || -> anyhow::Result<BytecodePlan> {
         if verb == SlmVerb::Ask {
@@ -1623,28 +1879,19 @@ fn compile_wernicke_prediction(
             json!({ "schema_id": target })
         }
         "common_neighbors" => {
-            let (Some(a), Some(b)) = (
-                resolve_entity(pred.src_reg, primary_span, "$RECALL_0"),
-                resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED"),
-            ) else {
+            let Some((a, b)) = resolve_distinct_pair(primary_span, secondary_span) else {
                 return fallback_for_missing_entity();
             };
             json!({ "memory_id_a": a, "memory_id_b": b })
         }
         "find_path" => {
-            let (Some(a), Some(b)) = (
-                resolve_entity(pred.src_reg, primary_span, "$RECALL_0"),
-                resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED"),
-            ) else {
+            let Some((a, b)) = resolve_distinct_pair(primary_span, secondary_span) else {
                 return fallback_for_missing_entity();
             };
             json!({ "source_id": a, "target_id": b })
         }
         "associate" => {
-            let (Some(src), Some(dst)) = (
-                resolve_entity(pred.src_reg, primary_span, "$RECALL_0"),
-                resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED"),
-            ) else {
+            let Some((src, dst)) = resolve_distinct_pair(primary_span, secondary_span) else {
                 return fallback_for_missing_entity();
             };
             let lt = LINK_TYPES
