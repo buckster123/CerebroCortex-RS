@@ -1,11 +1,11 @@
 {
-  "updated_at": "2026-12-25T00:56:48Z",
+  "updated_at": "2026-12-26T00:40:00Z",
   "brain_label": "FORGE Colony Workstation Brain",
-  "hardware_bench": "AMD Ryzen AI 5 340 (Zen 5 AVX512_VNNI + Radeon 840M UMA) · 2× RTX 5090 Foundry ($1.16)",
+  "hardware_bench": "AMD Ryzen AI 5 340 (Zen 5 AVX512_VNNI + Radeon 840M UMA) · 2× RTX 5090 Foundry ($1.16 Platonic + $0.75 Broca)",
   "headline": {
     "crates": 6,
     "mcp_tools": 67,
-    "passing_tests": 382,
+    "passing_tests": 427,
     "nano_rss_mb": 23,
     "bge_q8_mib": 45.78,
     "stripped_mcp_mib": 13,
@@ -20,7 +20,16 @@
     "stiefel_tier_r1_pct": 99.6,
     "coco_platonic_r1_pct": 50.1,
     "coco_platonic_r5_pct": 81.1,
-    "cuda_sm120_parity_cos": 0.999997
+    "cuda_sm120_parity_cos": 0.999997,
+    "wernicke_q8_mib": 3.67,
+    "wernicke_us": 253.66,
+    "wernicke_span_acc_pct": 99.5,
+    "broca_q8_mib": 48.14,
+    "broca_plan_ms": 37.44,
+    "broca_chat_ms": 57.09,
+    "broca_fsm_valid_pct": 100.0,
+    "broca_op1_acc_pct": 88.13,
+    "broca_abstain_recall_pct": 84.69
   },
   "latest_brain": {
     "total_memories": 1487,
@@ -166,6 +175,19 @@
       "spines": "13 / 0",
       "btsp_rpe": "2 / 0",
       "note": "Spain 2× RTX 5090 Foundry ($1.16): 99.07% Matryoshka-384, 97.0% zero-bridge 33M↔109M R@1, 50.1% COCO R@1, 3 Stiefel v4 columns live, 7 Schematic cones, 13 nascent spines, 2 BTSP"
+    },
+    {
+      "date": "2026-12-26",
+      "milestone": "Phase H Wernicke-1.5M + Broca-32M Language Center (D20)",
+      "memories": 1500,
+      "links": 20600,
+      "jepa_steps": 48,
+      "batch_loss": 2.251,
+      "ema_loss": 2.251,
+      "surprise": "0.742 ± 0.062",
+      "spines": "13 / 0",
+      "btsp_rpe": "2 / 0",
+      "note": "Norway 2× RTX 5090 Foundry ($0.75): 99.50% UTF-8 span exact (253.7 µs), 100.0% PlanFsm valid / 88.13% 67-tool op1 / 84.80% compound chain (37.4 ms), 84.69% <ABSTAIN_NO_MATCH> recall (57.1 ms) on buckmazzta/cerebro-models"
     }
   ]
 }
