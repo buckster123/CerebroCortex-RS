@@ -22,6 +22,16 @@ pub struct CitationChip {
     pub preview: String,
 }
 
+fn extract_iso_date(mem: &Value) -> Option<String> {
+    let ts = mem["created_at"].as_str()?;
+    let b = ts.as_bytes();
+    if b.len() >= 10 && b[4] == b'-' && b[7] == b'-' {
+        Some(ts[..10].to_string())
+    } else {
+        None
+    }
+}
+
 const STOPWORDS: &[&str] = &[
     "the", "and", "for", "that", "this", "with", "from", "what", "when", "where", "which", "who",
     "how", "why", "are", "was", "were", "been", "have", "has", "had", "about", "into", "over",
@@ -107,6 +117,7 @@ pub fn synthesize_mmr_from_recall_array(
 
     let q_terms = keyword_set(question);
     let mut citations = Vec::new();
+    let mut cite_dates: Vec<Option<String>> = Vec::new();
     struct Candidate {
         cite_idx: usize,
         sentence: String,
@@ -142,6 +153,7 @@ pub fn synthesize_mmr_from_recall_array(
             .unwrap_or("");
         let preview: String = body.chars().take(120).collect();
         let cite_idx = citations.len();
+        cite_dates.push(extract_iso_date(mem));
         citations.push(CitationChip {
             id,
             memory_type: mtype,
@@ -211,13 +223,23 @@ pub fn synthesize_mmr_from_recall_array(
         } else {
             c.sentence.clone()
         };
-        lines.push(format!(
-            "- {} `[#{} · {} · {}]`",
-            snippet,
-            short_id(&chip.id),
-            chip.memory_type,
-            chip.layer
-        ));
+        if let Some(ref ymd) = cite_dates[c.cite_idx] {
+            lines.push(format!(
+                "- {} `[#{} · {} · {}]`",
+                snippet,
+                short_id(&chip.id),
+                ymd,
+                chip.memory_type
+            ));
+        } else {
+            lines.push(format!(
+                "- {} `[#{} · {} · {}]`",
+                snippet,
+                short_id(&chip.id),
+                chip.memory_type,
+                chip.layer
+            ));
+        }
     }
 
     (lines.join("\n"), citations)

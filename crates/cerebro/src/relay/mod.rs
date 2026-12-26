@@ -12,6 +12,7 @@
 pub mod bytecode;
 pub mod extractive;
 pub mod session;
+pub mod temporal;
 
 use std::{sync::Arc, time::Instant};
 
@@ -29,6 +30,7 @@ use crate::{
 pub use bytecode::{BytecodePlan, PlannedOp, SlmVerb};
 pub use extractive::{synthesize_mmr_from_recall_array, CitationChip};
 pub use session::{PendingConfirmationView, PendingGuardedPlan, RelaySession, RelaySessionStore};
+pub use temporal::{classify_temporal_recency_intent, recency_rerank_score, TemporalRecencyIntent};
 
 /// Lazy / test-injectable onboard `Wernicke-1.5M` + `Broca-32M` runtime handle (`Slices B1–B2`, `D20`).
 pub struct LanguageCenterHandle {
@@ -620,14 +622,12 @@ where
     for op in &plan.ops {
         let tier = classify_tool_safety(&op.tool, &op.args)?;
         let op_t0 = Instant::now();
-        // Zero-duplicate-pass fast path (`RFC-BROCA-01` §1.2): if `encode_tokens_and_cls`
-        // already computed `cls_norm` on `raw_input` using the active hub BGE-small encoder,
-        // reuse it directly in `recall_readonly_with_embedding`!
+        // Zero-duplicate-pass + Hippocampal Temporal-Recency fast path (`RFC-BROCA-01` §1.2):
         let out = if mode == ExecMode::RelayReadOnly
-            && matches!(op.tool.as_str(), "recall" | "memory_search")
-            && op.args["query"].as_str() == Some(raw_input)
-            && turn_cache.precomputed_hub_cls.is_some()
-        {
+            && matches!(
+                op.tool.as_str(),
+                "recall" | "memory_search" | "session_recall"
+            ) {
             let k = (op.args["top_k"].as_u64().unwrap_or(5) as usize).clamp(1, 200);
             let q_scope = if op.tool == "recall" && op.args["visibility"].as_str() == Some("shared")
             {
@@ -635,19 +635,18 @@ where
             } else {
                 scope.clone()
             };
-            let results = brain
-                .recall_readonly_with_embedding(
-                    turn_cache.precomputed_hub_cls.take(),
-                    raw_input,
-                    k,
-                    q_scope,
-                )
-                .await?;
-            let arr: Vec<Value> = results
-                .into_iter()
-                .map(|(node, score, _)| json!({ "memory": wire_node(&node), "score": round3(score) }))
-                .collect();
-            json!(arr)
+            let query_str = op.args["query"].as_str().unwrap_or(raw_input);
+            execute_readonly_recall_with_temporal_gate(
+                brain,
+                raw_input,
+                query_str,
+                &op.tool,
+                &op.args,
+                k,
+                q_scope,
+                &mut turn_cache,
+            )
+            .await?
         } else {
             execute_tool(brain, &op.tool, &op.args, mode).await?
         };
@@ -851,6 +850,156 @@ where
 
 fn elapsed_ms(t0: Instant) -> f64 {
     ((t0.elapsed().as_secs_f64() * 1000.0) * 100.0).round() / 100.0
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_readonly_recall_with_temporal_gate(
+    brain: &Arc<CerebroCortex>,
+    raw_input: &str,
+    query_str: &str,
+    tool_name: &str,
+    raw_args: &Value,
+    k: usize,
+    q_scope: VisibilityScope,
+    turn_cache: &mut NeuralTurnCache,
+) -> anyhow::Result<Value> {
+    use crate::{storage::sqlite::ListFilter, MemoryType};
+
+    let intent = temporal::classify_temporal_recency_intent(raw_input);
+    let now = chrono::Utc::now();
+
+    match intent {
+        TemporalRecencyIntent::None => {
+            if tool_name == "session_recall" {
+                return execute_tool(brain, tool_name, raw_args, ExecMode::RelayReadOnly).await;
+            }
+            let pre_emb = if query_str == raw_input {
+                turn_cache.precomputed_hub_cls.take()
+            } else {
+                None
+            };
+            let results = brain
+                .recall_readonly_with_embedding(pre_emb, query_str, k, q_scope)
+                .await?;
+            let arr: Vec<Value> = results
+                .into_iter()
+                .map(|(node, score, _)| json!({ "memory": wire_node(&node), "score": round3(score) }))
+                .collect();
+            Ok(json!(arr))
+        }
+        TemporalRecencyIntent::PureChronological { lookback_hours } => {
+            let mut recent_nodes = Vec::new();
+            for hrs in [lookback_hours, 24 * 30, 24 * 3650] {
+                let filter = ListFilter {
+                    memory_type: None,
+                    limit: (k * 3).max(15),
+                    offset: 0,
+                    include_deleted: false,
+                    since: Some(now - chrono::Duration::hours(hrs)),
+                };
+                let fetched = {
+                    let guard = brain.storage.read().await;
+                    guard.sqlite.list_memories_scoped(&q_scope, &filter).await?
+                };
+                if !fetched.is_empty() || hrs >= 24 * 3650 {
+                    recent_nodes = fetched;
+                    break;
+                }
+            }
+
+            let substantive: Vec<_> = recent_nodes
+                .iter()
+                .filter(|n| !(n.memory_type == MemoryType::Prospective && n.salience <= 0.15))
+                .cloned()
+                .collect();
+            let chosen = if substantive.len() >= 2 {
+                substantive
+            } else {
+                recent_nodes
+            };
+
+            let arr: Vec<Value> = chosen
+                .into_iter()
+                .take(k)
+                .enumerate()
+                .map(|(idx, node)| {
+                    let sc = (0.97f32 - 0.03 * (idx as f32)).max(0.50);
+                    json!({ "memory": wire_node(&node), "score": round3(sc) })
+                })
+                .collect();
+            Ok(json!(arr))
+        }
+        TemporalRecencyIntent::TopicWithRecency {
+            lookback_hours,
+            topic_terms,
+        } => {
+            let k_over = k.clamp(30, 100);
+            let pre_emb = if query_str == raw_input {
+                turn_cache.precomputed_hub_cls.take()
+            } else {
+                None
+            };
+            let sem_results = brain
+                .recall_readonly_with_embedding(pre_emb, query_str, k_over, q_scope.clone())
+                .await?;
+
+            let mut seen_ids = std::collections::HashSet::with_capacity(sem_results.len() + 16);
+            let mut pool: Vec<(crate::models::MemoryNode, f32, bool)> =
+                Vec::with_capacity(sem_results.len() + 16);
+            for (node, base_sc, _) in sem_results {
+                seen_ids.insert(node.id.0.clone());
+                let thit = temporal::node_matches_topic_terms(&node, &topic_terms);
+                pool.push((node, base_sc, thit));
+            }
+
+            // Supplement recent scoped memories (`<= max(lookback, 45d)`) matching `topic_terms`
+            // so fresh `access_count = 0` notes never lose out to high-rehearsal veterans:
+            let supp_filter = ListFilter {
+                memory_type: None,
+                limit: 60,
+                offset: 0,
+                include_deleted: false,
+                since: Some(now - chrono::Duration::hours(lookback_hours.max(24 * 45))),
+            };
+            let recent_supp = {
+                let guard = brain.storage.read().await;
+                guard
+                    .sqlite
+                    .list_memories_scoped(&q_scope, &supp_filter)
+                    .await?
+            };
+            for node in recent_supp {
+                if !seen_ids.contains(&node.id.0)
+                    && temporal::node_matches_topic_terms(&node, &topic_terms)
+                {
+                    seen_ids.insert(node.id.0.clone());
+                    pool.push((node, 0.62, true));
+                }
+            }
+
+            let any_topic_hit = pool.iter().any(|(_, _, thit)| *thit);
+            let mut scored: Vec<(crate::models::MemoryNode, f32)> = pool
+                .into_iter()
+                .filter(|(_, base_sc, thit)| !any_topic_hit || *thit || *base_sc >= 0.72)
+                .map(|(node, base_sc, thit)| {
+                    let s = temporal::recency_rerank_score(base_sc, node.created_at, now, thit);
+                    (node, s)
+                })
+                .collect();
+
+            scored.sort_by(|a, b| {
+                b.1.total_cmp(&a.1)
+                    .then_with(|| b.0.created_at.cmp(&a.0.created_at))
+            });
+
+            let arr: Vec<Value> = scored
+                .into_iter()
+                .take(k)
+                .map(|(node, score)| json!({ "memory": wire_node(&node), "score": round3(score) }))
+                .collect();
+            Ok(json!(arr))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1341,10 +1490,58 @@ fn is_broca_chat_faithful(answer: &str, query: &str, passages: &[String]) -> boo
 
 #[cfg(feature = "embeddings")]
 fn query_overlaps_passages(query: &str, passages: &[String]) -> bool {
+    if matches!(
+        temporal::classify_temporal_recency_intent(query),
+        TemporalRecencyIntent::PureChronological { .. }
+    ) {
+        return true;
+    }
     const Q_STOP: &[&str] = &[
-        "what", "when", "where", "which", "who", "whom", "whose", "why", "how", "does", "did",
-        "the", "and", "for", "that", "this", "with", "from", "are", "was", "were", "been", "have",
-        "has", "into", "over", "under", "about", "tell", "give", "show", "much", "many", "point",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "why",
+        "how",
+        "does",
+        "did",
+        "the",
+        "and",
+        "for",
+        "that",
+        "this",
+        "with",
+        "from",
+        "are",
+        "was",
+        "were",
+        "been",
+        "have",
+        "has",
+        "into",
+        "over",
+        "under",
+        "about",
+        "tell",
+        "give",
+        "show",
+        "much",
+        "many",
+        "point",
+        "recently",
+        "recent",
+        "lately",
+        "latest",
+        "newest",
+        "tonight",
+        "today",
+        "yesterday",
+        "work",
+        "worked",
+        "working",
     ];
     let mut corpus = String::new();
     for p in passages {
@@ -3014,5 +3211,124 @@ mod b1_wernicke_relay_tests {
         assert_eq!(abs_resp.engine, "broca_32m");
         assert_eq!(abs_resp.status, "abstain");
         assert!(abs_resp.citations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn temporal_recency_gate_handles_tonight_checkins_and_fresh_vs_veteran_topic_rerank() {
+        let dir = TempDir::new().unwrap();
+        let brain = Arc::new(
+            CerebroCortex::new(Config {
+                db_path: dir.path().join("temporal_relay.db"),
+                anthropic_key: None,
+                embed_model: "".into(),
+            })
+            .await
+            .unwrap(),
+        );
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // 1. Seed a July "veteran" Imaginarium memory and backdate it 150 days with 15 accesses:
+        let veteran = brain
+            .remember(
+                "SESSION SUMMARY: Imaginarium-RS July initial security audit and bootstrap arc",
+                None,
+                Some(vec!["imaginarium".into()]),
+                Some(1.0),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        {
+            let mut old_node = veteran.clone();
+            let july_dt = chrono::Utc::now() - chrono::Duration::days(150);
+            old_node.created_at = july_dt;
+            old_node.updated_at = july_dt;
+            old_node.access_count = 15;
+            let guard = brain.storage.write().await;
+            guard.sqlite.insert_memory(&old_node).await.unwrap();
+        }
+
+        // 2. Seed a brand-new `access_count = 0` Imaginarium Mk2 memory + a tonight Broca memory:
+        let fresh_img = brain
+            .remember(
+                "Enabled local-first Imaginarium-RS Mk2 Audio Forge and Visual Forge shaders on Pi 5",
+                None,
+                Some(vec!["imaginarium".into()]),
+                Some(0.9),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let tonight_broca = brain
+            .remember(
+                "Shipped Phase H Wernicke-1.5M and Broca-32M Language Center on Norway dual RTX 5090",
+                None,
+                Some(vec!["broca".into()]),
+                Some(0.92),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+
+        // A. Topic + recency query ("What have we worked on recently in Imaginarium?") promotes
+        //    `fresh_img` (#1) ahead of the 15-access 150d `veteran`, and excludes off-topic `tonight_broca`:
+        let topic_rec = execute_relay(
+            &brain,
+            RelayRequest {
+                verb: SlmVerb::Ask,
+                input: "What have we worked on recently in Imaginarium?".into(),
+                hint: None,
+                detail: None,
+                session_id: Some("temp_s1".into()),
+                agent_id: Some("FORGE".into()),
+                confirm: false,
+                confirm_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(topic_rec.status, "ok");
+        assert_eq!(
+            topic_rec.citations.first().map(|c| c.id.as_str()),
+            Some(fresh_img.id.0.as_str()),
+            "fresh Imaginarium Mk2 memory must rank #1 ahead of 150d veteran: {:?}",
+            topic_rec.citations
+        );
+
+        // B. Pure chronological check-in ("What did we work on tonight?") pulls newest memories
+        //    (`tonight_broca` & `fresh_img`) even though the word "tonight" never appears in text:
+        let tonight_rec = execute_relay(
+            &brain,
+            RelayRequest {
+                verb: SlmVerb::Ask,
+                input: "What did we work on tonight?".into(),
+                hint: None,
+                detail: None,
+                session_id: Some("temp_s1".into()),
+                agent_id: Some("FORGE".into()),
+                confirm: false,
+                confirm_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(tonight_rec.status, "ok");
+        let cited_ids: Vec<&str> = tonight_rec
+            .citations
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert!(
+            cited_ids.contains(&tonight_broca.id.0.as_str()),
+            "tonight check-in must surface tonight's memory: {cited_ids:?}"
+        );
+        assert!(
+            cited_ids.contains(&fresh_img.id.0.as_str()),
+            "tonight check-in must surface fresh memory: {cited_ids:?}"
+        );
+        assert!(
+            !cited_ids.contains(&veteran.id.0.as_str()),
+            "tonight check-in must not pull 150-day-old July memory when >= 2 recent rows exist"
+        );
     }
 }

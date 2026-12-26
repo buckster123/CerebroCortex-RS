@@ -1388,7 +1388,7 @@ async function focusCitedMemory(memId) {
 
 function renderAnswerWithInlineRefs(container, text) {
   container.innerHTML = '';
-  const re = /`?\[#([0-9a-fA-F-]{6,36})\]`?/g;
+  const re = /`?\[#([0-9a-fA-F-]{6,36})(?:\s*·\s*([^\]]*))?\]`?/g;
   let last = 0;
   let m;
   while ((m = re.exec(text)) !== null) {
@@ -1396,11 +1396,13 @@ function renderAnswerWithInlineRefs(container, text) {
       container.appendChild(document.createTextNode(text.slice(last, m.index)));
     }
     const refId = m[1];
+    const metaSuffix = (m[2] || '').trim();
+    const dateMatch = metaSuffix.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ask-inline-ref';
-    btn.textContent = '#' + refId.slice(0, 8);
-    btn.title = 'Focus memory ' + refId + ' in Atlas';
+    btn.textContent = '#' + refId.slice(0, 8) + (dateMatch ? ' · ' + dateMatch[1] : '');
+    btn.title = 'Focus memory ' + refId + (metaSuffix ? ' (' + metaSuffix + ')' : '') + ' in Atlas';
     btn.addEventListener('click', () => focusCitedMemory(refId));
     container.appendChild(btn);
     last = re.lastIndex;
