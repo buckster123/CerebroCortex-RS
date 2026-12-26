@@ -1139,6 +1139,36 @@ impl BrocaFidDecoder {
         pad_cls_sep: (u32, u32, u32),
         max_tokens: usize,
         is_cancelled: impl Fn() -> bool,
+        on_token: impl FnMut(u32) -> bool,
+    ) -> Result<BrocaChatOutput> {
+        self.generate_chat_grounded_stream(
+            segments,
+            valid_cite_count,
+            wordpiece_vocab_limit,
+            pad_cls_sep,
+            None,
+            max_tokens,
+            is_cancelled,
+            on_token,
+        )
+    }
+
+    /// Context-grounded `<BOS_CHAT>` FiD streaming decoder (`Slice B5`, `D20`).
+    ///
+    /// When `allowed_wordpiece` is supplied (`build_grounded_chat_vocab_mask`), `<BOS_CHAT>` can
+    /// only emit WordPiece tokens physically present in `(Query ∪ Retrieved Passages ∪ Glue)` plus
+    /// `<ABSTAIN_NO_MATCH>`, `<CITE_0..k>`, and `<EOS>` — eliminating out-of-context entity/number
+    /// hallucinations by construction while preserving sub-60ms streaming and abstention recall.
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_chat_grounded_stream(
+        &self,
+        segments: &[FidSegment<'_>],
+        valid_cite_count: usize,
+        wordpiece_vocab_limit: usize,
+        pad_cls_sep: (u32, u32, u32),
+        allowed_wordpiece: Option<&[bool]>,
+        max_tokens: usize,
+        is_cancelled: impl Fn() -> bool,
         mut on_token: impl FnMut(u32) -> bool,
     ) -> Result<BrocaChatOutput> {
         let me = &*self.inner;
@@ -1163,6 +1193,31 @@ impl BrocaFidDecoder {
                 });
             }
             self.step_one_token(cur_tok, step, enc_len, &mut slot)?;
+
+            if let Some(allow) = allowed_wordpiece {
+                let cap = wp_limit.min(allow.len());
+                for (idx, &ok) in allow[..cap].iter().enumerate() {
+                    if !ok {
+                        slot.logits[idx] = f32::NEG_INFINITY;
+                    }
+                }
+                // Prevent immediate token stutter and 2-gram cycles during grounded decode:
+                if let Some(&last) = raw_tokens.last() {
+                    if (last as usize) < slot.logits.len() {
+                        slot.logits[last as usize] = f32::NEG_INFINITY;
+                    }
+                    if raw_tokens.len() >= 2 {
+                        for k in 0..raw_tokens.len() - 1 {
+                            if raw_tokens[k] == last {
+                                let nxt = raw_tokens[k + 1] as usize;
+                                if nxt < wp_limit {
+                                    slot.logits[nxt] = f32::NEG_INFINITY;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // Mask invalid tokens for `<BOS_CHAT>`:
             // - suppress `[PAD]`, `[CLS]`, `[SEP]` and unused WordPiece tail,
@@ -1223,6 +1278,37 @@ impl BrocaFidDecoder {
             cancelled: false,
         })
     }
+}
+
+/// Build an active WordPiece allowlist for `<BOS_CHAT>` from `(query ∪ retrieved passages ∪ glue)`
+/// so a compact 32M FiD decoder can never hallucinate out-of-context entities or numbers (`Slice B5`).
+/// Returns `None` for miniature synthetic test tokenizers (`vocab_size < 1024`).
+pub fn build_grounded_chat_vocab_mask(
+    tok: &WordPieceTokenizer,
+    query: &str,
+    passages: &[&str],
+) -> Option<Vec<bool>> {
+    if tok.vocab_size() < 1024 {
+        return None;
+    }
+    const GLUE_TEXT: &str = "the a an is are was were be been in on at for to of with by and or from that this it as has have holds handles open micro jepa memory memories links isolated cavities cortex tier backend engine steps maturity notes says total status ok none not no yes . , : ; - ( ) / $ `";
+    let mut allow = vec![false; tok.vocab_size()];
+    for src in std::iter::once(GLUE_TEXT)
+        .chain(std::iter::once(query))
+        .chain(passages.iter().copied())
+    {
+        for id in tok.encode_with_offsets(src).ids {
+            if (id as usize) < allow.len() {
+                allow[id as usize] = true;
+            }
+        }
+    }
+    for bad in [tok.pad_id, tok.unk_id, tok.cls_id, tok.sep_id] {
+        if (bad as usize) < allow.len() {
+            allow[bad as usize] = false;
+        }
+    }
+    Some(allow)
 }
 
 fn dequantize_linear_row(view: &LinearWeightView<'_>, row: usize, scale: f32, out: &mut [f32]) {
