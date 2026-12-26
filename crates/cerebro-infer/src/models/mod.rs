@@ -18,8 +18,8 @@ pub use bert::{
     BertActKind, BertConfig, BertJepaEncoder, BertNormKind, BgeSmallEncoder, EncodedTextSequence,
 };
 pub use broca::{
-    BrocaChatOutput, BrocaConfig, BrocaFidDecoder, BrocaPlanOutput, BrocaSegmentKind, FidSegment,
-    BROCA_NUM_SEGMENTS,
+    build_grounded_chat_vocab_mask, BrocaChatOutput, BrocaConfig, BrocaFidDecoder, BrocaPlanOutput,
+    BrocaSegmentKind, FidSegment, BROCA_NUM_SEGMENTS,
 };
 pub use broca_fsm::{
     format_broca_token, parse_plan_tokens, ActiveRegisterMask, BrocaArgSlot, BrocaSafetyClass,

@@ -110,6 +110,29 @@ impl LanguageCenterHandle {
     }
 
     #[cfg(feature = "embeddings")]
+    pub fn has_explicit_overrides(&self) -> bool {
+        self.wernicke_override
+            .read()
+            .ok()
+            .is_some_and(|g| g.is_some())
+            || self.broca_override.read().ok().is_some_and(|g| g.is_some())
+            || self
+                .dedicated_bge_override
+                .read()
+                .ok()
+                .is_some_and(|g| g.is_some())
+    }
+
+    #[cfg(feature = "embeddings")]
+    pub fn disable_wernicke(&self) {
+        *self
+            .wernicke_override
+            .write()
+            .expect("wernicke_override poisoned") = None;
+        let _ = self.wernicke_cell.set(None);
+    }
+
+    #[cfg(feature = "embeddings")]
     pub fn install_wernicke(&self, router: cerebro_infer::WernickeRouter) {
         *self
             .wernicke_override
@@ -882,6 +905,17 @@ async fn try_plan_neural(
     session: &RelaySession,
     is_cancelled: &Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> anyhow::Result<(BytecodePlan, NeuralTurnCache)> {
+    // `CHARTER.md` `D4` Nano Tier (`CEREBRO_EMBED_MODEL=""`): when the brain is explicitly running
+    // without a vector embedder (and no test overrides were injected), stay strictly in ~23 MB
+    // FTS5 + `rule_lite` mode without loading `bge-small` / `wernicke` / `broca` from disk!
+    let hub_embedder = brain.storage.read().await.vector.embedder_handle();
+    if hub_embedder.is_none() && !brain.language_center.has_explicit_overrides() {
+        return Ok((
+            plan_rule_lite(verb, input, hint, agent_id, session)?,
+            NeuralTurnCache::default(),
+        ));
+    }
+
     let wernicke_opt = brain.language_center.wernicke().await;
     let broca_opt = brain.language_center.broca().await;
     if wernicke_opt.is_none() && broca_opt.is_none() {
@@ -892,7 +926,6 @@ async fn try_plan_neural(
     }
 
     // Resolve an unrotated `384d` `BAAI/bge-small-en-v1.5` encoder once per turn (`0` duplicate passes!):
-    let hub_embedder = brain.storage.read().await.vector.embedder_handle();
     let (bge_enc, encoded, can_reuse_cls_for_hub) = match hub_embedder {
         Some(eh) if eh.is_standard_bge_small() => {
             let enc = eh.bge_encoder().clone();
@@ -1072,21 +1105,25 @@ async fn try_synthesize_with_broca<F>(
 where
     F: FnMut(RelayStreamEvent) + Send,
 {
+    let hub_embedder = brain.storage.read().await.vector.embedder_handle();
+    if turn_cache.bge_encoder.is_none()
+        && hub_embedder.is_none()
+        && !brain.language_center.has_explicit_overrides()
+    {
+        return Ok(None);
+    }
     let Some(broca) = brain.language_center.broca().await else {
         return Ok(None);
     };
     let bge = match turn_cache.bge_encoder.clone() {
         Some(e) => e,
-        None => {
-            let hub = brain.storage.read().await.vector.embedder_handle();
-            match hub {
-                Some(eh) if eh.is_standard_bge_small() => eh.bge_encoder().clone(),
-                _ => match brain.language_center.dedicated_bge_small().await {
-                    Some(e) => e,
-                    None => return Ok(None),
-                },
-            }
-        }
+        None => match hub_embedder {
+            Some(eh) if eh.is_standard_bge_small() => eh.bge_encoder().clone(),
+            _ => match brain.language_center.dedicated_bge_small().await {
+                Some(e) => e,
+                None => return Ok(None),
+            },
+        },
     };
 
     let _permit = brain
@@ -1100,6 +1137,7 @@ where
         .len()
         .min(cerebro_infer::BROCA_MAX_CITATIONS)
         .min(5);
+    let mut raw_bodies = Vec::with_capacity(cite_count);
     let mut snippets = Vec::with_capacity(cite_count);
     let mut short_ids = Vec::with_capacity(cite_count);
     let mut cite_chips = Vec::with_capacity(cite_count);
@@ -1115,6 +1153,7 @@ where
             .take(320)
             .collect();
         snippets.push(format!("[CITE_{idx} {mtype} {layer}] {body}"));
+        raw_bodies.push(body.clone());
         short_ids.push(id[..id.len().min(8)].to_string());
         cite_chips.push(CitationChip {
             id: id.to_string(),
@@ -1128,11 +1167,10 @@ where
     let q_states_opt = turn_cache.query_token_states.clone();
     let raw_owned = raw_input.to_string();
     let cancel_cl = Arc::clone(is_cancelled);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let short_ids_cl = short_ids.clone();
 
-    let join = tokio::task::spawn_blocking(
-        move || -> anyhow::Result<(String, cerebro_infer::BrocaChatOutput)> {
+    let (full_text, pieces, out, is_real_wp) = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<(String, Vec<String>, cerebro_infer::BrocaChatOutput, bool)> {
             let q_states = match q_states_opt {
                 Some(q) => q,
                 None => bge.encode_tokens_and_cls(&raw_owned)?.token_states,
@@ -1155,7 +1193,9 @@ where
             }
 
             let tok = bge.tokenizer();
+            let is_real_wp = tok.vocab_size() >= 1024;
             let mut full_text = String::new();
+            let mut pieces = Vec::new();
             let mut no_space_next = true;
             let out = broca.generate_chat_stream(
                 &segs,
@@ -1181,19 +1221,16 @@ where
                     };
                     if let Some(p) = piece {
                         full_text.push_str(&p);
-                        let _ = tx.send(p);
+                        pieces.push(p);
                     }
                     !cancel_cl()
                 },
             )?;
-            Ok((full_text, out))
+            Ok((full_text, pieces, out, is_real_wp))
         },
-    );
+    )
+    .await??;
 
-    while let Some(piece) = rx.recv().await {
-        on_event(RelayStreamEvent::Token { text: piece });
-    }
-    let (full_text, out) = join.await??;
     if out.abstained {
         return Ok(Some((String::new(), true, Vec::new())));
     }
@@ -1207,7 +1244,121 @@ where
     if used.is_empty() {
         used = all_citations.to_vec();
     }
+
+    // Grounding Faithfulness Gate (`Slice B5`, `D20`): verify every emitted number and >= 75% of
+    // content words appear in `(raw_input ∪ retrieved passages)`. When a compact 32M scratch
+    // decoder drifts into ungrounded surface priors on unseen numbers/identifiers, anchor onto
+    // Broca's selected `<CITE_k>` indices and stream exact extractive MMR spans!
+    if is_real_wp && !is_broca_chat_faithful(&full_text, raw_input, &raw_bodies) {
+        let selected_items: Vec<Value> = if !out.cited_indices.is_empty() {
+            out.cited_indices
+                .iter()
+                .filter_map(|&i| recall_items.get(i).cloned())
+                .collect()
+        } else {
+            recall_items.iter().take(cite_count).cloned().collect()
+        };
+        let (mmr_text, mmr_cites) =
+            synthesize_mmr_from_recall_array(raw_input, &selected_items, 2, 0.72);
+        for (wi, word) in mmr_text.split_whitespace().enumerate() {
+            let chunk = if wi == 0 {
+                word.to_string()
+            } else {
+                format!(" {word}")
+            };
+            on_event(RelayStreamEvent::Token { text: chunk });
+        }
+        let final_cites = if mmr_cites.is_empty() {
+            used
+        } else {
+            mmr_cites
+        };
+        return Ok(Some((mmr_text, false, final_cites)));
+    }
+
+    for p in pieces {
+        on_event(RelayStreamEvent::Token { text: p });
+    }
     Ok(Some((full_text, false, used)))
+}
+
+#[cfg(feature = "embeddings")]
+fn is_broca_chat_faithful(answer: &str, query: &str, passages: &[String]) -> bool {
+    let mut evidence = query.to_ascii_lowercase();
+    for p in passages {
+        evidence.push(' ');
+        evidence.push_str(&p.to_ascii_lowercase());
+    }
+
+    // Strip `[#1234abcd]` citation badges before checking factual tokens:
+    let mut cleaned = String::with_capacity(answer.len());
+    let mut skip_bracket = false;
+    for ch in answer.chars() {
+        if ch == '[' {
+            skip_bracket = true;
+            continue;
+        }
+        if skip_bracket {
+            if ch == ']' {
+                skip_bracket = false;
+            }
+            continue;
+        }
+        cleaned.push(ch.to_ascii_lowercase());
+    }
+
+    const STOP: &[&str] = &[
+        "the", "and", "for", "that", "this", "with", "from", "are", "was", "were", "been", "have",
+        "has", "holds", "handles", "memory", "memories", "note", "notes", "says", "cortex",
+        "status", "total", "into", "over", "under", "when", "where", "which", "while", "about",
+    ];
+
+    let mut content_total = 0usize;
+    let mut content_grounded = 0usize;
+    for raw_tok in cleaned.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if raw_tok.is_empty() {
+            continue;
+        }
+        if raw_tok.chars().any(|c| c.is_ascii_digit()) {
+            // Every single numeric token must appear verbatim in query or retrieved passages!
+            if !evidence.contains(raw_tok) {
+                return false;
+            }
+            content_total += 1;
+            content_grounded += 1;
+        } else if raw_tok.len() >= 4 && !STOP.contains(&raw_tok) {
+            content_total += 1;
+            if evidence.contains(raw_tok) {
+                content_grounded += 1;
+            }
+        }
+    }
+    content_total > 0 && (content_grounded * 4 >= content_total * 3)
+}
+
+#[cfg(feature = "embeddings")]
+fn extract_full_save_body<'a>(raw_input: &'a str, primary_span: Option<&'a str>) -> &'a str {
+    let trimmed = raw_input.trim();
+    let low = trimmed.to_ascii_lowercase();
+    let stripped = [
+        "remember that ",
+        "remember: ",
+        "remember ",
+        "save note: ",
+        "save that ",
+        "note: ",
+        "store: ",
+        "husk at ",
+    ]
+    .iter()
+    .find_map(|pfx| low.strip_prefix(pfx).map(|_| &trimmed[pfx.len()..]))
+    .unwrap_or(trimmed)
+    .trim();
+
+    match primary_span {
+        Some(sp) if sp.len() * 5 >= stripped.len() * 4 => sp,
+        _ => stripped,
+    }
 }
 
 #[cfg(feature = "embeddings")]
@@ -1285,7 +1436,17 @@ fn compile_wernicke_prediction(
                     .get(idx as usize)
                     .copied()
                     .unwrap_or("remember");
-                if matches!(
+                let low = raw_input.to_ascii_lowercase();
+                let hint_low = hint.unwrap_or("").to_ascii_lowercase();
+                if cand == "session_save"
+                    && !contains_any(
+                        &low,
+                        &["session", "handover", "checkpoint", "wrap-up", "wrap up"],
+                    )
+                    && !hint_low.contains("session")
+                {
+                    "remember"
+                } else if matches!(
                     cand,
                     "remember"
                         | "memory_store"
@@ -1324,16 +1485,76 @@ fn compile_wernicke_prediction(
         })
         .unwrap_or_default();
 
+    let session_has_reg = |sym: &str| -> bool {
+        match sym {
+            "$LAST_SAVED" => session.last_saved.is_some(),
+            "$ACTIVE_EPISODE" => session.active_episode.is_some(),
+            _ => {
+                if let Some(r) = sym.strip_prefix("$RECALL_") {
+                    r.parse::<usize>()
+                        .ok()
+                        .is_some_and(|k| k < session.last_recalled.len())
+                } else if let Some(r) = sym.strip_prefix("$INTENT_") {
+                    r.parse::<usize>()
+                        .ok()
+                        .is_some_and(|k| k < session.last_intentions.len())
+                } else {
+                    false
+                }
+            }
+        }
+    };
+
+    let looks_like_entity_id = |s: &str| -> bool {
+        let t = s.trim().trim_start_matches('#');
+        t.len() >= 6
+            && !t.contains(char::is_whitespace)
+            && t.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    };
+
     let resolve_entity = |reg: cerebro_infer::WernickeRegCode,
                           span_opt: Option<&str>,
                           default_reg: &str|
-     -> String {
+     -> Option<String> {
         if let Some(sym) = reg.symbolic_placeholder() {
-            sym.to_string()
-        } else if let Some(sp) = span_opt {
-            sp.trim().trim_start_matches('#').to_string()
+            if session_has_reg(sym) {
+                return Some(sym.to_string());
+            }
+        }
+        if let Some(sp) = span_opt {
+            if looks_like_entity_id(sp) {
+                return Some(sp.trim().trim_start_matches('#').to_string());
+            }
+        }
+        if session_has_reg(default_reg) {
+            return Some(default_reg.to_string());
+        }
+        if default_reg != "$ACTIVE_EPISODE" {
+            if session.last_saved.is_some() {
+                return Some("$LAST_SAVED".to_string());
+            }
+            if !session.last_recalled.is_empty() {
+                return Some("$RECALL_0".to_string());
+            }
+        }
+        None
+    };
+
+    let fallback_for_missing_entity = || -> anyhow::Result<BytecodePlan> {
+        if verb == SlmVerb::Ask {
+            let mut args = json!({ "query": raw_input, "top_k": 5 });
+            stamp_agent_id(&mut args, agent_id);
+            Ok(BytecodePlan {
+                engine: "wernicke_1.5m".to_string(),
+                ops: vec![PlannedOp {
+                    tool: "recall".to_string(),
+                    args,
+                }],
+            })
         } else {
-            default_reg.to_string()
+            let mut fb = plan_rule_lite(verb, raw_input, hint, agent_id, session)?;
+            fb.engine = "wernicke_1.5m".to_string();
+            Ok(fb)
         }
     };
 
@@ -1390,26 +1611,42 @@ fn compile_wernicke_prediction(
         | "purge_memory"
         | "resolve_intention"
         | "share_memory" => {
-            let target = resolve_entity(pred.src_reg, primary_span, "$LAST_SAVED");
+            let Some(target) = resolve_entity(pred.src_reg, primary_span, "$LAST_SAVED") else {
+                return fallback_for_missing_entity();
+            };
             json!({ "memory_id": target })
         }
         "get_schema_sources" => {
-            let target = resolve_entity(pred.src_reg, primary_span, "$LAST_SAVED");
+            let Some(target) = resolve_entity(pred.src_reg, primary_span, "$LAST_SAVED") else {
+                return fallback_for_missing_entity();
+            };
             json!({ "schema_id": target })
         }
         "common_neighbors" => {
-            let a = resolve_entity(pred.src_reg, primary_span, "$RECALL_0");
-            let b = resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED");
+            let (Some(a), Some(b)) = (
+                resolve_entity(pred.src_reg, primary_span, "$RECALL_0"),
+                resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED"),
+            ) else {
+                return fallback_for_missing_entity();
+            };
             json!({ "memory_id_a": a, "memory_id_b": b })
         }
         "find_path" => {
-            let a = resolve_entity(pred.src_reg, primary_span, "$RECALL_0");
-            let b = resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED");
+            let (Some(a), Some(b)) = (
+                resolve_entity(pred.src_reg, primary_span, "$RECALL_0"),
+                resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED"),
+            ) else {
+                return fallback_for_missing_entity();
+            };
             json!({ "source_id": a, "target_id": b })
         }
         "associate" => {
-            let src = resolve_entity(pred.src_reg, primary_span, "$RECALL_0");
-            let dst = resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED");
+            let (Some(src), Some(dst)) = (
+                resolve_entity(pred.src_reg, primary_span, "$RECALL_0"),
+                resolve_entity(pred.dst_reg, secondary_span, "$LAST_SAVED"),
+            ) else {
+                return fallback_for_missing_entity();
+            };
             let lt = LINK_TYPES
                 .get(pred.link_type_idx)
                 .copied()
@@ -1421,8 +1658,13 @@ fn compile_wernicke_prediction(
                 "weight": (pred.salience as f64).clamp(0.2, 1.0),
             })
         }
-        "remember" | "memory_store" | "session_save" => {
-            let body = ensure_min_content_len(primary_span.unwrap_or(raw_input));
+        "remember" | "memory_store" => {
+            let src_body = if verb == SlmVerb::Save {
+                extract_full_save_body(raw_input, primary_span)
+            } else {
+                primary_span.unwrap_or(raw_input)
+            };
+            let body = ensure_min_content_len(src_body);
             let mt = MEM_TYPES
                 .get(pred.mem_type_idx)
                 .copied()
@@ -1440,8 +1682,25 @@ fn compile_wernicke_prediction(
             }
             obj
         }
+        "session_save" => {
+            let src_body = if verb == SlmVerb::Save {
+                extract_full_save_body(raw_input, primary_span)
+            } else {
+                primary_span.unwrap_or(raw_input)
+            };
+            let body = ensure_min_content_len(src_body);
+            json!({
+                "session_summary": body,
+                "priority": "MEDIUM",
+            })
+        }
         "store_intention" | "store_procedure" | "create_schema" => {
-            let body = ensure_min_content_len(primary_span.unwrap_or(raw_input));
+            let src_body = if verb == SlmVerb::Save {
+                extract_full_save_body(raw_input, primary_span)
+            } else {
+                primary_span.unwrap_or(raw_input)
+            };
+            let body = ensure_min_content_len(src_body);
             let mut obj = json!({
                 "content": body,
                 "salience": (pred.salience as f64).clamp(0.1, 1.0),
@@ -1452,7 +1711,9 @@ fn compile_wernicke_prediction(
             obj
         }
         "update_memory" => {
-            let target = resolve_entity(pred.src_reg, secondary_span, "$LAST_SAVED");
+            let Some(target) = resolve_entity(pred.src_reg, secondary_span, "$LAST_SAVED") else {
+                return fallback_for_missing_entity();
+            };
             let mut obj = json!({ "memory_id": target });
             if let Some(body) = primary_span {
                 obj["content"] = json!(ensure_min_content_len(body));
@@ -1464,14 +1725,18 @@ fn compile_wernicke_prediction(
         }
         "episode_start" => json!({ "title": primary_span.unwrap_or(raw_input) }),
         "episode_add_step" => {
-            let ep = resolve_entity(pred.src_reg, secondary_span, "$ACTIVE_EPISODE");
+            let Some(ep) = resolve_entity(pred.src_reg, secondary_span, "$ACTIVE_EPISODE") else {
+                return fallback_for_missing_entity();
+            };
             json!({
                 "episode_id": ep,
                 "description": primary_span.unwrap_or(raw_input),
             })
         }
         "episode_end" | "get_episode" | "get_episode_memories" => {
-            let ep = resolve_entity(pred.src_reg, primary_span, "$ACTIVE_EPISODE");
+            let Some(ep) = resolve_entity(pred.src_reg, primary_span, "$ACTIVE_EPISODE") else {
+                return fallback_for_missing_entity();
+            };
             json!({ "episode_id": ep })
         }
         "ingest_file" => json!({
@@ -2317,6 +2582,7 @@ mod b1_wernicke_relay_tests {
             .unwrap(),
         );
         let (bge, _) = make_synthetic_bge_and_wernicke();
+        brain.language_center.disable_wernicke();
         brain.language_center.install_dedicated_bge(bge);
         brain
             .language_center
