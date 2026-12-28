@@ -1,0 +1,44 @@
+# Spinor-Cybernetics & `striatum-trm-v1` Grounding Contract (`CHARTER.md` `D21`, `SP1–SP5`)
+
+> **Status:** Locked `2026-12-28` following `MSG-001` / `MSG-002` Pre-Flight Audit (`PF-01..PF-07` & `Probes 1–3`).
+> **Compatibility Guarantee:** Every extension defaults to `false` (classic mode) in `SpinorConfig` so Python `activation_fixtures` (`1e-4` parity), the 67-tool MCP contract (`D3`), and `--no-default-features` Nano tier (`D4`) remain untouched unless explicitly enabled.
+
+---
+
+## 1. Environment & `SpinorConfig` Surface (`crates/cerebro/src/config.rs`)
+
+| Env Var | Field | Default | Purpose |
+|---|---|---|---|
+| `CEREBRO_SPINOR_SPREADING` | `spreading` | `false` | Replace 2-hop scalar BFS in `recall` with $\tilde{S}^{383}$ Riemannian `BAOAB` spin-glass relaxation (`SP1`) |
+| `CEREBRO_SPINOR_TICKS` | `ticks` | `5` | `BAOAB` relaxation ticks $K \in [1, 32]$ |
+| `CEREBRO_SPINOR_MU` | `mu` | `6.0` | Stiffness $\mu$ (critically damped $\gamma_{\text{damp}} = 2\sqrt{\mu}$) |
+| `CEREBRO_SPINOR_DT` | `dt` | `0.25` | Geodesic step size $\Delta t$ |
+| `CEREBRO_SPINOR_DREAM_TENSION` | `dream_tension` | `false` | Zero-LLM & LLM-ranked Dream bond-frustration sensing (`SP1`) |
+| `CEREBRO_SPINOR_FRUSTRATION_THRESH` | `frustration_threshold` | `0.65` | Rectified bond-frustration threshold $\theta_{\text{frust}}$ |
+| `CEREBRO_SPINOR_PRECESSION` | `precession` | `false` | Split-subspace (`75%` static + `25%` $SO(4)$ unit-quaternion) episode bundling & Phase-2 `0.86` causal-reversal guard (`SP2`) |
+| `CEREBRO_MTS_SPINOR` | `mts_spinor` | `false` | Column 4 `F_MAX = 64` streaming somatic organ (`mts-spinor-v1`) + Two-Key Glial L5 BTSP gate (`SP4`) |
+| `CEREBRO_STRIATUM_TRM` | `striatum_trm` | `false` | `[16, 384]` `striatum-trm-v1` Spinor-TRM sub-cortex between `Wernicke-1.5M` and `Broca-32M` (`SP5`) |
+
+---
+
+## 2. Locked Mathematical Refinements (`MSG-002`)
+
+1. **Cone-Centered $\tilde{S}^{383}$ + $C^1$ Half-Space Orthogonal Repulsion (`SP1`):**
+   - Center active subgraph embeddings and query against the BGE hub cone mean $\boldsymbol{\mu}_{\text{cone}}$ (`StiefelBridge.mean_out` when available, else empirical cone estimator when mean pairwise cosine $> 0.20$): $\tilde{\mathbf{e}}_i = \operatorname{normalize}(\hat{\mathbf{e}}_i - \boldsymbol{\mu}_{\text{cone}})$.
+   - Antiferromagnetic edges (`LinkType::Contradicts`, rival losing same-niche procedures, high-overlap opposite-valence pairs) use half-space orthogonal repulsion $-|J_{ij}|\max(0, \tilde{\mathbf{s}}_i \cdot \tilde{\mathbf{s}}_j)\tilde{\mathbf{s}}_j$ and rectified bond frustration $\mathcal{F}_{ij} = |J_{ij}|\max(0, \tilde{\mathbf{s}}_i^{(K)} \cdot \tilde{\mathbf{s}}_j^{(K)})^2$ so unrelated orthogonal memories ($\text{dot} \le 0$) incur zero artificial frustration.
+   - Lucida `TraceEvent` compatibility (`PF-02`): emit one post-settlement net-flux `TraceEvent` per active edge with `amount = flux.max(0.0)` and shortest-path BFS `hop`.
+
+2. **Energy-Balanced, Tail-Centered, Two-Band $SO(4)$ Episode Precession (`SP2`):**
+   - Keep `0..288` in raw uncentered BGE coordinates (`sqrt(0.75) * normalize(sum s_m e_m[0..288])`) for zero-friction `sqlite-vec` ANN compatibility.
+   - Subtract $\boldsymbol{\mu}_{\text{cone}}[288..384]$ from `288..384` before left-quaternion precession (`24` 4D blocks, golden-spiral axes $\hat{\mathbf{u}}_b \in S^2$) and balance energy (`sqrt(0.25) * normalize(...)`) so $1/\sqrt{M}$ decoherence never washes out long episodes.
+   - Two-Band $\omega_b$ schedule: `b = 0..14` linearly spaced in $[\pi/2, 11\pi/12]$ (adjacent-step swap separation below Phase-2's `0.86` merge gate) and `b = 14..24` log-spaced in $[\pi/3, \pi/128]$ (`128`-step monotonic horizon).
+
+3. **Zero-Reduction $(S^2)^C$ `W8A8` 4-Backend SIMD & 3D `R_Cayley` `BAOAB` (`SP3`):**
+   - Constant activation scale $s_a = 1/127$ across `Avx512Vnni` (`VPDPBUSD` + `128 * sums[b]`), `Avx2Fma` (`_mm256_abs_epi8(a)` / `_mm256_sign_epi8(w, a)` avoiding `i16` `-32,768` saturation for `0 ULP` integer accumulator parity), `ArmNeonDot` (stable inline `asm!("sdot ...")`), and `Scalar`, including micro-batched `gemm_s2_q8_l16` (`[16, K]`).
+
+4. **Schema-Agnostic `F_MAX = 64` Post-Lift-Masked `mts-spinor-v1` & Two-Key BTSP (`SP4`):**
+   - Canonical `0..16` sysmon slots + FNV-1a open-addressed `16..64` slots; apply presence mask $m_f \in \{0, 1\}$ **after** $[x, \sin x, \cos x]$ so absent channels never leak $\cos(0) = 1.0$ bias columns (`W_in [288, 192]`, `6` heads $\times D_h = 48$ Householder-Ewald gated delta state, 5-tap chiral DMI ring, `W_out [256, 288]` $\to$ `soma_bridge_v1`).
+   - Two-Key L5 BTSP trigger: `d_cos < 0.15 && z_glial > 3.0`.
+
+5. **`striatum-trm-v1` (`[16, 384]` Spinor-TRM Sub-Cortex, `SP5`):**
+   - Entry `w_in_lift.{q8,scale,sum} [384, 384]` via dynamic `ScratchArena` `Q8` + `slot_role_emb [2, 16, 384]` + stabilized $(S^2)^{128}$ projection (`eps = 0.05^2`), boundary-reinforced mean span pooling, `n = 4` `think` ticks + `1` `x_proj`-omitted `commit` tick, `43`-source sequential-`ActiveRegisterMask` `PlanFsm` Mode A readout (`StepOut_0..2` DAG + `20` typed enums/bools), and Mode B FiD abstain/citation gate.

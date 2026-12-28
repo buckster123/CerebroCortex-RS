@@ -555,6 +555,20 @@ impl DreamEngine {
             }
         }
 
+        if cortex.spinor_config.dream_tension {
+            match audit_sws_spin_glass_frustration(scope, cortex).await {
+                Ok(Some((frust_cnt, mean_t, shielded))) => {
+                    result.frustrated_pairs = frust_cnt;
+                    result.mean_glial_tension = Some(mean_t);
+                    jepa_note.push_str(&format!(
+                        "; spin-glass tension: {frust_cnt} frustrated bonds (glial_T {mean_t:.3}, {shielded} conflicts shielded)"
+                    ));
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("dream phase 1 spin-glass tension skipped: {e}"),
+            }
+        }
+
         result.notes = format!(
             "Replayed {} episodes, {} links strengthened, {} created{}",
             episodes.len(),
@@ -874,7 +888,12 @@ impl DreamEngine {
             return Ok(result);
         }
 
-        let episodes = &all_unconsolidated[..all_unconsolidated.len().min(50)];
+        let mut episodes_vec: Vec<serde_json::Value> =
+            all_unconsolidated[..all_unconsolidated.len().min(50)].to_vec();
+        if cortex.spinor_config.dream_tension && episodes_vec.len() > 1 {
+            prioritize_episodes_by_spin_frustration(&mut episodes_vec, scope, cortex).await;
+        }
+        let episodes = episodes_vec.as_slice();
 
         // T1.1 (`D17`): pre-detect vertex-disjoint unconed topological cavities so Pass (a)/(b)
         // hold back at least 1-2 LLM slots when cavities exist instead of starving Pass (c).
@@ -1910,6 +1929,19 @@ impl DreamEngine {
                 Err(e) => tracing::warn!("skill_competition cerebellum_v1 skipped: {e}"),
             }
         }
+        if cortex.spinor_config.dream_tension {
+            match audit_skill_niche_spin_frustration(scope, cortex).await {
+                Ok(Some((frust_cnt, mean_t))) => {
+                    result.frustrated_pairs = frust_cnt;
+                    result.mean_glial_tension = Some(mean_t);
+                    cereb_note.push_str(&format!(
+                        "; spin-glass niche tension: {frust_cnt} frustrated bonds (glial_T {mean_t:.3})"
+                    ));
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("skill_competition spin-glass tension skipped: {e}"),
+            }
+        }
         result.notes = format!(
             "Contested {} niches: marked {} champions, demoted {} dominated procedures{}",
             niches_contested, champions_marked, procedures_demoted, cereb_note,
@@ -2918,6 +2950,12 @@ pub struct PhaseResult {
     /// Stale untouched `<= 0.40` maximal 1-simplex weed links pruned (`T3.2`).
     #[serde(default)]
     pub maximal_1simplices_pruned: usize,
+    /// Contradictory / frustrated bond pairs detected by `SP1` spin-glass Dream tension (`D21`).
+    #[serde(default)]
+    pub frustrated_pairs: usize,
+    /// Mean local Glial Tension across audited `SP1` spin-glass clusters (`D21`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_glial_tension: Option<f32>,
     pub episodes_consolidated: usize,
     pub llm_calls: usize,
     pub duration_secs: f64,
@@ -2950,6 +2988,8 @@ impl PhaseResult {
             cavity_schemas_formed: 0,
             cavity_chords_minted: 0,
             maximal_1simplices_pruned: 0,
+            frustrated_pairs: 0,
+            mean_glial_tension: None,
             episodes_consolidated: 0,
             llm_calls: 0,
             duration_secs: 0.0,
@@ -3737,6 +3777,422 @@ async fn train_metadata_stiefel_bridge(
     }
 
     Ok(Some((summary.paired_count, steps_run, final_loss)))
+}
+
+// ---------------------------------------------------------------------------
+// Spin-Glass Dream Frustration & Contradiction Sensing (`SP1`, `CHARTER.md` `D21`)
+// ---------------------------------------------------------------------------
+
+async fn audit_sws_spin_glass_frustration(
+    scope: &VisibilityScope,
+    cortex: &Arc<CerebroCortex>,
+) -> Result<Option<(usize, f32, usize)>> {
+    use crate::{
+        activation::{
+            estimate_empirical_cone_mean, relax_spin_glass_subgraph, signed_link_coupling,
+            SpinEdge, SpinGlassParams, SpinNodeInput,
+        },
+        config::EMBEDDING_DIM,
+        storage::vector::cosine,
+        types::EmotionalValence,
+    };
+    use petgraph::visit::EdgeRef;
+
+    let nodes = cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .list_memories_scoped(
+            scope,
+            &ListFilter {
+                limit: 50,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if nodes.len() < 2 {
+        return Ok(None);
+    }
+
+    let ids: Vec<MemoryId> = nodes.iter().map(|n| n.id.clone()).collect();
+    let embs = cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .get_embeddings_by_ids(&ids, EMBEDDING_DIM)
+        .await?;
+    let active_nodes: Vec<MemoryNode> = nodes
+        .into_iter()
+        .filter(|n| embs.contains_key(&n.id))
+        .collect();
+    if active_nodes.len() < 2 {
+        return Ok(None);
+    }
+
+    let mut idx_map: HashMap<MemoryId, usize> = HashMap::with_capacity(active_nodes.len());
+    for (i, nd) in active_nodes.iter().enumerate() {
+        idx_map.insert(nd.id.clone(), i);
+    }
+
+    let now = Utc::now();
+    let mut pair_couplings: HashMap<(usize, usize), f32> = HashMap::new();
+    {
+        let storage = cortex.storage.read().await;
+        for (u, nd) in active_nodes.iter().enumerate() {
+            if let Some(&gidx) = storage.graph.index.get(&nd.id) {
+                for edge in storage
+                    .graph
+                    .graph
+                    .edges_directed(gidx, petgraph::Direction::Outgoing)
+                {
+                    if let Some(target_id) = storage.graph.graph.node_weight(edge.target()) {
+                        if let Some(&v) = idx_map.get(target_id) {
+                            if u != v {
+                                let key = if u < v { (u, v) } else { (v, u) };
+                                let j = signed_link_coupling(edge.weight(), now, 0.75);
+                                let e = pair_couplings.entry(key).or_insert(0.0);
+                                if j < 0.0 || (*e >= 0.0 && j.abs() > e.abs()) {
+                                    *e = j;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Also synthesize implicit antiferromagnetic bonds for high-overlap (>= 0.80) opposite-valence pairs
+    for u in 0..active_nodes.len() {
+        for v in (u + 1)..active_nodes.len() {
+            let val_u = active_nodes[u].emotional_valence;
+            let val_v = active_nodes[v].emotional_valence;
+            let opposite_valence = matches!(
+                (val_u, val_v),
+                (
+                    Some(EmotionalValence::Positive),
+                    Some(EmotionalValence::Negative)
+                ) | (
+                    Some(EmotionalValence::Negative),
+                    Some(EmotionalValence::Positive)
+                )
+            );
+            if !opposite_valence {
+                continue;
+            }
+            let sim = cosine(&embs[&active_nodes[u].id], &embs[&active_nodes[v].id]);
+            if sim >= 0.80 {
+                pair_couplings.entry((u, v)).or_insert(-0.75 * sim);
+            }
+        }
+    }
+
+    if pair_couplings.is_empty() {
+        return Ok(None);
+    }
+
+    let inputs: Vec<SpinNodeInput<'_>> = active_nodes
+        .iter()
+        .map(|n| SpinNodeInput {
+            embedding: embs[&n.id].as_slice(),
+            salience: n.salience,
+        })
+        .collect();
+    let sample_slices: Vec<&[f32]> = inputs.iter().map(|i| i.embedding).collect();
+    let cone = cortex
+        .calibrated_hub_cone_mean_384()
+        .or_else(|| estimate_empirical_cone_mean(&sample_slices, EMBEDDING_DIM));
+
+    let mut edges: Vec<SpinEdge> = pair_couplings
+        .into_iter()
+        .map(|((u, v), coupling)| SpinEdge { u, v, coupling })
+        .collect();
+    edges.sort_by_key(|e| (e.u, e.v));
+
+    let rep = match relax_spin_glass_subgraph(
+        &inputs,
+        &edges,
+        None,
+        cone.as_deref(),
+        SpinGlassParams {
+            ticks: 6,
+            mu: cortex.spinor_config.mu,
+            dt: cortex.spinor_config.dt,
+            ..SpinGlassParams::default()
+        },
+    ) {
+        Some(r) => r,
+        None => return Ok(None),
+    };
+
+    let thresh = cortex.spinor_config.frustration_threshold;
+    let mut frustrated_pairs = 0usize;
+    let mut contested_nodes = std::collections::HashSet::new();
+    for b in &rep.bonds {
+        if b.frustration > thresh {
+            frustrated_pairs += 1;
+            contested_nodes.insert(b.u);
+            contested_nodes.insert(b.v);
+        }
+    }
+
+    // Shield unresolved high-frustration episodic conflicts from premature Phase 5 pruning (`D5` owner-safe).
+    let mut shielded = 0usize;
+    for idx in contested_nodes {
+        let mut nd = active_nodes[idx].clone();
+        if nd.memory_type == MemoryType::Episodic
+            && scope.can_write(nd.agent_id.as_ref())
+            && nd.salience < 0.85
+        {
+            nd.salience = (nd.salience + 0.04).min(0.90);
+            if cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .update_memory(&nd)
+                .await
+                .is_ok()
+            {
+                shielded += 1;
+            }
+        }
+    }
+
+    tracing::info!(
+        frustrated_pairs,
+        mean_glial_tension = rep.mean_glial_tension,
+        shielded,
+        "dream SWS spin-glass tension audit complete"
+    );
+    Ok(Some((frustrated_pairs, rep.mean_glial_tension, shielded)))
+}
+
+async fn audit_skill_niche_spin_frustration(
+    scope: &VisibilityScope,
+    cortex: &Arc<CerebroCortex>,
+) -> Result<Option<(usize, f32)>> {
+    use crate::{
+        activation::{
+            estimate_empirical_cone_mean, relax_spin_glass_subgraph, SpinEdge, SpinGlassParams,
+            SpinNodeInput,
+        },
+        config::EMBEDDING_DIM,
+    };
+
+    let procedures = cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .list_memories_scoped(
+            scope,
+            &ListFilter {
+                memory_type: Some(MemoryType::Procedural),
+                limit: 50,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if procedures.len() < 2 {
+        return Ok(None);
+    }
+
+    let ids: Vec<MemoryId> = procedures.iter().map(|n| n.id.clone()).collect();
+    let embs = cortex
+        .storage
+        .read()
+        .await
+        .sqlite
+        .get_embeddings_by_ids(&ids, EMBEDDING_DIM)
+        .await?;
+    let active: Vec<MemoryNode> = procedures
+        .into_iter()
+        .filter(|n| embs.contains_key(&n.id))
+        .collect();
+    if active.len() < 2 {
+        return Ok(None);
+    }
+
+    let tag_map = topical_tag_map(&active);
+    let mut pair_couplings: HashMap<(usize, usize), f32> = HashMap::new();
+    for members in tag_map.values() {
+        for i in 0..members.len() {
+            for j in (i + 1)..members.len() {
+                let (u, v) = if members[i] < members[j] {
+                    (members[i], members[j])
+                } else {
+                    (members[j], members[i])
+                };
+                let fit_u = competitive_fitness(&active[u]);
+                let fit_v = competitive_fitness(&active[v]);
+                let coupling = match (fit_u, fit_v) {
+                    (Some(fu), Some(fv)) if (fu - fv).abs() >= 0.25 => -0.75,
+                    _ => 0.45,
+                };
+                pair_couplings.insert((u, v), coupling);
+            }
+        }
+    }
+    if pair_couplings.is_empty() {
+        return Ok(None);
+    }
+
+    let inputs: Vec<SpinNodeInput<'_>> = active
+        .iter()
+        .map(|n| SpinNodeInput {
+            embedding: embs[&n.id].as_slice(),
+            salience: n.salience,
+        })
+        .collect();
+    let sample_slices: Vec<&[f32]> = inputs.iter().map(|i| i.embedding).collect();
+    let cone = cortex
+        .calibrated_hub_cone_mean_384()
+        .or_else(|| estimate_empirical_cone_mean(&sample_slices, EMBEDDING_DIM));
+
+    let mut edges: Vec<SpinEdge> = pair_couplings
+        .into_iter()
+        .map(|((u, v), coupling)| SpinEdge { u, v, coupling })
+        .collect();
+    edges.sort_by_key(|e| (e.u, e.v));
+
+    let Some(rep) = relax_spin_glass_subgraph(
+        &inputs,
+        &edges,
+        None,
+        cone.as_deref(),
+        SpinGlassParams {
+            ticks: 6,
+            mu: cortex.spinor_config.mu,
+            dt: cortex.spinor_config.dt,
+            ..SpinGlassParams::default()
+        },
+    ) else {
+        return Ok(None);
+    };
+
+    let thresh = cortex.spinor_config.frustration_threshold;
+    let frustrated_pairs = rep.bonds.iter().filter(|b| b.frustration > thresh).count();
+    Ok(Some((frustrated_pairs, rep.mean_glial_tension)))
+}
+
+async fn prioritize_episodes_by_spin_frustration(
+    episodes: &mut [serde_json::Value],
+    _scope: &VisibilityScope,
+    cortex: &Arc<CerebroCortex>,
+) {
+    use crate::{
+        activation::{
+            relax_spin_glass_subgraph, signed_link_coupling, SpinEdge, SpinGlassParams,
+            SpinNodeInput,
+        },
+        config::EMBEDDING_DIM,
+    };
+    use petgraph::visit::EdgeRef;
+
+    let cone = cortex.calibrated_hub_cone_mean_384();
+    let now = Utc::now();
+    let mut scores: Vec<(usize, f32)> = Vec::with_capacity(episodes.len());
+
+    for (ep_idx, ep) in episodes.iter().enumerate() {
+        let ep_id = ep["id"].as_str().unwrap_or("");
+        let Ok(mem_ids) = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_episode_memory_ids(ep_id)
+            .await
+        else {
+            scores.push((ep_idx, 0.0));
+            continue;
+        };
+        if mem_ids.len() < 2 {
+            scores.push((ep_idx, 0.0));
+            continue;
+        }
+        let Ok(embs) = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_embeddings_by_ids(&mem_ids, EMBEDDING_DIM)
+            .await
+        else {
+            scores.push((ep_idx, 0.0));
+            continue;
+        };
+        let ordered: Vec<MemoryId> = mem_ids
+            .into_iter()
+            .filter(|id| embs.contains_key(id))
+            .take(50)
+            .collect();
+        if ordered.len() < 2 {
+            scores.push((ep_idx, 0.0));
+            continue;
+        }
+        let idx_map: HashMap<MemoryId, usize> = ordered
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.clone(), i))
+            .collect();
+        let mut edges = Vec::new();
+        {
+            let storage = cortex.storage.read().await;
+            for (u, mid) in ordered.iter().enumerate() {
+                if let Some(&gidx) = storage.graph.index.get(mid) {
+                    for edge in storage
+                        .graph
+                        .graph
+                        .edges_directed(gidx, petgraph::Direction::Outgoing)
+                    {
+                        if let Some(tid) = storage.graph.graph.node_weight(edge.target()) {
+                            if let Some(&v) = idx_map.get(tid) {
+                                if u < v {
+                                    edges.push(SpinEdge {
+                                        u,
+                                        v,
+                                        coupling: signed_link_coupling(edge.weight(), now, 0.75),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let inputs: Vec<SpinNodeInput<'_>> = ordered
+            .iter()
+            .map(|id| SpinNodeInput {
+                embedding: embs[id].as_slice(),
+                salience: 0.6,
+            })
+            .collect();
+        let max_f = relax_spin_glass_subgraph(
+            &inputs,
+            &edges,
+            None,
+            cone.as_deref(),
+            SpinGlassParams {
+                ticks: 5,
+                ..SpinGlassParams::default()
+            },
+        )
+        .map(|r| r.bonds.iter().map(|b| b.frustration).fold(0.0f32, f32::max))
+        .unwrap_or(0.0);
+        scores.push((ep_idx, max_f));
+    }
+
+    let mut paired: Vec<(f32, serde_json::Value)> = scores
+        .into_iter()
+        .map(|(i, s)| (s, episodes[i].clone()))
+        .collect();
+    paired.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (dst, (_, val)) in episodes.iter_mut().zip(paired) {
+        *dst = val;
+    }
 }
 
 #[cfg(test)]
