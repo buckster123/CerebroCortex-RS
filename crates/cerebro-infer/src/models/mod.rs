@@ -7,6 +7,7 @@ pub mod broca_fsm;
 pub mod clip;
 pub mod mts_jepa;
 pub mod mts_spinor;
+pub mod striatum_trm;
 pub mod vl_jepa;
 pub mod wernicke;
 
@@ -45,6 +46,15 @@ pub use mts_spinor::{
     MtsSpinorState, MtsSpinorTickOutput, TwoKeyBtspVerdict, MTS_SPINOR_DIM, MTS_SPINOR_DMI_TAPS,
     MTS_SPINOR_F_MAX, MTS_SPINOR_HEADS, MTS_SPINOR_HEAD_DIM, MTS_SPINOR_LIFT_DIM,
     MTS_SPINOR_OUT_DIM, MTS_SPINOR_SPINS,
+};
+pub use striatum_trm::{
+    decode_planfsm_mode_a, ordered_tool_arg_positions, pool_span_boundary_reinforced,
+    StriatumArgSource, StriatumConfig, StriatumFidOutcome, StriatumMode, StriatumPlanOutcome,
+    StriatumSkeletonStep, StriatumTrace, StriatumTrm, STRIATUM_ACTIVE_SOURCES,
+    STRIATUM_ARG_HEAD_ROWS, STRIATUM_ARG_POSITIONS, STRIATUM_ARG_SRC_STRIDE, STRIATUM_DIM,
+    STRIATUM_FF_DIM, STRIATUM_GATE_UP_DIM, STRIATUM_LAYERS, STRIATUM_LIFT_EPS_SQ,
+    STRIATUM_OPCODE_HEAD_ROWS, STRIATUM_OPCODE_NOP, STRIATUM_SLOTS, STRIATUM_SLOT_MIX_DIM,
+    STRIATUM_SPINS, STRIATUM_YZ_DIM,
 };
 pub use vl_jepa::{VlJepaConfig, VlJepaOutput, VlJepaPredictor};
 pub use wernicke::{

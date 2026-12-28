@@ -231,7 +231,7 @@ impl BrocaArgSlot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ArgValueKind {
+pub(crate) enum ArgValueKind {
     ProseText,
     CompactText,
     EntityRef,
@@ -243,7 +243,7 @@ enum ArgValueKind {
 }
 
 impl BrocaArgSlot {
-    const fn value_kind(self) -> ArgValueKind {
+    pub(crate) const fn value_kind(self) -> ArgValueKind {
         match self {
             Self::Query | Self::Content | Self::Title => ArgValueKind::ProseText,
             Self::Tag | Self::FilePath | Self::Salience | Self::MaxLlmCalls | Self::Limit => {
@@ -1202,7 +1202,7 @@ pub struct ParsedBrocaOp {
 }
 
 #[derive(Debug, Clone)]
-enum RawSlotVal {
+pub(crate) enum RawSlotVal {
     Str(String),
     Bool(bool),
 }
@@ -1435,7 +1435,10 @@ fn parse_salience_f64(raw: Option<&str>, default: f64) -> f64 {
         .clamp(0.1, 1.0)
 }
 
-fn assemble_op_json(op_idx: usize, slots: &[Option<RawSlotVal>; BROCA_NUM_ARGS]) -> Value {
+pub(crate) fn assemble_op_json(
+    op_idx: usize,
+    slots: &[Option<RawSlotVal>; BROCA_NUM_ARGS],
+) -> Value {
     let get_s = |s: BrocaArgSlot| -> Option<&str> { slots[s as usize].as_ref()?.as_str() };
     let tool = BROCA_TOOL_NAMES[op_idx];
     let mut m = Map::new();
