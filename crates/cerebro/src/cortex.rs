@@ -201,6 +201,107 @@ impl CerebroCortex {
         None
     }
 
+    /// Bundle an episode's ordered step embeddings with split-subspace $SO(4)$ temporal precession
+    /// (`CHARTER.md` `D21`, `Slice SP2`) and persist `precession_vec_b64` in `episodes.metadata`.
+    pub async fn bundle_and_persist_episode_precession(
+        &self,
+        episode_id: &str,
+        scope: &VisibilityScope,
+    ) -> Result<Option<Vec<f32>>> {
+        use base64::Engine as _;
+
+        let storage = self.storage.read().await;
+        let Some(ep) = storage.sqlite.get_episode_raw(episode_id).await? else {
+            return Ok(None);
+        };
+
+        let mut ordered_ids: Vec<MemoryId> = ep
+            .get("steps")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|s| s.get("memory_id").and_then(|m| m.as_str()))
+                    .filter(|s| !s.is_empty())
+                    .map(|s| MemoryId(s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if ordered_ids.is_empty() {
+            if let Some(arr) = ep.get("memory_ids").and_then(|v| v.as_array()) {
+                ordered_ids = arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| MemoryId(s.to_string()))
+                    .collect();
+            }
+        }
+        if ordered_ids.is_empty() {
+            return Ok(None);
+        }
+
+        let mut unique_ids: Vec<MemoryId> = Vec::with_capacity(ordered_ids.len());
+        for id in &ordered_ids {
+            if !unique_ids.contains(id) {
+                unique_ids.push(id.clone());
+            }
+        }
+
+        let embs = storage
+            .sqlite
+            .get_embeddings_by_ids(&unique_ids, crate::config::EMBEDDING_DIM)
+            .await?;
+        if embs.is_empty() {
+            return Ok(None);
+        }
+
+        let mut saliences: HashMap<MemoryId, f32> = HashMap::with_capacity(unique_ids.len());
+        if let Ok(nodes) = storage.sqlite.get_memories_by_ids(&unique_ids, scope).await {
+            for nd in nodes {
+                saliences.insert(nd.id, nd.salience);
+            }
+        }
+
+        let step_refs: Vec<(&[f32], f32)> = ordered_ids
+            .iter()
+            .filter_map(|id| {
+                embs.get(id).map(|v| {
+                    let sal = saliences.get(id).copied().unwrap_or(0.5);
+                    (v.as_slice(), sal)
+                })
+            })
+            .collect();
+        if step_refs.is_empty() {
+            return Ok(None);
+        }
+
+        let cone = self.calibrated_hub_cone_mean_384();
+        let Some(bundled) = crate::jepa::bundle_episode(&step_refs, cone.as_deref()) else {
+            return Ok(None);
+        };
+
+        let mut raw_le = Vec::with_capacity(bundled.len() * 4);
+        for &f in &bundled {
+            raw_le.extend_from_slice(&f.to_le_bytes());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw_le);
+
+        let mut patch = serde_json::Map::new();
+        patch.insert("precession_v1".to_string(), serde_json::json!(true));
+        patch.insert(
+            "precession_steps".to_string(),
+            serde_json::json!(step_refs.len()),
+        );
+        patch.insert("precession_vec_b64".to_string(), serde_json::json!(b64));
+        storage
+            .sqlite
+            .merge_episode_metadata(episode_id, &patch)
+            .await?;
+
+        Ok(Some(bundled))
+    }
+
     async fn run_frontier_spread(
         &self,
         storage: &StorageCoordinator,
@@ -2289,4 +2390,147 @@ fn collect_visible_active_vertices(
         }
     }
     map.into_iter().collect()
+}
+
+#[cfg(test)]
+mod sp2_tests {
+    use super::*;
+    use base64::Engine as _;
+
+    #[tokio::test]
+    async fn bundle_and_persist_episode_precession_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            db_path: dir.path().join("sp2.db"),
+            embed_model: String::new(),
+            anthropic_key: None,
+        };
+        let spinor_cfg = crate::config::SpinorConfig {
+            precession: true,
+            ..crate::config::SpinorConfig::default()
+        };
+        let cortex = CerebroCortex::new(cfg)
+            .await
+            .unwrap()
+            .with_spinor_config(spinor_cfg);
+        let scope = VisibilityScope::global();
+
+        let node_a = cortex
+            .remember_with_visibility(
+                "Step A: compile Rust crate".to_string(),
+                Some(crate::types::MemoryType::Episodic),
+                None,
+                Some(0.8),
+                scope.clone(),
+                Some(crate::types::Visibility::Shared),
+            )
+            .await
+            .unwrap();
+        let node_b = cortex
+            .remember_with_visibility(
+                "Step B: deploy release binary".to_string(),
+                Some(crate::types::MemoryType::Episodic),
+                None,
+                Some(0.8),
+                scope.clone(),
+                Some(crate::types::Visibility::Shared),
+            )
+            .await
+            .unwrap();
+        let id_a = node_a.id.clone();
+        let id_b = node_b.id.clone();
+        let mut emb_a: Vec<f32> = (0..crate::config::EMBEDDING_DIM)
+            .map(|i| ((i as f32) * 0.13).sin())
+            .collect();
+        let mut emb_b: Vec<f32> = (0..crate::config::EMBEDDING_DIM)
+            .map(|i| ((i as f32) * 0.29 + 1.1).cos())
+            .collect();
+        let na: f32 = emb_a.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let nb: f32 = emb_b.iter().map(|x| x * x).sum::<f32>().sqrt();
+        for x in &mut emb_a {
+            *x /= na;
+        }
+        for x in &mut emb_b {
+            *x /= nb;
+        }
+
+        {
+            let storage = cortex.storage.read().await;
+            storage
+                .vector
+                .store_raw_embedding(&id_a, &emb_a)
+                .await
+                .unwrap();
+            storage
+                .vector
+                .store_raw_embedding(&id_b, &emb_b)
+                .await
+                .unwrap();
+            storage
+                .sqlite
+                .create_episode("ep-ab", Some("A then B"), None, None)
+                .await
+                .unwrap();
+            storage
+                .sqlite
+                .add_episode_step("ep-ab", 0, "first A", Some(&id_a.0))
+                .await
+                .unwrap();
+            storage
+                .sqlite
+                .add_episode_step("ep-ab", 1, "then B", Some(&id_b.0))
+                .await
+                .unwrap();
+            storage.sqlite.end_episode("ep-ab", None).await.unwrap();
+
+            storage
+                .sqlite
+                .create_episode("ep-ba", Some("B then A"), None, None)
+                .await
+                .unwrap();
+            storage
+                .sqlite
+                .add_episode_step("ep-ba", 0, "first B", Some(&id_b.0))
+                .await
+                .unwrap();
+            storage
+                .sqlite
+                .add_episode_step("ep-ba", 1, "then A", Some(&id_a.0))
+                .await
+                .unwrap();
+            storage.sqlite.end_episode("ep-ba", None).await.unwrap();
+        }
+
+        let z_ab = cortex
+            .bundle_and_persist_episode_precession("ep-ab", &scope)
+            .await
+            .unwrap()
+            .expect("bundled ep-ab");
+        let z_ba = cortex
+            .bundle_and_persist_episode_precession("ep-ba", &scope)
+            .await
+            .unwrap()
+            .expect("bundled ep-ba");
+
+        let cos = crate::storage::vector::cosine(&z_ab, &z_ba);
+        assert!(
+            cos < 0.86,
+            "expected persisted AB vs BA cosine < 0.86, got {cos}"
+        );
+
+        let storage = cortex.storage.read().await;
+        let ep_raw = storage
+            .sqlite
+            .get_episode_raw("ep-ab")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ep_raw["metadata"]["precession_v1"], true);
+        assert_eq!(ep_raw["metadata"]["precession_steps"], 2);
+        let b64 = ep_raw["metadata"]["precession_vec_b64"].as_str().unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        assert_eq!(bytes.len(), crate::config::EMBEDDING_DIM * 4);
+    }
 }

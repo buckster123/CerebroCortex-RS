@@ -2,6 +2,7 @@ pub mod cerebellum_mlp;
 pub mod codec;
 pub mod loss;
 pub mod mlp;
+pub mod precession;
 pub mod procrustes;
 pub mod sigreg;
 pub mod sinkhorn;
@@ -20,6 +21,11 @@ pub use loss::{
 };
 pub use mlp::{
     clip_grad_norm_in_place, AdamW, ForwardCache, MicroJepaPredictor, ARCH_VERSION_ASSOCIATIVE,
+};
+pub use precession::{
+    bundle_episode, precess, precess_tail_in_place, probe_at_step, quat_left_mul,
+    relative_order_score, PRECESSION_BLOCKS, PRECESSION_DIM, STATIC_SUBSPACE_DIM,
+    TAIL_SUBSPACE_DIM,
 };
 pub use procrustes::{
     center_and_unit_norm, compute_modality_mean, evaluate_bridge_cosine,

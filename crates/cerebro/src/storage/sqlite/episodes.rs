@@ -87,6 +87,40 @@ impl SqliteStore {
         )? > 0)
     }
 
+    /// Merge additive JSON key/value metadata into `episodes.metadata` (`SP2`, zero-DDL `D21`).
+    pub async fn merge_episode_metadata(
+        &self,
+        episode_id: &str,
+        patch: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<bool> {
+        if patch.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.conn.lock().await;
+        let current_raw: Option<String> = match conn.query_row(
+            "SELECT metadata FROM episodes WHERE id = ?1",
+            params![episode_id],
+            |r| r.get(0),
+        ) {
+            Ok(s) => Some(s),
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let mut obj = current_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        for (k, v) in patch {
+            obj.insert(k.clone(), v.clone());
+        }
+        let updated = serde_json::Value::Object(obj).to_string();
+        Ok(conn.execute(
+            "UPDATE episodes SET metadata = ?1 WHERE id = ?2",
+            params![updated, episode_id],
+        )? > 0)
+    }
+
     /// Auto-close stale open episodes whose `started_at` is older than `max_age_hours`.
     pub async fn close_stale_episodes(&self, max_age_hours: i64) -> Result<usize> {
         let cutoff = (Utc::now() - chrono::Duration::hours(max_age_hours)).to_rfc3339();

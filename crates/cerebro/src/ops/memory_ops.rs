@@ -1000,6 +1000,12 @@ pub(super) async fn try_route(
                 .sqlite
                 .end_episode(episode_id, summary)
                 .await?;
+            if ended && brain.spinor_config.precession {
+                let scope = agent_scope(args);
+                let _ = brain
+                    .bundle_and_persist_episode_precession(episode_id, &scope)
+                    .await;
+            }
             Ok(json!({ "ended": ended, "episode_id": episode_id }))
         }
         .await,

@@ -633,6 +633,14 @@ async fn episode_end(
         .end_episode(&episode_id, req.summary.as_deref())
         .await?;
     if ok {
+        if brain.spinor_config.precession {
+            let _ = brain
+                .bundle_and_persist_episode_precession(
+                    &episode_id,
+                    &cerebro::types::VisibilityScope::global(),
+                )
+                .await;
+        }
         audit(&brain, None, "episode_end", Some(&episode_id), None).await;
     }
     Ok(Json(json!({ "ended": ok })))
