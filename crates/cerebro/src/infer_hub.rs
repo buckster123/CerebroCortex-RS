@@ -544,6 +544,82 @@ pub async fn load_optional_mts_jepa_encoder() -> Result<Option<MtsJepaEncoder>> 
     Ok(Some(enc))
 }
 
+/// Discover and load an optional `MtsSpinorEncoder` (`CEREBRO_MTS_SPINOR_PATH` or
+/// `<cache_root>/mts-spinor-v1/model.{q8.}safetensors`, falling back to `deterministic_default`
+/// when `CEREBRO_MTS_SPINOR=true`, `Slice SP4`, `D21`).
+pub async fn load_optional_mts_spinor_encoder() -> Result<cerebro_infer::MtsSpinorEncoder> {
+    use cerebro_infer::{MtsSpinorConfig, MtsSpinorEncoder};
+
+    let root = model_cache_root();
+    let subdir = root.join("mts-spinor-v1");
+    let explicit = std::env::var("CEREBRO_MTS_SPINOR_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let precision = PrecisionMode::from_env();
+    let q8_cand = subdir.join("model.q8.safetensors");
+    let raw_cands = [
+        subdir.join("model.safetensors"),
+        root.join("mts_spinor_v1.safetensors"),
+    ];
+    let hf_snaps = discover_cerebro_models_subdir(&subdir, "mts-spinor-v1");
+
+    let resolved_opt = if let Some(exp) = explicit {
+        if !exp.is_file() {
+            return Err(anyhow!(
+                "CEREBRO_MTS_SPINOR_PATH does not exist: {}",
+                exp.display()
+            ));
+        }
+        Some(exp)
+    } else if precision == PrecisionMode::Q8_0 && q8_cand.is_file() {
+        Some(q8_cand)
+    } else if precision == PrecisionMode::Q8_0
+        && find_file_in_dirs(&hf_snaps, "model.q8.safetensors").is_some()
+    {
+        find_file_in_dirs(&hf_snaps, "model.q8.safetensors")
+    } else if let Some(raw_src) = raw_cands.into_iter().find(|p| p.is_file()) {
+        if precision == PrecisionMode::Q8_0 {
+            std::fs::create_dir_all(&subdir)?;
+            let src_cl = raw_src.clone();
+            let dst_cl = q8_cand.clone();
+            tokio::task::spawn_blocking(move || pack_safetensors_file_to_q8(&src_cl, &dst_cl))
+                .await
+                .context("MTS-Spinor Q8 packer join failed")?
+                .context("packing MTS-Spinor model.q8.safetensors")?;
+            Some(q8_cand)
+        } else {
+            Some(raw_src)
+        }
+    } else {
+        None
+    };
+
+    tokio::task::spawn_blocking(move || -> Result<MtsSpinorEncoder> {
+        if let Some(path) = resolved_opt {
+            let weights = MmapWeights::open(&path)?;
+            let cfg_cand = path
+                .parent()
+                .map(|p| p.join("config.json"))
+                .filter(|p| p.is_file());
+            let cfg = if let Some(cp) = cfg_cand {
+                MtsSpinorConfig::from_json_bytes(&std::fs::read(cp)?).unwrap_or_default()
+            } else {
+                MtsSpinorConfig::from_weights_metadata(&weights).unwrap_or_default()
+            };
+            Ok(MtsSpinorEncoder::new(weights, cfg)?)
+        } else {
+            Ok(MtsSpinorEncoder::deterministic_default(
+                MtsSpinorConfig::default(),
+            )?)
+        }
+    })
+    .await
+    .context("MTS-Spinor encoder init join failed")?
+}
+
 /// Discover and load an optional local `WernickeRouter` (`CEREBRO_WERNICKE_PATH`,
 /// `<cache_root>/wernicke-v1/model.{q8.}safetensors`, or `buckmazzta/cerebro-models`, `Slice B1`, `D20`).
 pub async fn load_optional_wernicke_router() -> Result<Option<WernickeRouter>> {

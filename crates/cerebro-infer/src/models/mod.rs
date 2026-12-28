@@ -6,6 +6,7 @@ pub mod broca;
 pub mod broca_fsm;
 pub mod clip;
 pub mod mts_jepa;
+pub mod mts_spinor;
 pub mod vl_jepa;
 pub mod wernicke;
 
@@ -38,6 +39,12 @@ pub use clip::{
 pub use mts_jepa::{
     extract_revin_multiscale_patches, ChannelVitals, MtsJepaConfig, MtsJepaEncoder, MtsJepaOutput,
     MtsWindow, MTS_PATCH_DIM, MTS_TOKENS_PER_CHANNEL, MTS_WINDOW_LEN,
+};
+pub use mts_spinor::{
+    classify_two_key_btsp, map_somatic_channel_slots, MtsSpinorConfig, MtsSpinorEncoder,
+    MtsSpinorState, MtsSpinorTickOutput, TwoKeyBtspVerdict, MTS_SPINOR_DIM, MTS_SPINOR_DMI_TAPS,
+    MTS_SPINOR_F_MAX, MTS_SPINOR_HEADS, MTS_SPINOR_HEAD_DIM, MTS_SPINOR_LIFT_DIM,
+    MTS_SPINOR_OUT_DIM, MTS_SPINOR_SPINS,
 };
 pub use vl_jepa::{VlJepaConfig, VlJepaOutput, VlJepaPredictor};
 pub use wernicke::{

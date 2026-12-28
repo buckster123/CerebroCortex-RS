@@ -933,6 +933,36 @@ static MTS_JEPA_ENCODER: tokio::sync::OnceCell<Option<cerebro_infer::MtsJepaEnco
     tokio::sync::OnceCell::const_new();
 
 #[cfg(feature = "embeddings")]
+static MTS_SPINOR_ENCODER: tokio::sync::OnceCell<Option<cerebro_infer::MtsSpinorEncoder>> =
+    tokio::sync::OnceCell::const_new();
+
+#[cfg(feature = "embeddings")]
+type SomaticSpinorEntry = (cerebro_infer::MtsSpinorState, Option<Vec<f32>>);
+
+#[cfg(feature = "embeddings")]
+static MTS_SPINOR_STATES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, SomaticSpinorEntry>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(feature = "embeddings")]
+async fn optional_mts_spinor() -> Option<cerebro_infer::MtsSpinorEncoder> {
+    MTS_SPINOR_ENCODER
+        .get_or_init(|| async {
+            match crate::infer_hub::load_optional_mts_spinor_encoder().await {
+                Ok(enc) => Some(enc),
+                Err(e) => {
+                    tracing::warn!(
+                        "MTS-Spinor init failed ({e}) — falling back to MTS-JEPA / somatic digest"
+                    );
+                    None
+                }
+            }
+        })
+        .await
+        .clone()
+}
+
+#[cfg(feature = "embeddings")]
 async fn optional_audio_jepa() -> Option<cerebro_infer::AudioJepaEncoder> {
     AUDIO_JEPA_ENCODER
         .get_or_init(|| async {
@@ -1106,7 +1136,20 @@ async fn ingest_telemetry(
     let file_label = report.file.clone();
 
     #[cfg(feature = "embeddings")]
-    let (summary, peak_z, neural_vec) = {
+    struct SomaticSpinorDiag {
+        verdict: cerebro_infer::TwoKeyBtspVerdict,
+        d_cos: f32,
+        z_glial: f32,
+        glial_tension: f32,
+    }
+
+    #[cfg(feature = "embeddings")]
+    let (summary, peak_z, neural_vec, spinor_diag): (
+        String,
+        f32,
+        Option<Vec<f32>>,
+        Option<SomaticSpinorDiag>,
+    ) = {
         let win = match cerebro_infer::MtsWindow::parse_str(&text) {
             Ok(w) => w,
             Err(e) => {
@@ -1116,15 +1159,136 @@ async fn ingest_telemetry(
         };
         let summary = win.format_summary(&file_label);
         let peak_z = win.peak_abs_z;
-        let neural_vec = if let Some(enc) = optional_mts_jepa().await {
-            tokio::task::spawn_blocking(move || enc.encode_window(&win).map(|o| o.cls_256))
+
+        if cortex.spinor_config.mts_spinor {
+            if let Some(spinor_enc) = optional_mts_spinor().await {
+                let inst_key = std::sync::Arc::as_ptr(&cortex.storage) as usize;
+                let stream_key = format!(
+                    "{inst_key:x}::{}",
+                    win.node_id.as_deref().unwrap_or("default_node")
+                );
+                let soma_bridge = cortex.jepa_snapshot().soma_bridge.clone();
+                let (cls_256, diag) = tokio::task::spawn_blocking(move || {
+                    let map_mtx = MTS_SPINOR_STATES
+                        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+                    let (mut st, mut nom_hub_opt) = map_mtx
+                        .lock()
+                        .expect("mts_spinor state map poisoned")
+                        .get(&stream_key)
+                        .cloned()
+                        .unwrap_or_else(|| (cerebro_infer::MtsSpinorState::new(), None));
+
+                    let ticks = spinor_enc.stream_window(&mut st, &win);
+                    let Some(last_tick) = ticks.last().cloned() else {
+                        return (
+                            None,
+                            SomaticSpinorDiag {
+                                verdict: cerebro_infer::TwoKeyBtspVerdict::Nominal,
+                                d_cos: 1.0,
+                                z_glial: 0.0,
+                                glial_tension: 0.0,
+                            },
+                        );
+                    };
+
+                    // Aggregate peak Glial z-score and minimum directional cosine across the burst
+                    let mut max_z = last_tick.z_glial;
+                    let mut min_d_cos = last_tick.d_cos_somatic;
+                    let mut peak_tension = last_tick.glial_tension;
+                    for tk in &ticks {
+                        if tk.z_glial > max_z {
+                            max_z = tk.z_glial;
+                            peak_tension = tk.glial_tension;
+                        }
+                        let step_d_cos = if let Some(ref sb) = soma_bridge {
+                            if sb.bridge.in_dim == tk.cls_256.len() {
+                                let p_hub = sb.bridge.project_to_hub(&tk.cls_256);
+                                match nom_hub_opt {
+                                    Some(ref nh) => crate::storage::vector::cosine(&p_hub, nh),
+                                    None => 1.0,
+                                }
+                            } else {
+                                tk.d_cos_somatic
+                            }
+                        } else {
+                            tk.d_cos_somatic
+                        };
+                        if step_d_cos < min_d_cos {
+                            min_d_cos = step_d_cos;
+                        }
+                    }
+
+                    let warmed = (st.nominal_count as usize) >= spinor_enc.config().warmup_ticks;
+                    let verdict = if warmed {
+                        cerebro_infer::classify_two_key_btsp(min_d_cos, max_z)
+                    } else {
+                        cerebro_infer::TwoKeyBtspVerdict::Nominal
+                    };
+
+                    if verdict == cerebro_infer::TwoKeyBtspVerdict::Nominal {
+                        if let Some(ref sb) = soma_bridge {
+                            if sb.bridge.in_dim == last_tick.cls_256.len() {
+                                let p_hub = sb.bridge.project_to_hub(&last_tick.cls_256);
+                                nom_hub_opt = Some(match nom_hub_opt {
+                                    None => p_hub,
+                                    Some(mut prev) => {
+                                        let a = spinor_enc.config().glial_ema_alpha;
+                                        let mut norm2 = 0.0f32;
+                                        for (p, &cur) in prev.iter_mut().zip(p_hub.iter()) {
+                                            *p = (1.0 - a) * (*p) + a * cur;
+                                            norm2 += (*p) * (*p);
+                                        }
+                                        let n = norm2.sqrt().max(1e-8);
+                                        for p in &mut prev {
+                                            *p /= n;
+                                        }
+                                        prev
+                                    }
+                                });
+                            }
+                        }
+                    }
+
+                    map_mtx
+                        .lock()
+                        .expect("mts_spinor state map poisoned")
+                        .insert(stream_key, (st, nom_hub_opt));
+
+                    (
+                        Some(last_tick.cls_256),
+                        SomaticSpinorDiag {
+                            verdict,
+                            d_cos: min_d_cos,
+                            z_glial: max_z,
+                            glial_tension: peak_tension,
+                        },
+                    )
+                })
                 .await
-                .ok()
-                .and_then(|r| r.ok())
+                .unwrap_or((
+                    None,
+                    SomaticSpinorDiag {
+                        verdict: cerebro_infer::TwoKeyBtspVerdict::Nominal,
+                        d_cos: 1.0,
+                        z_glial: 0.0,
+                        glial_tension: 0.0,
+                    },
+                ));
+                (summary, peak_z, cls_256, Some(diag))
+            } else {
+                (summary, peak_z, None, None)
+            }
         } else {
-            None
-        };
-        (summary, peak_z, neural_vec)
+            let neural_vec = if let Some(enc) = optional_mts_jepa().await {
+                tokio::task::spawn_blocking(move || enc.encode_window(&win).map(|o| o.cls_256))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+            } else {
+                None
+            };
+            (summary, peak_z, neural_vec, None)
+        }
     };
 
     #[cfg(not(feature = "embeddings"))]
@@ -1149,10 +1313,56 @@ async fn ingest_telemetry(
             tags.push(tag.to_string());
         }
     }
-    let is_hazard = peak_z >= cortex.l5_config.btsp_surprise_z;
-    if is_hazard && !tags.iter().any(|t| t == "somatic_hazard") {
-        tags.push("somatic_hazard".to_string());
-    }
+
+    #[cfg(feature = "embeddings")]
+    let is_hazard = if let Some(ref sd) = spinor_diag {
+        match sd.verdict {
+            cerebro_infer::TwoKeyBtspVerdict::AcuteBtsp => {
+                if !tags.iter().any(|t| t == "somatic_hazard") {
+                    tags.push("somatic_hazard".to_string());
+                }
+                true
+            }
+            cerebro_infer::TwoKeyBtspVerdict::SilentDrift => {
+                tracing::info!(
+                    d_cos = sd.d_cos,
+                    z_glial = sd.z_glial,
+                    "mts-spinor-v1 silent somatic regime drift (working-layer update, no emergency BTSP)"
+                );
+                if !tags.iter().any(|t| t == "somatic_drift") {
+                    tags.push("somatic_drift".to_string());
+                }
+                false
+            }
+            cerebro_infer::TwoKeyBtspVerdict::SensorSpike => {
+                tracing::warn!(
+                    d_cos = sd.d_cos,
+                    z_glial = sd.z_glial,
+                    "mts-spinor-v1 transient somatic shock / sensor spike quarantined from baseline"
+                );
+                if !tags.iter().any(|t| t == "somatic_sensor_spike") {
+                    tags.push("somatic_sensor_spike".to_string());
+                }
+                false
+            }
+            cerebro_infer::TwoKeyBtspVerdict::Nominal => false,
+        }
+    } else {
+        let h = peak_z >= cortex.l5_config.btsp_surprise_z;
+        if h && !tags.iter().any(|t| t == "somatic_hazard") {
+            tags.push("somatic_hazard".to_string());
+        }
+        h
+    };
+
+    #[cfg(not(feature = "embeddings"))]
+    let is_hazard = {
+        let h = peak_z >= cortex.l5_config.btsp_surprise_z;
+        if h && !tags.iter().any(|t| t == "somatic_hazard") {
+            tags.push("somatic_hazard".to_string());
+        }
+        h
+    };
 
     match cortex
         .remember(
@@ -1189,9 +1399,38 @@ async fn ingest_telemetry(
                 }
             }
 
-            // Somatic BTSP hazard consolidation (`L3` + `P3`, `D16`/`D19`):
-            // acute sensor anomalies (`peak_z >= btsp_surprise_z`) trigger one-shot Trial-1
-            // LongTerm + 3.5x FSRS plateau consolidation so colony health hazards surface in PT directives!
+            #[cfg(feature = "embeddings")]
+            if let Some(ref sd) = spinor_diag {
+                if !node.metadata.is_object() {
+                    node.metadata = serde_json::json!({});
+                }
+                if let Some(obj) = node.metadata.as_object_mut() {
+                    obj.insert("soma_engine".into(), serde_json::json!("mts_spinor_v1"));
+                    obj.insert("soma_verdict".into(), serde_json::json!(sd.verdict));
+                    obj.insert("soma_d_cos".into(), serde_json::json!(sd.d_cos));
+                    obj.insert("soma_z_glial".into(), serde_json::json!(sd.z_glial));
+                    obj.insert(
+                        "soma_glial_tension".into(),
+                        serde_json::json!(sd.glial_tension),
+                    );
+                    match sd.verdict {
+                        cerebro_infer::TwoKeyBtspVerdict::SilentDrift => {
+                            obj.insert("l5_plasticity".into(), serde_json::json!("silent_drift"));
+                        }
+                        cerebro_infer::TwoKeyBtspVerdict::SensorSpike => {
+                            obj.insert(
+                                "l5_plasticity".into(),
+                                serde_json::json!("sensor_spike_quarantined"),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // Somatic BTSP hazard consolidation (`L3` + `P3` + `SP4`, `D16`/`D19`/`D21`):
+            // acute sensor anomalies (`peak_z >= btsp_surprise_z` or Two-Key `d_cos < 0.15 && z_glial > 3.0`)
+            // trigger one-shot Trial-1 LongTerm + 3.5x FSRS plateau consolidation!
             if cortex.l5_config.enabled && is_hazard {
                 node.layer = crate::types::MemoryLayer::LongTerm;
                 node.salience = node.salience.max(0.85);
@@ -1202,9 +1441,26 @@ async fn ingest_telemetry(
                     node.metadata = serde_json::json!({});
                 }
                 if let Some(obj) = node.metadata.as_object_mut() {
-                    obj.insert("l5_plasticity".into(), serde_json::json!("btsp_plateau"));
+                    #[cfg(feature = "embeddings")]
+                    let mode_label = if spinor_diag.is_some() {
+                        "btsp_two_key_plateau"
+                    } else {
+                        "btsp_plateau"
+                    };
+                    #[cfg(not(feature = "embeddings"))]
+                    let mode_label = "btsp_plateau";
+                    obj.insert("l5_plasticity".into(), serde_json::json!(mode_label));
                     obj.insert("soma_peak_z".into(), serde_json::json!(peak_z));
                 }
+            }
+
+            #[cfg(feature = "embeddings")]
+            let should_persist_meta =
+                (cortex.l5_config.enabled && is_hazard) || spinor_diag.is_some();
+            #[cfg(not(feature = "embeddings"))]
+            let should_persist_meta = cortex.l5_config.enabled && is_hazard;
+
+            if should_persist_meta {
                 let _ = cortex
                     .storage
                     .read()
@@ -1425,6 +1681,65 @@ mod tests {
         assert!(
             text.contains("cerebro ingestion test page"),
             "extracted text must round-trip, got: {text:?}"
+        );
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[tokio::test]
+    async fn mts_spinor_ingest_persists_soma_embedding_and_two_key_metadata() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg = crate::config::Config {
+            db_path: dir.path().join("sp4.db"),
+            anthropic_key: None,
+            embed_model: String::new(),
+        };
+        let spinor_cfg = crate::config::SpinorConfig {
+            mts_spinor: true,
+            ..crate::config::SpinorConfig::default()
+        };
+        let mut cortex = crate::CerebroCortex::new(cfg)
+            .await
+            .unwrap()
+            .with_spinor_config(spinor_cfg);
+        cortex.l5_config.enabled = true;
+
+        let mts_path = dir.path().join("robot.mts.json");
+        let mut series_a: Vec<f32> = (0..20).map(|t| ((t as f32) * 0.25).sin() * 0.4).collect();
+        let mut series_b: Vec<f32> = (0..20).map(|t| ((t as f32) * 0.35).cos() * 0.4).collect();
+        // Inject sharp cross-channel shock at tail
+        for t in 20..26 {
+            series_a.push(((t as f32) * 1.7).sin() * 14.0 - 9.0);
+            series_b.push(((t as f32) * 2.1).cos() * -14.0 + 11.0);
+        }
+        let payload = serde_json::json!({
+            "node_id": "unit-robot-sp4",
+            "channels": {
+                "cpu_load": series_a,
+                "mujoco_torso_pitch": series_b,
+            }
+        });
+        std::fs::write(&mts_path, payload.to_string()).unwrap();
+
+        let scope = VisibilityScope::global();
+        let rep = ingest_file(&cortex, &mts_path, vec![], scope.clone())
+            .await
+            .unwrap();
+        assert_eq!(rep.memories_imported, 1, "errors: {:?}", rep.errors);
+        let mid = crate::types::MemoryId(rep.memory_ids[0].clone());
+        let stored = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_memory(&mid, &scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.metadata["soma_engine"], "mts_spinor_v1");
+        assert!(
+            stored.metadata["soma_z_glial"].as_f64().unwrap_or(0.0) > 3.0,
+            "expected shock z_glial > 3.0, got {:?}",
+            stored.metadata
         );
     }
 }
