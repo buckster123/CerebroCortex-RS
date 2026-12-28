@@ -593,6 +593,24 @@ pub async fn load_optional_mts_spinor_encoder() -> Result<cerebro_infer::MtsSpin
         } else {
             Some(raw_src)
         }
+    } else if precision == PrecisionMode::Q8_0 && auto_fetch_cerebro_models_enabled() {
+        std::fs::create_dir_all(&subdir)?;
+        let _ = download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/mts-spinor-v1/foundry_meta.json"),
+            &subdir.join("foundry_meta.json"),
+        )
+        .await;
+        let _ = download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/mts-spinor-v1/config.json"),
+            &subdir.join("config.json"),
+        )
+        .await;
+        download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/mts-spinor-v1/model.q8.safetensors"),
+            &q8_cand,
+        )
+        .await?;
+        Some(q8_cand)
     } else {
         None
     };
@@ -878,6 +896,11 @@ pub async fn load_optional_striatum_trm() -> Result<Option<cerebro_infer::Striat
         let _ = download_file_atomic(
             &format!("{HF_CEREBRO_MODELS_BASE}/striatum-trm-v1/foundry_meta.json"),
             &subdir.join("foundry_meta.json"),
+        )
+        .await;
+        let _ = download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/striatum-trm-v1/config.json"),
+            &subdir.join("config.json"),
         )
         .await;
         download_file_atomic(

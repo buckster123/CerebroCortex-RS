@@ -13,7 +13,7 @@ CerebroCortex is a brain-analogous AI memory system. It models six memory types 
 - **ACT-R base-level activation** — `B(t) = ln(Σ t_k^{-d})` (deterministic recency + frequency decay) mapped through a logistic retrieval probability `P(A) = sigmoid((A - τ) / s)`
 - **FSRS retrievability** — `R(t, S) = (1 + t / 9S)^{-1}` — spaced-repetition power-law forgetting curve
 - **Spreading activation** — Collins & Loftus undirected 2-hop BFS (`0.6` decay/hop, 50-new-node growth cap, `0.05` threshold)
-- **9 brain-region engines** + **`cerebro-infer` pure-Rust `Separated Q8_0` SIMD / Vulkan UMA / Blackwell CUDA inference substrate (`D18`, `D19`)** (`BgeSmallEncoder`, multi-width Matryoshka `BertJepaEncoder`, `ClipVitB32Encoder` `512d`/`1536d`, `VlJepaPredictor`, `AudioJepaEncoder`, `MtsJepaEncoder`) + **`jepa` pure-Rust Micro-JEPA & Platonic Stiefel hub** (`associative_v1`, `cerebellum_v1`, closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT `arch_version = 4` bridges `vision_bridge_v1`, `audio_bridge_v1`, `soma_bridge_v1` + Epps–Pulley `SIGReg`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **pure-Rust directed flag-complex & cavity topology (`topology/`, `D17`, Nano-tier enabled)** + **9-format `ingest`** & **`vision`** omni-modal pipelines
+- **9 brain-region engines** + **`cerebro-infer` pure-Rust `Separated Q8_0` SIMD / Vulkan UMA / Blackwell CUDA inference substrate (`D18`, `D19`, `D20`, `D21`)** (`BgeSmallEncoder`, multi-width Matryoshka `BertJepaEncoder`, `ClipVitB32Encoder` `512d`/`1536d`, `VlJepaPredictor`, `AudioJepaEncoder`, `MtsJepaEncoder`, `MtsSpinorEncoder`, `WernickeRouter`, `StriatumTrm`, `BrocaFidDecoder`) + **`jepa` pure-Rust Micro-JEPA & Platonic Stiefel hub** (`associative_v1`, `cerebellum_v1`, closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT `arch_version = 4` bridges `vision_bridge_v1`, `audio_bridge_v1`, `soma_bridge_v1` + Epps–Pulley `SIGReg`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **pure-Rust directed flag-complex & cavity topology (`topology/`, `D17`, Nano-tier enabled)** + **opt-in $(S^2)^C$ / $\tilde{S}^{383}$ / $SO(4)$ Spinor-Cybernetics (`D21`)** + **9-format `ingest`** & **`vision`** omni-modal pipelines
 - **8-phase dream engine** — memory consolidation, Micro-JEPA training, nascent-spine turnover, adaptive hyper-associative offline REM latent rollouts, & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
 - **Lucida dual-observatory** — 5-lens Canvas2D web UI (`ui-web/`, embedded in `cerebro-api`) + native Slint mirror (`ui-slint/`, binary `cerebro-ui`)
 
@@ -64,29 +64,32 @@ CerebroCortex-RS/
 ├── Cargo.lock                        # Committed for reproducible x86_64 & Pi 5 builds
 ├── GEMINI.md                         # Primary agent & developer operating charter
 ├── ARCHITECTURE.md                   # This file
-├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4, P0..P4)
+├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4, P0..P4, B0..B5, SP1..SP5d)
 ├── CONTRIBUTING.md                   # PR & contribution guide
 ├── LICENSE                           # MIT (core crates; see ui-slint/README.md for Slint binary terms)
 ├── docs/
-│   ├── CHARTER.md                    # Binding decisions D1-D19
+│   ├── CHARTER.md                    # Binding decisions D1-D21
 │   ├── gotchas.md                    # Failure-earned sharp-edges ledger
 │   ├── UI-DESIGN.md                  # Lucida 5-lens observatory charter & field notes
 │   ├── MAKEOVER_REVIEW_AND_JEPA_PLAN.md
+│   ├── spinor-trm/                   # GROUNDING_CONTRACT.md for D21 Spinor-Cybernetics & striatum-trm-v1
+│   ├── language-center/              # RFC-BROCA-00..02 Onboard Wernicke-1.5M + Broca-32M FiD & --profile=slm
 │   ├── platonic/                     # RFC-PLATONIC-00..02 Stiefel Procrustes, somatic columns & CUDA Foundry
 │   ├── jepa/                         # Locked Micro-JEPA GROUNDING_MAP.md contract
 │   ├── reviews/                      # Adversarially verified codebase audits
 │   ├── archive/                      # Historical bootstrap & backport ledgers
 │   └── ideas/                        # Topology findings & RFC-JEPA-00..04 specs
 ├── crates/
-│   ├── cerebro-infer/                # Pure-Rust inference substrate (MIT, D18/D19) — zero ort-sys / tokenizers / OpenSSL
+│   ├── cerebro-infer/                # Pure-Rust inference substrate (MIT, D18-D21) — zero ort-sys / tokenizers / OpenSSL
 │   │   ├── src/
-│   │   │   ├── lib.rs                # PrecisionMode, InferError, public encoder/GPU exports
+│   │   │   ├── lib.rs                # PrecisionMode, InferError, public encoder/SLM/spinor/GPU exports
 │   │   │   ├── pack.rs               # 64-byte-aligned Separated Q8_0 / F16 .safetensors packer (__metadata__ preserved)
 │   │   │   ├── arena.rs              # 4-slot ScratchArena pool (zero per-call heap churn)
-│   │   │   ├── tokenizer/            # Pure-Rust WordPieceTokenizer (BERT/BGE) & ClipBpeTokenizer (OpenAI CLIP)
-│   │   │   ├── kernels/              # AVX512_VNNI VPDPBUSD, AVX2+FMA, ARM64 NEON vdotq_s32, scalar, flash_attention_cpu<32/64>
+│   │   │   ├── spinor.rs             # 3D R_Cayley BAOAB, Glial ball squash & AdaptiveSpinorBlock (SP3)
+│   │   │   ├── tokenizer/            # Pure-Rust WordPieceTokenizer (UTF-8 byte offsets) & ClipBpeTokenizer
+│   │   │   ├── kernels/              # AVX512_VNNI VPDPBUSD, AVX2+FMA, ARM64 NEON sdot, scalar, (S^2)^C W8A8, flash_attention_cpu
 │   │   │   ├── gpu/                  # Opt-in CubeCL 0.12 CUDA & Vulkan backends, runtime libcuda dlopen, discrete/UMA DispatchPolicy
-│   │   │   └── models/               # BgeSmallEncoder (I1), BertJepaEncoder (P1), ClipVitB32Encoder (I2/P1), VlJepaPredictor (I4), AudioJepaEncoder & MtsJepaEncoder (P3)
+│   │   │   └── models/               # BgeSmall, BertJepa, ClipVitB32, VlJepa, AudioJepa, MtsJepa, MtsSpinor, Wernicke, Broca, StriatumTrm
 │   │   └── benches/
 │   │       └── bge_bench.rs          # Criterion Separated Q8_0 SIMD benchmarks
 │   ├── cerebro/                      # Library — cognitive core (MIT)
@@ -273,5 +276,5 @@ All five `D21` bounded-manifold extensions default to `false` in `SpinorConfig` 
 1. **Cone-Centered $\tilde{S}^{383}$ Spin-Glass Spreading & Dream Tension (`SP1`, `CEREBRO_SPINOR_SPREADING`, `CEREBRO_SPINOR_DREAM_TENSION`):** Riemannian `BAOAB` geodesic relaxation (`activation/spin_glass.rs`) with $C^1$ half-space orthogonal repulsion on `LinkType::Contradicts` / rival procedures, post-settlement net-flux Lucida `TraceEvent`s, and `$0`/LLM Dream bond-frustration sensing.
 2. **Split-Subspace $SO(4)$ Temporal Precession (`SP2`, `CEREBRO_SPINOR_PRECESSION`):** Keeps leading `0..288` in raw uncentered BGE coordinates ($\sqrt{0.75}$ energy) while cone-centering and rotating `288..384` ($\sqrt{0.25}$ energy) across `24` Two-Band 4D unit-quaternion blocks (`jepa/precession.rs`), persisting `precession_vec_b64` in `episodes.metadata` and guarding Dream Phase-2 (`0.86`) against false merges of causally reversed procedures.
 3. **Zero-Reduction $(S^2)^C$ `W8A8` 4-Backend SIMD & `R_Cayley` `BAOAB` (`SP3`, `crates/cerebro-infer/src/spinor.rs`):** Constant activation scale $s_a = 1/127$ (`0` `absmax` scans, `0-ULP` `i32` parity across `Avx512Vnni` `VPDPBUSD`, saturation-safe `Avx2Fma`, inline-`asm!` `ArmNeonDot` `sdot`, and `Scalar`), including 16-slot L1D-tiled `gemm_s2_q8_l16` and zero-allocation `AdaptiveSpinorBlock`.
-4. **Schema-Agnostic `F_MAX = 64` Streaming Somatic Organ (`SP4`, `CEREBRO_MTS_SPINOR`):** Post-lift-masked Galilean causal EMA + `54 KiB` 6-head Householder-Ewald gated delta recurrence + 5-tap chiral DMI ring (`models/mts_spinor.rs` $\to$ `256d` `soma_bridge_v1`) paired with the Two-Key (`d_cos < 0.15 && z_glial > 3.0`) L5 BTSP plasticity gate.
-5. **Stage 1.5 `striatum-trm-v1` Sub-Cortex (`SP5`, `CEREBRO_STRIATUM_TRM`):** `~2.25 MiB` `[16, 384]` 2-layer weight-shared `Spinor-TRM-MLP` (`models/striatum_trm.rs`) between `Wernicke-1.5M` and `Broca-32M` inside `LanguageCenterHandle`, running dynamic-`Q8` `w_in_lift`, boundary-reinforced span pooling, `n = 4` `think` + `1` `x_proj`-omitted `commit` ticks, `43`-source `$STEP_OUT_0..2` DAG Mode A planning, and Mode B FiD `<ABSTAIN>` / citation filtering (`scripts/foundry/striatum/train_striatum_trm.py`).
+4. **Schema-Agnostic `F_MAX = 64` Streaming Somatic Organ (`SP4`, `SP5b`, `CEREBRO_MTS_SPINOR`):** Post-lift-masked Galilean causal EMA + `54 KiB` 6-head Householder-Ewald gated delta recurrence + 5-tap chiral DMI ring (`models/mts_spinor.rs` $\to$ `256d` `soma_bridge_v1`, `518.9 KiB`, `0.9891` real MuJoCo `bdx-blue-01` teacher cosine, `75.8 µs/tick` Zen 5 `Avx512Vnni`) paired with the Two-Key (`d_cos < 0.15 && z_glial > 3.0`) L5 BTSP plasticity gate.
+5. **Stage 1.5 `striatum-trm-v1` Sub-Cortex (`SP5`–`SP5d`, `CEREBRO_STRIATUM_TRM`):** `2.52 MiB` `[16, 384]` 2-layer weight-shared `Spinor-TRM-MLP` (`models/striatum_trm.rs`, `s2_glial` A/B winner beating `rmsnorm` `70.77%` vs `59.68%` `+11.09%` on fixed-`1/127` `W8A8`) between `Wernicke-1.5M` and `Broca-32M` inside `LanguageCenterHandle`, running dynamic-`Q8` `w_in_lift`, boundary-reinforced span pooling, `n = 4` `think` + `1` `x_proj`-omitted `commit` ticks, `2.09 ms` p50 `97.82%`-precision `43`-source `$STEP_OUT_0..2` DAG Mode A planning, `1.99 ms` p50 `NeedsBrocaProse` fast-bailout, and `100.0%`-precision Mode B FiD `<ABSTAIN>` / `99.44%` citation-recall filtering (published on [`buckmazzta/cerebro-models`](https://huggingface.co/buckmazzta/cerebro-models) tag `v1.2.0-d21-spinor-trm`).
