@@ -126,6 +126,8 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
     let mut seg_hist = [0usize; 4];
     let mut lat_ms_all = Vec::with_capacity(n);
     let mut lat_ms_direct = Vec::new();
+    let mut lat_ms_prose = Vec::new();
+    let mut prose_seg_sum = 0usize;
     let mut mode_a_total = 0usize;
     let mut mode_a_direct = 0usize;
     let mut mode_a_direct_exact = 0usize;
@@ -178,6 +180,11 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
                 | StriatumPlanOutcome::EscalateFullBroca { trace } => trace.segments_used,
             };
             seg_hist[trace_segs.min(3)] += 1;
+            let gt_needs_prose = arg_raw[i * 16..(i + 1) * 16].contains(&42u8);
+            if gt_needs_prose {
+                lat_ms_prose.push(ms);
+                prose_seg_sum += trace_segs;
+            }
 
             if let StriatumPlanOutcome::DirectPlan { ref ops, .. } = out {
                 mode_a_direct += 1;
@@ -239,6 +246,11 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
                 | StriatumFidOutcome::EscalateFullBroca { trace } => trace.segments_used,
             };
             seg_hist[trace_segs.min(3)] += 1;
+            let gt_needs_prose = arg_raw[i * 16..(i + 1) * 16].contains(&42u8);
+            if gt_needs_prose {
+                lat_ms_prose.push(ms);
+                prose_seg_sum += trace_segs;
+            }
 
             let t_fid = &fid_raw[9 * i..9 * i + 9];
             let tgt_abs = t_fid[0] == 1;
@@ -275,9 +287,12 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
 
     lat_ms_all.sort_by(|a, b| a.partial_cmp(b).unwrap());
     lat_ms_direct.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    lat_ms_prose.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let mean_segs = ((seg_hist[1] + 2 * seg_hist[2] + 3 * seg_hist[3]) as f64) / (n.max(1) as f64);
     let mean_ms = lat_ms_all.iter().sum::<f64>() / (lat_ms_all.len().max(1) as f64);
     let direct_mean_ms = lat_ms_direct.iter().sum::<f64>() / (lat_ms_direct.len().max(1) as f64);
+    let prose_mean_ms = lat_ms_prose.iter().sum::<f64>() / (lat_ms_prose.len().max(1) as f64);
+    let prose_mean_segs = (prose_seg_sum as f64) / (lat_ms_prose.len().max(1) as f64);
 
     println!("=== A. Live `StriatumTrm` Production Verification (`4,310` Held-Out Eval Rows) ===");
     println!(
@@ -294,6 +309,11 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
         quantile_f64(&lat_ms_all, 0.50),
         quantile_f64(&lat_ms_all, 0.90),
         quantile_f64(&lat_ms_direct, 0.50),
+    );
+    println!(
+        "  Prose Bailout  : NeedsBrocaProse rows = {} | mean_segs = {prose_mean_segs:.2} | mean = {prose_mean_ms:.2} ms (p50 = {:.2} ms)",
+        lat_ms_prose.len(),
+        quantile_f64(&lat_ms_prose, 0.50),
     );
     println!(
         "  Mode-A Offload : precision = {:.2}% ({mode_a_direct_exact}/{mode_a_direct}) | total Mode-A offloaded = {:.1}% ({mode_a_direct}/{mode_a_total})",

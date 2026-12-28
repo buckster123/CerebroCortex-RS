@@ -147,6 +147,9 @@ pub struct StriatumConfig {
     /// Minimum selective confidence required to prune citations in Mode-B `SupportFilter`
     /// (`0.65` -> `99.44%` 100%-citation-recall preservation).
     pub support_filter_min_confidence: f32,
+    /// Minimum raw `NeedsBrocaProse (42)` logit margin (`top1 - top2`) on a decisive active step
+    /// to fast-escalate after `seg == 0` (`4.4` -> `0.25 * 4.4 = 1.10`, `sigmoid >= 0.75`, `MSG-008` §A).
+    pub seg0_prose_bailout_margin_threshold: f32,
 }
 
 impl Default for StriatumConfig {
@@ -163,6 +166,7 @@ impl Default for StriatumConfig {
             direct_plan_min_confidence: 0.84,
             abstain_min_confidence: 0.62,
             support_filter_min_confidence: 0.65,
+            seg0_prose_bailout_margin_threshold: 4.4,
         }
     }
 }
@@ -209,6 +213,10 @@ impl StriatumConfig {
             support_filter_min_confidence: v["support_filter_min_confidence"]
                 .as_f64()
                 .unwrap_or(d.support_filter_min_confidence as f64)
+                as f32,
+            seg0_prose_bailout_margin_threshold: v["seg0_prose_bailout_margin_threshold"]
+                .as_f64()
+                .unwrap_or(d.seg0_prose_bailout_margin_threshold as f64)
                 as f32,
         })
     }
@@ -830,22 +838,24 @@ impl StriatumTrm {
                 sc.y.copy_from_slice(&sc.y_next);
 
                 Self::eval_mode_a_heads_in_scratch(inn, sc);
-                let (min_m, v_hash) = measure_mode_a_margin_and_hash(
+                let (min_m, v_hash, prose_fast_bailout) = measure_mode_a_margin_and_hash(
                     &sc.op_logits[..4 * STRIATUM_OPCODE_HEAD_ROWS],
                     &sc.arg_logits[..4 * STRIATUM_ARG_HEAD_ROWS],
                     verb,
                     initial_regs,
                     spans,
                     raw_query_fallback,
+                    inn.config.seg0_prose_bailout_margin_threshold,
                 );
                 last_margin = min_m;
 
                 let sel_conf_now = last_q_prob * sigmoid_f32(0.25 * min_m);
                 let can_exit = if seg == 0 {
                     last_zscore <= inn.config.max_glial_zscore
-                        && last_q_prob >= inn.config.seg0_halt_prob_threshold
-                        && min_m >= inn.config.seg0_margin_threshold
-                        && sel_conf_now >= inn.config.direct_plan_min_confidence
+                        && ((last_q_prob >= inn.config.seg0_halt_prob_threshold
+                            && min_m >= inn.config.seg0_margin_threshold
+                            && sel_conf_now >= inn.config.direct_plan_min_confidence)
+                            || prose_fast_bailout)
                 } else {
                     last_zscore <= inn.config.max_glial_zscore
                         && last_q_prob >= inn.config.halt_prob_threshold
@@ -1116,7 +1126,7 @@ fn eval_mode_b_heads(
     (abstain_logit, support_mask, eff_margin, v_hash)
 }
 
-/// Zero-allocation stack pass computing `(min_active_logit_margin, discrete_verdict_hash)` for Mode A.
+/// Zero-allocation stack pass computing `(min_active_logit_margin, discrete_verdict_hash, prose_fast_bailout)` for Mode A.
 fn measure_mode_a_margin_and_hash(
     op_logits_4x96: &[f32],
     arg_logits_4x256: &[f32],
@@ -1124,11 +1134,13 @@ fn measure_mode_a_margin_and_hash(
     mut regs: ActiveRegisterMask,
     spans: &[Option<&str>; 4],
     raw_query_fallback: &str,
-) -> (f32, u64) {
+    prose_bailout_margin: f32,
+) -> (f32, u64, bool) {
     let mut prior_ops = [0usize; 4];
     let mut n_prior = 0usize;
     let mut min_margin = f32::INFINITY;
     let mut v_hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut prose_fast_bailout = false;
 
     for step_idx in 0..4 {
         let op_row = &op_logits_4x96
@@ -1159,8 +1171,10 @@ fn measure_mode_a_margin_and_hash(
                 consider(op_idx, sc);
             }
         }
+        let mut step_op_margin = 0.0f32;
         if top2 > f32::NEG_INFINITY {
             let m_op = (top1 - top2).max(0.0);
+            step_op_margin = m_op;
             if m_op < min_margin {
                 min_margin = m_op;
             }
@@ -1301,6 +1315,17 @@ fn measure_mode_a_margin_and_hash(
                     if m_a < min_margin {
                         min_margin = m_a;
                     }
+                    let step_is_decisive = if step_idx == 0 {
+                        step_op_margin >= 2.0
+                    } else {
+                        step_op_margin >= 2.5
+                    };
+                    if best_s == StriatumArgSource::NeedsBrocaProse.index()
+                        && step_is_decisive
+                        && m_a >= prose_bailout_margin
+                    {
+                        prose_fast_bailout = true;
+                    }
                 }
                 v_hash = (v_hash ^ (best_s as u64)).wrapping_mul(0x0100_0000_01b3);
             }
@@ -1318,6 +1343,7 @@ fn measure_mode_a_margin_and_hash(
             0.0
         },
         v_hash,
+        prose_fast_bailout,
     )
 }
 
@@ -2164,5 +2190,84 @@ mod tests {
                 panic!("expected recall-safe SupportFilter on untrained fixture, got {other:?}")
             }
         }
+    }
+
+    #[test]
+    fn trm_seg0_needs_broca_prose_fast_bailout_guard() {
+        let remember_idx = BROCA_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "remember")
+            .expect("remember opcode exists");
+        let recall_idx = BROCA_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "recall")
+            .expect("recall opcode exists");
+
+        let mut op_logits = vec![0.0f32; 4 * STRIATUM_OPCODE_HEAD_ROWS];
+        let mut arg_logits = vec![0.0f32; 4 * STRIATUM_ARG_HEAD_ROWS];
+        // Step 0 decisively selects `remember` (`m_op = 8.0`), steps 1..3 select `NOP`
+        op_logits[remember_idx] = 8.0;
+        for step in 1..4 {
+            op_logits[step * STRIATUM_OPCODE_HEAD_ROWS + STRIATUM_OPCODE_NOP] = 8.0;
+        }
+        // Step 0 position 0 (`content`, required) selects `NeedsBrocaProse (42)` with margin `5.2 >= 4.4`
+        arg_logits[StriatumArgSource::WernickeSpan(0).index()] = 1.0;
+        arg_logits[StriatumArgSource::NeedsBrocaProse.index()] = 6.2;
+
+        let spans = [Some("short span"), None, None, None];
+        let (_, _, bail_hi) = measure_mode_a_margin_and_hash(
+            &op_logits,
+            &arg_logits,
+            BrocaVerbProfile::SaveReadWrite,
+            ActiveRegisterMask::default(),
+            &spans,
+            "remember a detailed architectural synthesis",
+            4.4,
+        );
+        assert!(
+            bail_hi,
+            "decisive step-0 NeedsBrocaProse margin >= 4.4 must trigger seg0 prose fast-bailout"
+        );
+
+        // Margin below 4.4 (`3.0 < 4.4`) does not fast-bail on seg 0
+        arg_logits[StriatumArgSource::NeedsBrocaProse.index()] = 4.0;
+        let (_, _, bail_lo) = measure_mode_a_margin_and_hash(
+            &op_logits,
+            &arg_logits,
+            BrocaVerbProfile::SaveReadWrite,
+            ActiveRegisterMask::default(),
+            &spans,
+            "remember a detailed architectural synthesis",
+            4.4,
+        );
+        assert!(
+            !bail_lo,
+            "sub-threshold NeedsBrocaProse margin must keep refining"
+        );
+
+        // Ghost step-1 guard: step 0 is `recall(Span0)` (`DirectPlan`), while step 1 barely beats `NOP` (`m_op = 0.2 < 2.5`)
+        op_logits.fill(0.0);
+        arg_logits.fill(0.0);
+        op_logits[recall_idx] = 8.0;
+        arg_logits[StriatumArgSource::WernickeSpan(0).index()] = 7.5;
+        op_logits[STRIATUM_OPCODE_HEAD_ROWS + remember_idx] = 0.2;
+        op_logits[STRIATUM_OPCODE_HEAD_ROWS + STRIATUM_OPCODE_NOP] = 0.0;
+        arg_logits[STRIATUM_ARG_HEAD_ROWS + StriatumArgSource::NeedsBrocaProse.index()] = 7.0;
+        for step in 2..4 {
+            op_logits[step * STRIATUM_OPCODE_HEAD_ROWS + STRIATUM_OPCODE_NOP] = 8.0;
+        }
+        let (_, _, bail_ghost) = measure_mode_a_margin_and_hash(
+            &op_logits,
+            &arg_logits,
+            BrocaVerbProfile::SaveReadWrite,
+            ActiveRegisterMask::default(),
+            &spans,
+            "recall spinor notes",
+            4.4,
+        );
+        assert!(
+            !bail_ghost,
+            "indecisive step-1 ghost opcode must not trigger premature prose bailout on DirectPlan"
+        );
     }
 }
