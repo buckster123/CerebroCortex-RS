@@ -32,7 +32,7 @@ pub use extractive::{synthesize_mmr_from_recall_array, CitationChip};
 pub use session::{PendingConfirmationView, PendingGuardedPlan, RelaySession, RelaySessionStore};
 pub use temporal::{classify_temporal_recency_intent, recency_rerank_score, TemporalRecencyIntent};
 
-/// Lazy / test-injectable onboard `Wernicke-1.5M` + `Broca-32M` runtime handle (`Slices B1–B2`, `D20`).
+/// Lazy / test-injectable onboard `Wernicke-1.5M` + `Striatum-TRM` + `Broca-32M` runtime handle (`Slices B1–B2, SP5`, `D20`/`D21`).
 pub struct LanguageCenterHandle {
     decode_semaphore: Arc<tokio::sync::Semaphore>,
     decode_permits: usize,
@@ -40,6 +40,10 @@ pub struct LanguageCenterHandle {
     wernicke_cell: tokio::sync::OnceCell<Option<cerebro_infer::WernickeRouter>>,
     #[cfg(feature = "embeddings")]
     wernicke_override: std::sync::RwLock<Option<cerebro_infer::WernickeRouter>>,
+    #[cfg(feature = "embeddings")]
+    striatum_cell: tokio::sync::OnceCell<Option<cerebro_infer::StriatumTrm>>,
+    #[cfg(feature = "embeddings")]
+    striatum_override: std::sync::RwLock<Option<cerebro_infer::StriatumTrm>>,
     #[cfg(feature = "embeddings")]
     broca_cell: tokio::sync::OnceCell<Option<cerebro_infer::BrocaFidDecoder>>,
     #[cfg(feature = "embeddings")]
@@ -70,6 +74,10 @@ impl LanguageCenterHandle {
             wernicke_cell: tokio::sync::OnceCell::new(),
             #[cfg(feature = "embeddings")]
             wernicke_override: std::sync::RwLock::new(None),
+            #[cfg(feature = "embeddings")]
+            striatum_cell: tokio::sync::OnceCell::new(),
+            #[cfg(feature = "embeddings")]
+            striatum_override: std::sync::RwLock::new(None),
             #[cfg(feature = "embeddings")]
             broca_cell: tokio::sync::OnceCell::new(),
             #[cfg(feature = "embeddings")]
@@ -117,6 +125,11 @@ impl LanguageCenterHandle {
             .read()
             .ok()
             .is_some_and(|g| g.is_some())
+            || self
+                .striatum_override
+                .read()
+                .ok()
+                .is_some_and(|g| g.is_some())
             || self.broca_override.read().ok().is_some_and(|g| g.is_some())
             || self
                 .dedicated_bge_override
@@ -140,6 +153,14 @@ impl LanguageCenterHandle {
             .wernicke_override
             .write()
             .expect("wernicke_override poisoned") = Some(router);
+    }
+
+    #[cfg(feature = "embeddings")]
+    pub fn install_striatum(&self, trm: cerebro_infer::StriatumTrm) {
+        *self
+            .striatum_override
+            .write()
+            .expect("striatum_override poisoned") = Some(trm);
     }
 
     #[cfg(feature = "embeddings")]
@@ -175,6 +196,32 @@ impl LanguageCenterHandle {
                     Err(e) => {
                         tracing::warn!(
                             "WernickeRouter load failed ({e}) — falling back to rule_lite"
+                        );
+                        None
+                    }
+                }
+            })
+            .await
+            .clone()
+    }
+
+    #[cfg(feature = "embeddings")]
+    pub async fn striatum(&self) -> Option<cerebro_infer::StriatumTrm> {
+        if let Some(ov) = self
+            .striatum_override
+            .read()
+            .expect("striatum_override poisoned")
+            .clone()
+        {
+            return Some(ov);
+        }
+        self.striatum_cell
+            .get_or_init(|| async {
+                match crate::infer_hub::load_optional_striatum_trm().await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::warn!(
+                            "StriatumTrm load failed ({e}) — escalating directly to Broca-32M"
                         );
                         None
                     }
@@ -618,9 +665,13 @@ where
     let mut new_saved: Option<MemoryId> = None;
     let mut new_active_ep: Option<Option<String>> = None;
     let mut new_intentions: Vec<MemoryId> = Vec::new();
+    let mut live_session = brain.relay_sessions.snapshot(scope, session_id);
+    let mut step_outputs: [Option<String>; 4] = Default::default();
 
-    for op in &plan.ops {
-        let tier = classify_tool_safety(&op.tool, &op.args)?;
+    for (step_idx, op) in plan.ops.iter().enumerate() {
+        let mut live_args = op.args.clone();
+        bytecode::resolve_runtime_step_args(&mut live_args, &live_session, &step_outputs)?;
+        let tier = classify_tool_safety(&op.tool, &live_args)?;
         let op_t0 = Instant::now();
         // Zero-duplicate-pass + Hippocampal Temporal-Recency fast path (`RFC-BROCA-01` §1.2):
         let out = if mode == ExecMode::RelayReadOnly
@@ -628,27 +679,27 @@ where
                 op.tool.as_str(),
                 "recall" | "memory_search" | "session_recall"
             ) {
-            let k = (op.args["top_k"].as_u64().unwrap_or(5) as usize).clamp(1, 200);
-            let q_scope = if op.tool == "recall" && op.args["visibility"].as_str() == Some("shared")
-            {
-                VisibilityScope::shared_only()
-            } else {
-                scope.clone()
-            };
-            let query_str = op.args["query"].as_str().unwrap_or(raw_input);
+            let k = (live_args["top_k"].as_u64().unwrap_or(5) as usize).clamp(1, 200);
+            let q_scope =
+                if op.tool == "recall" && live_args["visibility"].as_str() == Some("shared") {
+                    VisibilityScope::shared_only()
+                } else {
+                    scope.clone()
+                };
+            let query_str = live_args["query"].as_str().unwrap_or(raw_input);
             execute_readonly_recall_with_temporal_gate(
                 brain,
                 raw_input,
                 query_str,
                 &op.tool,
-                &op.args,
+                &live_args,
                 k,
                 q_scope,
                 &mut turn_cache,
             )
             .await?
         } else {
-            execute_tool(brain, &op.tool, &op.args, mode).await?
+            execute_tool(brain, &op.tool, &live_args, mode).await?
         };
         let dur = elapsed_ms(op_t0);
         traces.push(OpExecutionTrace {
@@ -657,14 +708,22 @@ where
             duration_ms: dur,
         });
 
-        // Harvest coreference registers & format output per operation:
+        // Harvest coreference registers & `$STEP_OUT_0..2` DAG wires per operation:
         match op.tool.as_str() {
             "recall" | "memory_search" | "session_recall" => {
                 let items = out.as_array().map(Vec::as_slice).unwrap_or(&[]);
+                let mut step_recalled = Vec::new();
                 for item in items {
                     if let Some(id) = item["memory"]["id"].as_str() {
                         new_recalled.push(MemoryId(id.to_string()));
+                        step_recalled.push(MemoryId(id.to_string()));
                     }
+                }
+                if step_idx < 4 {
+                    step_outputs[step_idx] = step_recalled.first().map(|m| m.0.clone());
+                }
+                if !step_recalled.is_empty() {
+                    live_session.record_recalled(step_recalled);
                 }
                 #[cfg(feature = "embeddings")]
                 {
@@ -676,7 +735,12 @@ where
             }
             "remember" | "memory_store" | "session_save" => {
                 if let Some(id) = out["id"].as_str() {
-                    new_saved = Some(MemoryId(id.to_string()));
+                    let mid = MemoryId(id.to_string());
+                    new_saved = Some(mid.clone());
+                    live_session.record_saved(mid);
+                    if step_idx < 4 {
+                        step_outputs[step_idx] = Some(id.to_string());
+                    }
                     let mtype = out["memory_type"].as_str().unwrap_or("episodic");
                     let layer = out["layer"].as_str().unwrap_or("working");
                     let sal = out["salience"].as_f64().unwrap_or(0.5);
@@ -703,8 +767,13 @@ where
                 if let Some(id) = out["id"].as_str() {
                     let mid = MemoryId(id.to_string());
                     new_saved = Some(mid.clone());
+                    live_session.record_saved(mid.clone());
+                    if step_idx < 4 {
+                        step_outputs[step_idx] = Some(id.to_string());
+                    }
                     if op.tool == "store_intention" {
-                        new_intentions.push(mid);
+                        new_intentions.push(mid.clone());
+                        live_session.record_intentions(vec![mid]);
                     }
                     answer_parts.push(format!(
                         "{} succeeded (`[#{}]`).",
@@ -714,24 +783,37 @@ where
                 }
             }
             "list_intentions" => {
+                let mut step_intents = Vec::new();
                 if let Some(arr) = out.as_array() {
                     for item in arr {
                         if let Some(id) = item["id"].as_str() {
                             new_intentions.push(MemoryId(id.to_string()));
+                            step_intents.push(MemoryId(id.to_string()));
                         }
                     }
+                }
+                if step_idx < 4 {
+                    step_outputs[step_idx] = step_intents.first().map(|m| m.0.clone());
+                }
+                if !step_intents.is_empty() {
+                    live_session.record_intentions(step_intents);
                 }
                 answer_parts.push(extractive::summarize_tool_output(&op.tool, &out));
             }
             "episode_start" => {
                 if let Some(ep) = out["episode_id"].as_str() {
                     new_active_ep = Some(Some(ep.to_string()));
+                    live_session.active_episode = Some(ep.to_string());
+                    if step_idx < 4 {
+                        step_outputs[step_idx] = Some(ep.to_string());
+                    }
                     answer_parts.push(format!("Started episode `{ep}`."));
                 }
             }
             "episode_end" => {
                 let ep = out["episode_id"].as_str().unwrap_or("");
                 new_active_ep = Some(None);
+                live_session.active_episode = None;
                 answer_parts.push(format!("Ended episode `{ep}`."));
             }
             "associate" => {
@@ -1066,8 +1148,13 @@ async fn try_plan_neural(
     }
 
     let wernicke_opt = brain.language_center.wernicke().await;
+    let striatum_opt = if brain.spinor_config.striatum_trm {
+        brain.language_center.striatum().await
+    } else {
+        None
+    };
     let broca_opt = brain.language_center.broca().await;
-    if wernicke_opt.is_none() && broca_opt.is_none() {
+    if wernicke_opt.is_none() && striatum_opt.is_none() && broca_opt.is_none() {
         return Ok((
             plan_rule_lite(verb, input, hint, agent_id, session)?,
             NeuralTurnCache::default(),
@@ -1105,6 +1192,7 @@ async fn try_plan_neural(
 
     // Stage 1 (`Wernicke-1.5M`): sub-millisecond reflex routing unless `needs_broca_plan` escalates.
     let mut escalate_to_broca = wernicke_opt.is_none();
+    let mut wernicke_pred_opt: Option<cerebro_infer::WernickePrediction> = None;
     if let Some(wernicke) = wernicke_opt {
         let enc_dim = wernicke.config().enc_dim;
         let now = chrono::Utc::now();
@@ -1142,6 +1230,7 @@ async fn try_plan_neural(
 
         if pred.needs_broca_plan || pred.opcode == cerebro_infer::WernickeOpcode::CompoundChain {
             escalate_to_broca = true;
+            wernicke_pred_opt = Some(pred);
         } else {
             let plan = compile_wernicke_prediction(&pred, verb, input, hint, agent_id, session)?;
             let query_unchanged = plan
@@ -1154,6 +1243,179 @@ async fn try_plan_neural(
                 cache.precomputed_hub_cls = reusable_cls;
             }
             return Ok((plan, cache));
+        }
+    }
+
+    // Stage 1.5 (`striatum-trm-v1` `[16, 384]` Mode A Action-Slot & 43-Source Register/DAG Planner, `SP5`, `D21`):
+    if escalate_to_broca {
+        if let Some(striatum) = striatum_opt {
+            let mut reg_ids: Vec<MemoryId> = Vec::with_capacity(12);
+            if let Some(ref ls) = session.last_saved {
+                reg_ids.push(ls.clone());
+            }
+            for r in session.last_recalled.iter().take(6) {
+                if !reg_ids.contains(r) {
+                    reg_ids.push(r.clone());
+                }
+            }
+            for it in session.last_intentions.iter().take(4) {
+                if !reg_ids.contains(it) {
+                    reg_ids.push(it.clone());
+                }
+            }
+            let reg_embs = if reg_ids.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                brain
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .get_embeddings_by_ids(&reg_ids, cerebro_infer::STRIATUM_DIM)
+                    .await
+                    .unwrap_or_default()
+            };
+
+            let mut canvas =
+                vec![0.0f32; cerebro_infer::STRIATUM_SLOTS * cerebro_infer::STRIATUM_DIM];
+            // Slot 0: H_query
+            if encoded.cls_norm.len() == cerebro_infer::STRIATUM_DIM {
+                canvas[..cerebro_infer::STRIATUM_DIM].copy_from_slice(&encoded.cls_norm);
+            }
+            // Slots 1..=4: Boundary-reinforced mean span pooling (`MSG-002` §B.3 #3)
+            let mut span_texts: [Option<String>; 4] = Default::default();
+            for s_idx in 0..4 {
+                let dst = &mut canvas[(1 + s_idx) * cerebro_infer::STRIATUM_DIM
+                    ..(2 + s_idx) * cerebro_infer::STRIATUM_DIM];
+                if let Some(sp) = wernicke_pred_opt
+                    .as_ref()
+                    .and_then(|p| p.spans[s_idx].as_ref())
+                    .filter(|s| !s.text.trim().is_empty())
+                {
+                    cerebro_infer::pool_span_boundary_reinforced(
+                        &encoded.token_states,
+                        cerebro_infer::STRIATUM_DIM,
+                        sp.token_range.0,
+                        sp.token_range.1,
+                        dst,
+                    );
+                    span_texts[s_idx] = Some(sp.text.clone());
+                } else {
+                    dst.copy_from_slice(striatum.null_span());
+                }
+            }
+            // Slot 5: `$LAST_SAVED` + `$ACTIVE_EPISODE` packed state
+            {
+                let slot5 =
+                    &mut canvas[5 * cerebro_infer::STRIATUM_DIM..6 * cerebro_infer::STRIATUM_DIM];
+                if let Some(v) = session.last_saved.as_ref().and_then(|id| reg_embs.get(id)) {
+                    slot5.copy_from_slice(v);
+                }
+                slot5[0] += if session.last_saved.is_some() {
+                    0.5
+                } else {
+                    -0.5
+                };
+                slot5[1] += if session.active_episode.is_some() {
+                    0.5
+                } else {
+                    -0.5
+                };
+            }
+            // Slots 6..=10: `$RECALL_0..4`; Slot 11: `$RECALL_5` or `$INTENT_0`
+            for r_idx in 0..5 {
+                if let Some(v) = session
+                    .last_recalled
+                    .get(r_idx)
+                    .and_then(|id| reg_embs.get(id))
+                {
+                    canvas[(6 + r_idx) * cerebro_infer::STRIATUM_DIM
+                        ..(7 + r_idx) * cerebro_infer::STRIATUM_DIM]
+                        .copy_from_slice(v);
+                }
+            }
+            if let Some(v) = session
+                .last_intentions
+                .first()
+                .or_else(|| session.last_recalled.get(5))
+                .and_then(|id| reg_embs.get(id))
+            {
+                canvas[11 * cerebro_infer::STRIATUM_DIM..12 * cerebro_infer::STRIATUM_DIM]
+                    .copy_from_slice(v);
+            }
+            // Slots 12..=15: Wernicke coarse 72-op logits + session feature flags + step prior
+            let s_flags = session.feature_flags(verb.code());
+            for step in 0..4 {
+                let dst = &mut canvas[(12 + step) * cerebro_infer::STRIATUM_DIM
+                    ..(13 + step) * cerebro_infer::STRIATUM_DIM];
+                if let Some(ref wp) = wernicke_pred_opt {
+                    let n_copy = wp.opcode_logits.len().min(72);
+                    dst[..n_copy].copy_from_slice(&wp.opcode_logits[..n_copy]);
+                }
+                dst[72..88].copy_from_slice(&s_flags);
+                dst[88 + step] = 1.0;
+            }
+
+            let verb_prof = match verb {
+                SlmVerb::Ask => cerebro_infer::BrocaVerbProfile::AskReadOnly,
+                SlmVerb::Save => cerebro_infer::BrocaVerbProfile::SaveReadWrite,
+                SlmVerb::Act => cerebro_infer::BrocaVerbProfile::ActAll,
+            };
+            let active_regs = active_register_mask_for_session(session);
+            let raw_fallback = input.to_string();
+            let trm_out = tokio::task::spawn_blocking(move || {
+                let span_refs: [Option<&str>; 4] = [
+                    span_texts[0].as_deref(),
+                    span_texts[1].as_deref(),
+                    span_texts[2].as_deref(),
+                    span_texts[3].as_deref(),
+                ];
+                striatum.plan_mode_a(&canvas, verb_prof, active_regs, &span_refs, &raw_fallback)
+            })
+            .await?;
+
+            if let cerebro_infer::StriatumPlanOutcome::DirectPlan {
+                ops: parsed_ops, ..
+            } = trm_out
+            {
+                let mut ops = Vec::with_capacity(parsed_ops.len());
+                for mut pop in parsed_ops {
+                    if matches!(
+                        pop.tool,
+                        "remember"
+                            | "memory_store"
+                            | "session_save"
+                            | "store_intention"
+                            | "store_procedure"
+                            | "create_schema"
+                    ) {
+                        if let Some(c) = pop.args.get("content").and_then(Value::as_str) {
+                            let padded = ensure_min_content_len(c);
+                            pop.args["content"] = json!(padded);
+                        }
+                    }
+                    stamp_agent_id(&mut pop.args, agent_id);
+                    ops.push(PlannedOp {
+                        tool: pop.tool.to_string(),
+                        args: pop.args,
+                    });
+                }
+                let query_unchanged = ops
+                    .first()
+                    .and_then(|op| op.args.get("query"))
+                    .and_then(Value::as_str)
+                    == Some(input);
+                if query_unchanged {
+                    cache.precomputed_hub_cls = reusable_cls;
+                }
+                return Ok((
+                    BytecodePlan {
+                        engine: "striatum_trm".to_string(),
+                        ops,
+                    },
+                    cache,
+                ));
+            }
         }
     }
 
@@ -1313,6 +1575,12 @@ where
         });
     }
 
+    let striatum_opt = if brain.spinor_config.striatum_trm {
+        brain.language_center.striatum().await
+    } else {
+        None
+    };
+
     let q_states_opt = turn_cache.query_token_states.clone();
     let raw_owned = raw_input.to_string();
     let cancel_cl = Arc::clone(is_cancelled);
@@ -1329,16 +1597,71 @@ where
                 cite_states.push(bge.encode_tokens_and_cls(s)?.token_states);
             }
 
+            // Stage 1.5 Mode B (`striatum-trm-v1` FiD Multi-Hop Citation Filter & Hard-Negative Gate, `SP5`):
+            let mut support_mask = [true; 8];
+            if let Some(ref striatum) = striatum_opt {
+                if q_states.len() >= cerebro_infer::STRIATUM_DIM {
+                    let mut canvas =
+                        vec![0.0f32; cerebro_infer::STRIATUM_SLOTS * cerebro_infer::STRIATUM_DIM];
+                    cerebro_infer::pool_span_boundary_reinforced(
+                        &q_states,
+                        cerebro_infer::STRIATUM_DIM,
+                        0,
+                        0,
+                        &mut canvas[..cerebro_infer::STRIATUM_DIM],
+                    );
+                    for c_idx in 0..8 {
+                        let dst = &mut canvas[(1 + c_idx) * cerebro_infer::STRIATUM_DIM
+                            ..(2 + c_idx) * cerebro_infer::STRIATUM_DIM];
+                        if let Some(cs) = cite_states.get(c_idx) {
+                            cerebro_infer::pool_span_boundary_reinforced(
+                                cs,
+                                cerebro_infer::STRIATUM_DIM,
+                                0,
+                                0,
+                                dst,
+                            );
+                        } else {
+                            dst.copy_from_slice(striatum.null_span());
+                        }
+                    }
+                    match striatum.fid_gate_mode_b(&canvas, cite_states.len()) {
+                        cerebro_infer::StriatumFidOutcome::Abstain { .. } => {
+                            return Ok((
+                                String::new(),
+                                Vec::new(),
+                                cerebro_infer::BrocaChatOutput {
+                                    raw_tokens: vec![cerebro_infer::TOK_ABSTAIN_NO_MATCH],
+                                    cited_indices: Vec::new(),
+                                    abstained: true,
+                                    cancelled: false,
+                                },
+                                bge.tokenizer().vocab_size() >= 1024,
+                            ));
+                        }
+                        cerebro_infer::StriatumFidOutcome::SupportFilter {
+                            support_mask: sm,
+                            ..
+                        } => {
+                            support_mask = sm;
+                        }
+                        cerebro_infer::StriatumFidOutcome::EscalateFullBroca { .. } => {}
+                    }
+                }
+            }
+
             let mut segs = Vec::with_capacity(1 + cite_states.len());
             segs.push(cerebro_infer::FidSegment {
                 kind: cerebro_infer::BrocaSegmentKind::Query,
                 token_states: &q_states,
             });
             for (idx, cs) in cite_states.iter().enumerate() {
-                segs.push(cerebro_infer::FidSegment {
-                    kind: cerebro_infer::BrocaSegmentKind::cite(idx),
-                    token_states: cs,
-                });
+                if support_mask.get(idx).copied().unwrap_or(true) {
+                    segs.push(cerebro_infer::FidSegment {
+                        kind: cerebro_infer::BrocaSegmentKind::cite(idx),
+                        token_states: cs,
+                    });
+                }
             }
 
             let tok = bge.tokenizer();
@@ -3329,6 +3652,88 @@ mod b1_wernicke_relay_tests {
         assert!(
             !cited_ids.contains(&veteran.id.0.as_str()),
             "tonight check-in must not pull 150-day-old July memory when >= 2 recent rows exist"
+        );
+    }
+
+    #[tokio::test]
+    async fn sp5_runtime_step_out_dag_and_shadowed_register_execution() {
+        let dir = TempDir::new().unwrap();
+        let brain = Arc::new(
+            CerebroCortex::new(Config {
+                db_path: dir.path().join("sp5_dag.db"),
+                anthropic_key: None,
+                embed_model: "".into(),
+            })
+            .await
+            .unwrap(),
+        );
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+        let empty_snap = RelaySession::new("sp5_s1");
+
+        // 3-step DAG plan when `$LAST_SAVED` is initially empty:
+        // Step 0 (`remember`) -> Step 1 (`remember`) -> Step 2 (`associate($STEP_OUT_0 -> $STEP_OUT_1)`)
+        let raw_plan = BytecodePlan {
+            engine: "striatum_trm".into(),
+            ops: vec![
+                PlannedOp {
+                    tool: "remember".into(),
+                    args: json!({
+                        "content": "SP5 premise alpha: zero-reduction S2 W8A8 SIMD kernels",
+                        "agent_id": "FORGE",
+                    }),
+                },
+                PlannedOp {
+                    tool: "remember".into(),
+                    args: json!({
+                        "content": "SP5 consequence beta: sub-millisecond Striatum-TRM planner",
+                        "agent_id": "FORGE",
+                    }),
+                },
+                PlannedOp {
+                    tool: "associate".into(),
+                    args: json!({
+                        "source_id": "$STEP_OUT_0",
+                        "target_id": "$STEP_OUT_1",
+                        "link_type": "causal",
+                        "agent_id": "FORGE",
+                    }),
+                },
+            ],
+        };
+
+        let resolved = raw_plan.resolve_registers(&empty_snap).unwrap();
+        let resp = run_resolved_plan(
+            &brain,
+            &scope,
+            Some("sp5_s1"),
+            Some("FORGE"),
+            SlmVerb::Save,
+            None,
+            "remember alpha and beta and link causally",
+            resolved,
+            ExecMode::RelayMutate {
+                allow_guarded: false,
+            },
+            NeuralTurnCache::default(),
+            Arc::new(|| false),
+            &mut |_| {},
+            Instant::now(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resp.status, "ok");
+        assert_eq!(resp.engine, "striatum_trm");
+        assert_eq!(resp.ops_executed.len(), 3);
+        assert_eq!(resp.citations.len(), 2);
+
+        let id0 = MemoryId(resp.citations[0].id.clone());
+        let id1 = MemoryId(resp.citations[1].id.clone());
+        let storage = brain.storage.read().await;
+        assert!(
+            storage.sqlite.has_any_live_link(&id0).await.unwrap()
+                && storage.sqlite.has_any_live_link(&id1).await.unwrap(),
+            "expected causal link between $STEP_OUT_0 and $STEP_OUT_1 in SQLite"
         );
     }
 }
