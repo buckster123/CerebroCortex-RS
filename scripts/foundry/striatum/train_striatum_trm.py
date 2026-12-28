@@ -1382,6 +1382,28 @@ def run_pytorch_striatum_trainer(args: argparse.Namespace) -> dict[str, object]:
         mu_t = float(all_gt.mean().item())
         sigma_t = max(float(all_gt.std(unbiased=False).item()), 1e-4)
 
+    # Also compute per-mode `(mu_m, sigma_m)` so Guard 2's OOD / Contradiction AUROC isn't
+    # confounded by bimodal Mode-A vs Mode-B baseline tensions!
+    per_mode_calib: dict[int, tuple[float, float]] = {0: (mu_t, sigma_t), 1: (mu_t, sigma_t)}
+    if eval_data is not None:
+        with torch.no_grad():
+            for m_val in (0, 1):
+                m_idx = torch.nonzero(eval_data["mode_ids"] == m_val, as_tuple=False).squeeze(-1)[:512]
+                if m_idx.numel() > 0:
+                    mx = eval_data["x_fp16"][m_idx].float()
+                    mm = eval_data["mode_ids"][m_idx]
+                    msc = eval_data["span_cite_mask"][m_idx]
+                    mxp = ema_model.project_x(mx, mm, msc, qat=True)
+                    myc, mzc = ema_model.init_carry_states(mm)
+                    for _seg in range(3):
+                        for _ in range(4):
+                            mzc, _ = ema_model.net_think(mxp, myc, mzc, qat=True)
+                        myc, mgt = ema_model.net_commit(myc, mzc, qat=True)
+                    per_mode_calib[m_val] = (
+                        float(mgt.mean().item()),
+                        max(float(mgt.std(unbiased=False).item()), 1e-4),
+                    )
+
     # -----------------------------------------------------------------------
     # Guard 2 (`MSG-004` §B.2): 4-Metric Scientific A/B Evaluation Scorecard
     # -----------------------------------------------------------------------
@@ -1479,44 +1501,76 @@ def run_pytorch_striatum_trainer(args: argparse.Namespace) -> dict[str, object]:
         return acc_all, acc_a, acc_b, mean_seg, nom_zscores, nom_neg_maxlogit, nom_unhalt
 
     def eval_ood_contradiction_probes(
-        nom_zscores: list[float], nom_neg_maxlogit: list[float], nom_unhalt: list[float]
-    ) -> tuple[float, float, float]:
-        """Probe OOD / Contradiction detection (`glial_zscore` & `1 - q_halt` vs `-max_logit` confidence)."""
+        nom_neg_maxlogit: list[float], nom_unhalt: list[float]
+    ) -> tuple[float, float, float, float]:
+        """Probe OOD / Contradiction detection (`glial_zscore`, `fp_delta`, `1 - q_halt` vs `-max_logit`)."""
         if eval_data is None:
-            return 0.5, 0.5, 0.5
+            return 0.5, 0.5, 0.5, 0.5
         n_probe = min(1024, eval_data["x_fp16"].shape[0])
         with torch.no_grad():
-            px = eval_data["x_fp16"][:n_probe].float().clone()
+            nx = eval_data["x_fp16"][:n_probe].float()
             pm = eval_data["mode_ids"][:n_probe].clone()
             psc = eval_data["span_cite_mask"][:n_probe].clone()
-            # Chimeric cross-trajectory contradiction + corrupted-register / opcode-tie probe (`MSG-004` Guard 2):
-            # Swap `Slots 1..8` (spans/citations) from row `(i + 137)` and `Slots 5..11` (registers) from `(i + 503)`,
-            # and inject tied multi-family confusion spikes into `Slots 12..16`!
+
+            mu_vec = torch.where(
+                pm == 0,
+                torch.full_like(pm, per_mode_calib[0][0], dtype=torch.float32),
+                torch.full_like(pm, per_mode_calib[1][0], dtype=torch.float32),
+            )
+            sig_vec = torch.where(
+                pm == 0,
+                torch.full_like(pm, per_mode_calib[0][1], dtype=torch.float32),
+                torch.full_like(pm, per_mode_calib[1][1], dtype=torch.float32),
+            )
+
+            # Clean nominal settled pass for exact paired per-mode Glial z-score & FP delta baseline
+            xp_n = ema_model.project_x(nx, pm, psc, qat=True)
+            yn, zn = ema_model.init_carry_states(pm)
+            nom_fp = torch.zeros(n_probe, device=device)
+            gt_n = torch.zeros(n_probe, device=device)
+            for _seg in range(3):
+                for _ in range(4):
+                    zn, _ = ema_model.net_think(xp_n, yn, zn, qat=True)
+                yn_next, gt_n = ema_model.net_commit(yn, zn, qat=True)
+                nom_fp = (yn_next - yn).view(n_probe, -1, 3).pow(2).sum(dim=-1).amax(dim=-1)
+                yn = yn_next
+            nom_mode_z = ((gt_n - mu_vec).abs() / sig_vec).cpu().tolist()
+            nom_fp_list = nom_fp.cpu().tolist()
+
+            # Chimeric cross-trajectory contradiction + corrupted-register / tied-opcode probe (`MSG-004` Guard 2)
+            px = nx.clone()
             rot1 = torch.roll(px, shifts=137, dims=0)
             rot2 = torch.roll(px, shifts=503, dims=0)
-            px[:, 1:5, :] = rot1[:, 1:5, :]
+            px[:, 1:9, :] = rot1[:, 1:9, :]
             px[:, 5:12, :] = -rot2[:, 5:12, :]
-            px[:, 12:16, :67] = torch.randn(n_probe, 4, 67, device=device) * 14.0
+            # Tied flat opcode confusion (entropy max) rather than single winning spike
+            px[:, 12:16, :67] = 1.5
 
             xp_o = ema_model.project_x(px, pm, psc, qat=True)
             yo, zo = ema_model.init_carry_states(pm)
+            ood_fp = torch.zeros(n_probe, device=device)
+            gt_o = torch.zeros(n_probe, device=device)
             for _seg in range(3):
                 for _ in range(4):
                     zo, _ = ema_model.net_think(xp_o, yo, zo, qat=True)
-                yo, gt_o = ema_model.net_commit(yo, zo, qat=True)
-            ood_z = ((gt_o - mu_t).abs() / sigma_t).cpu().tolist()
+                yo_next, gt_o = ema_model.net_commit(yo, zo, qat=True)
+                ood_fp = (yo_next - yo).view(n_probe, -1, 3).pow(2).sum(dim=-1).amax(dim=-1)
+                yo = yo_next
+            ood_z = ((gt_o - mu_vec).abs() / sig_vec).cpu().tolist()
+            ood_fp_list = ood_fp.cpu().tolist()
             ood_unhalt = (1.0 - torch.sigmoid(ema_model.predict_q_halt(yo, zo))).cpu().tolist()
             op_lo, _, fid_abso, _ = ema_model.readout_heads(yo, qat=True)
             conf_o = torch.where(pm == 0, op_lo[:, 0, :].amax(dim=-1), fid_abso.abs())
             ood_neg_ml = (-conf_o).cpu().tolist()
 
-        auroc_glial = compute_binary_auroc(ood_z, nom_zscores[:n_probe])
+        auroc_glial = compute_binary_auroc(ood_z, nom_mode_z)
+        auroc_fp = compute_binary_auroc(ood_fp_list, nom_fp_list)
         auroc_qhalt = compute_binary_auroc(ood_unhalt, nom_unhalt[:n_probe])
         auroc_maxlogit = compute_binary_auroc(ood_neg_ml, nom_neg_maxlogit[:n_probe])
-        return auroc_glial, auroc_qhalt, auroc_maxlogit
+        return auroc_glial, auroc_fp, auroc_qhalt, auroc_maxlogit
 
     fp32_acc, fp32_a, fp32_b, _, _, _, _ = eval_inference_pass(qat_mode=False)
-    q8_acc, q8_a, q8_b, mean_segs_halt, nom_z, nom_nml, nom_uh = eval_inference_pass(qat_mode=True)
+    q8_acc, q8_a, q8_b, mean_segs_halt, _nom_z, nom_nml, nom_uh = eval_inference_pass(qat_mode=True)
     # Also test exact fixed `s_a = 1/127` Rust `gemm_s2_q8_l16` clamping drop (`Guard 2`)
     if args.carry_norm == "rmsnorm":
         rust_fixed_s2_q8_acc, _, _, _, _, _, _ = eval_inference_pass(
@@ -1524,7 +1578,9 @@ def run_pytorch_striatum_trainer(args: argparse.Namespace) -> dict[str, object]:
         )
     else:
         rust_fixed_s2_q8_acc = q8_acc
-    auroc_glial, auroc_qhalt, auroc_maxlogit = eval_ood_contradiction_probes(nom_z, nom_nml, nom_uh)
+    auroc_glial, auroc_fp, auroc_qhalt, auroc_maxlogit = eval_ood_contradiction_probes(
+        nom_nml, nom_uh
+    )
 
     # Export 64B-aligned `Separated Q8_0` `model.q8.safetensors`
     sd_ema = ema_model.state_dict()
@@ -1561,6 +1617,7 @@ def run_pytorch_striatum_trainer(args: argparse.Namespace) -> dict[str, object]:
         "rust_fixed_127_delta_drop": round(fp32_acc - rust_fixed_s2_q8_acc, 5),
         "mean_segments_to_halt": round(mean_segs_halt, 4),
         "ood_glial_zscore_auroc": round(auroc_glial, 5),
+        "ood_fp_delta_auroc": round(auroc_fp, 5),
         "ood_qhalt_uncertainty_auroc": round(auroc_qhalt, 5),
         "ood_max_logit_auroc": round(auroc_maxlogit, 5),
         "glial_calib_mu": round(mu_t, 5),
