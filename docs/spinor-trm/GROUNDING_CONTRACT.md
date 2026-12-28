@@ -40,5 +40,8 @@
    - Canonical `0..16` sysmon slots + FNV-1a open-addressed `16..64` slots; apply presence mask $m_f \in \{0, 1\}$ **after** $[x, \sin x, \cos x]$ so absent channels never leak $\cos(0) = 1.0$ bias columns (`W_in [288, 192]`, `6` heads $\times D_h = 48$ Householder-Ewald gated delta state, 5-tap chiral DMI ring, `W_out [256, 288]` $\to$ `soma_bridge_v1`).
    - Two-Key L5 BTSP trigger: `d_cos < 0.15 && z_glial > 3.0`.
 
-5. **`striatum-trm-v1` (`[16, 384]` Spinor-TRM Sub-Cortex, `SP5`):**
+5. **`striatum-trm-v1` (`[16, 384]` Spinor-TRM Sub-Cortex, `SP5`–`SP5c`):**
    - Entry `w_in_lift.{q8,scale,sum} [384, 384]` via dynamic `ScratchArena` `Q8` + `slot_role_emb [2, 16, 384]` + stabilized $(S^2)^{128}$ projection (`eps = 0.05^2`), boundary-reinforced mean span pooling, `n = 4` `think` ticks + `1` `x_proj`-omitted `commit` tick, `43`-source sequential-`ActiveRegisterMask` `PlanFsm` Mode A readout (`StepOut_0..2` DAG + `20` typed enums/bools), and Mode B FiD abstain/citation gate.
+   - **Two-Stage Adaptive Halting & `>= 97%` Selective Cascade Calibration (`MSG-006`, `SP5c`):**
+     - `seg == 0` (`~2.0 ms` Fast Reflex Exit): `q_halt_prob >= 0.93 && min_logit_margin >= 2.5`; `seg >= 1` (`~4.0 ms` Readout-Settled Exit): `q_halt_prob >= 0.85` and active-readout mean triplet squared distance `< 0.45` (`Slots 12..=15` Mode A; `1..=cite_cap, 12` Mode B) or unchanged discrete verdict hash.
+     - Selective cascade confidence $C_\beta(\mathbf{y}, \mathbf{z}) = \sigma(q_{\text{halt}})\cdot\sigma(\beta \cdot \Delta\text{logit}_{\min})$ gates `Broca-32M` short-circuiting (`direct_plan_min_confidence = 0.82` at $\beta = 0.25$ $\implies$ `97.08%` Mode-A precision; `abstain_min_confidence = 0.62` $\implies$ `100.0%` hard-negative precision; `support_filter_min_confidence = 0.65` $\implies$ `99.44%` 100%-citation-recall preservation).

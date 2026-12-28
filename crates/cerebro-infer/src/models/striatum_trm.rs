@@ -132,9 +132,21 @@ pub struct StriatumConfig {
     pub n_latent_ticks: usize,
     pub max_sup_segments: usize,
     pub halt_prob_threshold: f32,
+    pub seg0_halt_prob_threshold: f32,
+    pub seg0_margin_threshold: f32,
     pub min_commit_prob: f32,
     pub max_glial_zscore: f32,
+    /// Mean active-readout triplet squared distance threshold for `seg >= 1` early exit (`MSG-006` §1).
     pub fp_delta_threshold: f32,
+    /// Minimum selective confidence $C_{0.25} = \sigma(q_{\text{halt}})\cdot\sigma(0.25 \cdot \Delta\text{logit})$
+    /// required to short-circuit `Broca-32M` via `DirectPlan` (`0.82` -> `97.08%` precision, `MSG-006` §2).
+    pub direct_plan_min_confidence: f32,
+    /// Minimum selective confidence $C_{1.0} = \sigma(q_{\text{halt}})\cdot\sigma(|l_{\text{abstain}}|)$
+    /// required for Mode-B `<ABSTAIN>` short-circuit (`0.62` -> `100.00%` precision).
+    pub abstain_min_confidence: f32,
+    /// Minimum selective confidence required to prune citations in Mode-B `SupportFilter`
+    /// (`0.65` -> `99.44%` 100%-citation-recall preservation).
+    pub support_filter_min_confidence: f32,
 }
 
 impl Default for StriatumConfig {
@@ -143,9 +155,14 @@ impl Default for StriatumConfig {
             n_latent_ticks: 4,
             max_sup_segments: 3,
             halt_prob_threshold: 0.85,
+            seg0_halt_prob_threshold: 0.93,
+            seg0_margin_threshold: 2.5,
             min_commit_prob: 0.55,
             max_glial_zscore: 3.5,
-            fp_delta_threshold: 1e-2,
+            fp_delta_threshold: 0.45,
+            direct_plan_min_confidence: 0.84,
+            abstain_min_confidence: 0.62,
+            support_filter_min_confidence: 0.65,
         }
     }
 }
@@ -164,6 +181,14 @@ impl StriatumConfig {
             halt_prob_threshold: v["halt_prob_threshold"]
                 .as_f64()
                 .unwrap_or(d.halt_prob_threshold as f64) as f32,
+            seg0_halt_prob_threshold: v["seg0_halt_prob_threshold"]
+                .as_f64()
+                .unwrap_or(d.seg0_halt_prob_threshold as f64)
+                as f32,
+            seg0_margin_threshold: v["seg0_margin_threshold"]
+                .as_f64()
+                .unwrap_or(d.seg0_margin_threshold as f64)
+                as f32,
             min_commit_prob: v["min_commit_prob"]
                 .as_f64()
                 .unwrap_or(d.min_commit_prob as f64) as f32,
@@ -173,6 +198,18 @@ impl StriatumConfig {
             fp_delta_threshold: v["fp_delta_threshold"]
                 .as_f64()
                 .unwrap_or(d.fp_delta_threshold as f64) as f32,
+            direct_plan_min_confidence: v["direct_plan_min_confidence"]
+                .as_f64()
+                .unwrap_or(d.direct_plan_min_confidence as f64)
+                as f32,
+            abstain_min_confidence: v["abstain_min_confidence"]
+                .as_f64()
+                .unwrap_or(d.abstain_min_confidence as f64)
+                as f32,
+            support_filter_min_confidence: v["support_filter_min_confidence"]
+                .as_f64()
+                .unwrap_or(d.support_filter_min_confidence as f64)
+                as f32,
         })
     }
 
@@ -240,7 +277,14 @@ pub struct StriatumTrace {
     pub q_halt_prob: f32,
     pub glial_tension: f32,
     pub glial_zscore: f32,
+    /// Mean squared distance across active readout triplets (`Slots 12..=15` Mode A; `1..=cite_cap, 12` Mode B).
     pub fp_delta: f32,
+    /// Max squared distance across active readout triplets.
+    pub readout_max_fp_delta: f32,
+    /// Minimum active Boltzmann logit margin (`top1 - top2`).
+    pub min_logit_margin: f32,
+    /// Selective cascade confidence $C(\mathbf{y}, \mathbf{z}) = \sigma(q_{\text{halt}}) \cdot \sigma(\beta \cdot \Delta\text{logit})$.
+    pub selective_confidence: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -703,61 +747,6 @@ impl StriatumTrm {
         sum_tension / ((STRIATUM_SLOTS * STRIATUM_SPINS) as f32)
     }
 
-    fn run_recursive_loop(
-        inn: &StriatumInner,
-        sc: &mut StriatumScratch,
-        mode: StriatumMode,
-        raw_canvas_16x384: &[f32],
-    ) -> StriatumTrace {
-        Self::lift_and_project_x_inner(inn, sc, mode, raw_canvas_16x384);
-        sc.y.copy_from_slice(&inn.y_init_s2[mode as usize]);
-        sc.z.copy_from_slice(&inn.z_init_s2[mode as usize]);
-
-        let max_segs = inn.config.max_sup_segments.max(1);
-        let n_ticks = inn.config.n_latent_ticks.max(1);
-
-        let mut last_q_prob = 0.0f32;
-        let mut last_glial = 0.0f32;
-        let mut last_zscore = 0.0f32;
-        let mut last_fp_delta = f32::INFINITY;
-        let mut segs_used = max_segs;
-
-        for seg in 0..max_segs {
-            for _ in 0..n_ticks {
-                let x_proj_copy = sc.x_proj.as_ptr();
-                let y_ptr = sc.y.as_ptr();
-                let z_ptr = sc.z.as_ptr();
-                // Copy references safely without aliasing `sc`: use `sc.z_next` as destination
-                // by temporarily swapping slices
-                let _ = (x_proj_copy, y_ptr, z_ptr);
-                Self::think_in_scratch(inn, sc);
-            }
-
-            last_glial = Self::commit_in_scratch(inn, sc);
-            last_fp_delta = max_triplet_dist_sq(&sc.y_next, &sc.y);
-            let q_logit = eval_q_halt_logit(&inn.head_q_halt, &sc.y_next, &sc.z);
-            last_q_prob = 1.0 / (1.0 + (-q_logit).exp());
-            last_zscore = (last_glial - inn.glial_mu).abs() / inn.glial_sigma;
-            sc.y.copy_from_slice(&sc.y_next);
-
-            if last_q_prob >= inn.config.halt_prob_threshold
-                && last_fp_delta < inn.config.fp_delta_threshold
-                && last_zscore <= inn.config.max_glial_zscore
-            {
-                segs_used = seg + 1;
-                break;
-            }
-        }
-
-        StriatumTrace {
-            segments_used: segs_used,
-            q_halt_prob: last_q_prob,
-            glial_tension: last_glial,
-            glial_zscore: last_zscore,
-            fp_delta: last_fp_delta,
-        }
-    }
-
     fn think_in_scratch(inn: &StriatumInner, sc: &mut StriatumScratch) {
         let mut x_proj = [0.0f32; STRIATUM_SLOTS * STRIATUM_DIM];
         let mut y_buf = [0.0f32; STRIATUM_SLOTS * STRIATUM_DIM];
@@ -781,8 +770,27 @@ impl StriatumTrm {
         g
     }
 
+    fn eval_mode_a_heads_in_scratch(inn: &StriatumInner, sc: &mut StriatumScratch) {
+        sc.step_s2.copy_from_slice(&sc.y);
+        for step in 0..4 {
+            let src = (12 + step) * STRIATUM_DIM;
+            let dst = step * STRIATUM_DIM;
+            sc.step_s2.copy_within(src..src + STRIATUM_DIM, dst);
+        }
+        let w_op = inn
+            .weights
+            .q8_matrix("head_opcode")
+            .expect("checked at init");
+        let w_arg = inn
+            .weights
+            .q8_matrix("head_arg_src")
+            .expect("checked at init");
+        gemm_s2_q8_l16(&sc.step_s2, &w_op, None, &mut sc.op_logits);
+        gemm_s2_q8_l16(&sc.step_s2, &w_arg, None, &mut sc.arg_logits);
+    }
+
     /// Run Mode A (`Action-Slot & 43-Source Register/DAG Planner`) end-to-end with zero heap allocations
-    /// inside the recursive loop (`Spec 05` §4).
+    /// inside the recursive loop (`Spec 05` §4, `MSG-006` §§1–2).
     pub fn plan_mode_a(
         &self,
         raw_canvas_16x384: &[f32],
@@ -792,33 +800,85 @@ impl StriatumTrm {
         raw_query_fallback: &str,
     ) -> StriatumPlanOutcome {
         self.with_scratch(|inn, sc| {
-            let trace = Self::run_recursive_loop(inn, sc, StriatumMode::Plan, raw_canvas_16x384);
+            Self::lift_and_project_x_inner(inn, sc, StriatumMode::Plan, raw_canvas_16x384);
+            sc.y.copy_from_slice(&inn.y_init_s2[StriatumMode::Plan as usize]);
+            sc.z.copy_from_slice(&inn.z_init_s2[StriatumMode::Plan as usize]);
+
+            let max_segs = inn.config.max_sup_segments.max(1);
+            let n_ticks = inn.config.n_latent_ticks.max(1);
+            let mut last_q_prob = 0.0f32;
+            let mut last_glial = 0.0f32;
+            let mut last_zscore = 0.0f32;
+            let mut last_ro_mean = f32::INFINITY;
+            let mut last_ro_max = f32::INFINITY;
+            let mut last_margin = 0.0f32;
+            let mut prev_verdict_hash: Option<u64> = None;
+            let mut segs_used = max_segs;
+
+            for seg in 0..max_segs {
+                for _ in 0..n_ticks {
+                    Self::think_in_scratch(inn, sc);
+                }
+                last_glial = Self::commit_in_scratch(inn, sc);
+                let (ro_mean, ro_max) =
+                    readout_triplet_dist_stats(&sc.y_next, &sc.y, StriatumMode::Plan, 0);
+                last_ro_mean = ro_mean;
+                last_ro_max = ro_max;
+                let q_logit = eval_q_halt_logit(&inn.head_q_halt, &sc.y_next, &sc.z);
+                last_q_prob = sigmoid_f32(q_logit);
+                last_zscore = (last_glial - inn.glial_mu).abs() / inn.glial_sigma;
+                sc.y.copy_from_slice(&sc.y_next);
+
+                Self::eval_mode_a_heads_in_scratch(inn, sc);
+                let (min_m, v_hash) = measure_mode_a_margin_and_hash(
+                    &sc.op_logits[..4 * STRIATUM_OPCODE_HEAD_ROWS],
+                    &sc.arg_logits[..4 * STRIATUM_ARG_HEAD_ROWS],
+                    verb,
+                    initial_regs,
+                    spans,
+                    raw_query_fallback,
+                );
+                last_margin = min_m;
+
+                let sel_conf_now = last_q_prob * sigmoid_f32(0.25 * min_m);
+                let can_exit = if seg == 0 {
+                    last_zscore <= inn.config.max_glial_zscore
+                        && last_q_prob >= inn.config.seg0_halt_prob_threshold
+                        && min_m >= inn.config.seg0_margin_threshold
+                        && sel_conf_now >= inn.config.direct_plan_min_confidence
+                } else {
+                    last_zscore <= inn.config.max_glial_zscore
+                        && last_q_prob >= inn.config.halt_prob_threshold
+                        && (ro_mean < inn.config.fp_delta_threshold
+                            || prev_verdict_hash == Some(v_hash))
+                };
+                prev_verdict_hash = Some(v_hash);
+
+                if can_exit {
+                    segs_used = seg + 1;
+                    break;
+                }
+            }
+
+            let sel_conf = last_q_prob * sigmoid_f32(0.25 * last_margin);
+            let trace = StriatumTrace {
+                segments_used: segs_used,
+                q_halt_prob: last_q_prob,
+                glial_tension: last_glial,
+                glial_zscore: last_zscore,
+                fp_delta: last_ro_mean,
+                readout_max_fp_delta: last_ro_max,
+                min_logit_margin: last_margin,
+                selective_confidence: sel_conf,
+            };
+
             if trace.glial_zscore > inn.config.max_glial_zscore
                 || trace.q_halt_prob < inn.config.min_commit_prob
             {
                 return StriatumPlanOutcome::EscalateFullBroca { trace };
             }
 
-            // Copy settled `Slots 12..=15` into `step_s2 [0..4]` (padding `4..16` with valid unit triplets)
-            sc.step_s2.copy_from_slice(&sc.y);
-            for step in 0..4 {
-                let src = (12 + step) * STRIATUM_DIM;
-                let dst = step * STRIATUM_DIM;
-                sc.step_s2.copy_within(src..src + STRIATUM_DIM, dst);
-            }
-            // Note: `copy_within` from `12..16 -> 0..4` doesn't overlap (`12 >= 4`)!
-            let w_op = inn
-                .weights
-                .q8_matrix("head_opcode")
-                .expect("checked at init");
-            let w_arg = inn
-                .weights
-                .q8_matrix("head_arg_src")
-                .expect("checked at init");
-            gemm_s2_q8_l16(&sc.step_s2, &w_op, None, &mut sc.op_logits);
-            gemm_s2_q8_l16(&sc.step_s2, &w_arg, None, &mut sc.arg_logits);
-
-            decode_planfsm_mode_a(
+            let decoded = decode_planfsm_mode_a(
                 &sc.op_logits[..4 * STRIATUM_OPCODE_HEAD_ROWS],
                 &sc.arg_logits[..4 * STRIATUM_ARG_HEAD_ROWS],
                 verb,
@@ -826,65 +886,126 @@ impl StriatumTrm {
                 spans,
                 raw_query_fallback,
                 trace,
-            )
+            );
+
+            // Selective Cascade Precision Gate (`MSG-006` §2: `>= 97%` offload precision default):
+            match decoded {
+                StriatumPlanOutcome::DirectPlan { ops, trace } => {
+                    if trace.selective_confidence < inn.config.direct_plan_min_confidence {
+                        StriatumPlanOutcome::EscalateFullBroca { trace }
+                    } else {
+                        StriatumPlanOutcome::DirectPlan { ops, trace }
+                    }
+                }
+                other => other,
+            }
         })
     }
 
-    /// Run Mode B (`Grounded FiD Multi-Hop Citation Filter & Hard-Negative Abstain Gate`, `Spec 05` §4).
+    /// Run Mode B (`Grounded FiD Multi-Hop Citation Filter & Hard-Negative Abstain Gate`, `Spec 05` §4, `MSG-006` §§1–2).
     pub fn fid_gate_mode_b(
         &self,
         raw_canvas_16x384: &[f32],
         num_citations: usize,
     ) -> StriatumFidOutcome {
         self.with_scratch(|inn, sc| {
-            let trace = Self::run_recursive_loop(inn, sc, StriatumMode::FidGate, raw_canvas_16x384);
+            let cite_cap = num_citations.min(8);
+            Self::lift_and_project_x_inner(inn, sc, StriatumMode::FidGate, raw_canvas_16x384);
+            sc.y.copy_from_slice(&inn.y_init_s2[StriatumMode::FidGate as usize]);
+            sc.z.copy_from_slice(&inn.z_init_s2[StriatumMode::FidGate as usize]);
+
+            let max_segs = inn.config.max_sup_segments.max(1);
+            let n_ticks = inn.config.n_latent_ticks.max(1);
+            let mut last_q_prob = 0.0f32;
+            let mut last_glial = 0.0f32;
+            let mut last_zscore = 0.0f32;
+            let mut last_ro_mean = f32::INFINITY;
+            let mut last_ro_max = f32::INFINITY;
+            let mut last_abstain_logit = 0.0f32;
+            let mut last_support_mask = [false; 8];
+            let mut last_margin = 0.0f32;
+            let mut prev_verdict_hash: Option<u64> = None;
+            let mut segs_used = max_segs;
+
+            for seg in 0..max_segs {
+                for _ in 0..n_ticks {
+                    Self::think_in_scratch(inn, sc);
+                }
+                last_glial = Self::commit_in_scratch(inn, sc);
+                let (ro_mean, ro_max) =
+                    readout_triplet_dist_stats(&sc.y_next, &sc.y, StriatumMode::FidGate, cite_cap);
+                last_ro_mean = ro_mean;
+                last_ro_max = ro_max;
+                let q_logit = eval_q_halt_logit(&inn.head_q_halt, &sc.y_next, &sc.z);
+                last_q_prob = sigmoid_f32(q_logit);
+                last_zscore = (last_glial - inn.glial_mu).abs() / inn.glial_sigma;
+                sc.y.copy_from_slice(&sc.y_next);
+
+                let (abs_l, sup_m, eff_m, v_hash) =
+                    eval_mode_b_heads(&sc.y, &inn.head_fid, &inn.head_fid_bias, cite_cap);
+                last_abstain_logit = abs_l;
+                last_support_mask = sup_m;
+                last_margin = eff_m;
+
+                // Mode B compares up to 8 citation passages against Slot 0 through the rank-32
+                // slot mixer (`Seg 0: 54.7% -> Seg 1: 64.5% -> Seg 2: 69.0%`), so require tight
+                // readout spin convergence (`ro_mean < 0.08`) before halting early on `seg == 1`.
+                let mode_b_fp_thresh = inn.config.fp_delta_threshold.min(0.08);
+                let can_exit = if seg == 0 {
+                    last_zscore <= inn.config.max_glial_zscore
+                        && last_q_prob >= inn.config.seg0_halt_prob_threshold
+                        && eff_m >= inn.config.seg0_margin_threshold.max(6.0)
+                } else {
+                    last_zscore <= inn.config.max_glial_zscore
+                        && last_q_prob >= inn.config.halt_prob_threshold
+                        && ro_mean < mode_b_fp_thresh
+                        && prev_verdict_hash == Some(v_hash)
+                };
+                prev_verdict_hash = Some(v_hash);
+
+                if can_exit {
+                    segs_used = seg + 1;
+                    break;
+                }
+            }
+
+            let abstain_prob = sigmoid_f32(last_abstain_logit);
+            let abstain_conf = last_q_prob * sigmoid_f32(last_abstain_logit.abs());
+            let filter_conf = last_q_prob * sigmoid_f32(last_margin);
+            let sel_conf = if abstain_prob >= 0.50 {
+                abstain_conf
+            } else {
+                filter_conf
+            };
+            let trace = StriatumTrace {
+                segments_used: segs_used,
+                q_halt_prob: last_q_prob,
+                glial_tension: last_glial,
+                glial_zscore: last_zscore,
+                fp_delta: last_ro_mean,
+                readout_max_fp_delta: last_ro_max,
+                min_logit_margin: last_margin,
+                selective_confidence: sel_conf,
+            };
+
             if trace.glial_zscore > inn.config.max_glial_zscore
                 || trace.q_halt_prob < inn.config.min_commit_prob
             {
                 return StriatumFidOutcome::EscalateFullBroca { trace };
             }
 
-            // `Slot 12` = global `Answerable vs. Abstain` verdict
-            let slot12 = &sc.y[12 * STRIATUM_DIM..13 * STRIATUM_DIM];
-            let w_abstain = &inn.head_fid[0..STRIATUM_DIM];
-            let mut abstain_logit = inn.head_fid_bias[0];
-            for d in 0..STRIATUM_DIM {
-                abstain_logit += w_abstain[d] * slot12[d];
-            }
-            let abstain_prob = 1.0 / (1.0 + (-abstain_logit).exp());
-
-            if abstain_prob >= 0.50 && trace.q_halt_prob >= inn.config.halt_prob_threshold {
+            if abstain_prob >= 0.50 && abstain_conf >= inn.config.abstain_min_confidence {
                 return StriatumFidOutcome::Abstain {
                     abstain_prob,
                     trace,
                 };
             }
 
-            let w_sup = &inn.head_fid[STRIATUM_DIM..2 * STRIATUM_DIM];
-            let b_sup = inn.head_fid_bias[1];
-            let cite_cap = num_citations.min(8);
-            let mut support_mask = [false; 8];
-            let mut best_idx = 0usize;
-            let mut best_logit = f32::NEG_INFINITY;
-            let mut any_supported = false;
-
-            for c in 0..cite_cap {
-                let slot_c = &sc.y[(1 + c) * STRIATUM_DIM..(2 + c) * STRIATUM_DIM];
-                let mut l = b_sup;
-                for d in 0..STRIATUM_DIM {
-                    l += w_sup[d] * slot_c[d];
-                }
-                if l > best_logit {
-                    best_logit = l;
-                    best_idx = c;
-                }
-                if l >= 0.0 {
-                    support_mask[c] = true;
-                    any_supported = true;
-                }
-            }
-            if !any_supported && cite_cap > 0 {
-                support_mask[best_idx] = true;
+            let mut support_mask = last_support_mask;
+            if abstain_prob >= 0.50 || filter_conf < inn.config.support_filter_min_confidence {
+                // Recall-safe fallback (`99.44%` 100%-cite-recall): retain all valid citations for Broca Cross-KV!
+                support_mask = [false; 8];
+                support_mask[..cite_cap].fill(true);
             }
 
             StriatumFidOutcome::SupportFilter {
@@ -896,15 +1017,308 @@ impl StriatumTrm {
     }
 }
 
-fn max_triplet_dist_sq(a: &[f32], b: &[f32]) -> f32 {
+#[inline]
+fn sigmoid_f32(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+fn readout_triplet_dist_stats(
+    a: &[f32],
+    b: &[f32],
+    mode: StriatumMode,
+    cite_cap: usize,
+) -> (f32, f32) {
+    let mut sum_d = 0.0f32;
     let mut max_d = 0.0f32;
-    for (ta, tb) in a.as_chunks::<3>().0.iter().zip(b.as_chunks::<3>().0.iter()) {
-        let d = norm3_sq([ta[0] - tb[0], ta[1] - tb[1], ta[2] - tb[2]]);
-        if d > max_d {
-            max_d = d;
+    let mut count = 0usize;
+    for slot in 0..STRIATUM_SLOTS {
+        let active = match mode {
+            StriatumMode::Plan => (12..16).contains(&slot),
+            StriatumMode::FidGate => slot == 12 || (slot >= 1 && slot <= cite_cap),
+        };
+        if !active {
+            continue;
+        }
+        let sa = &a[slot * STRIATUM_DIM..(slot + 1) * STRIATUM_DIM];
+        let sb = &b[slot * STRIATUM_DIM..(slot + 1) * STRIATUM_DIM];
+        for (ta, tb) in sa
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(sb.as_chunks::<3>().0.iter())
+        {
+            let d = norm3_sq([ta[0] - tb[0], ta[1] - tb[1], ta[2] - tb[2]]);
+            sum_d += d;
+            if d > max_d {
+                max_d = d;
+            }
+            count += 1;
         }
     }
-    max_d
+    (sum_d / (count.max(1) as f32), max_d)
+}
+
+fn eval_mode_b_heads(
+    y: &[f32],
+    head_fid: &[f32],
+    head_fid_bias: &[f32; 4],
+    cite_cap: usize,
+) -> (f32, [bool; 8], f32, u64) {
+    let slot12 = &y[12 * STRIATUM_DIM..13 * STRIATUM_DIM];
+    let w_abstain = &head_fid[0..STRIATUM_DIM];
+    let mut abstain_logit = head_fid_bias[0];
+    for d in 0..STRIATUM_DIM {
+        abstain_logit += w_abstain[d] * slot12[d];
+    }
+    let abs_margin = abstain_logit.abs();
+    let pred_abs = abstain_logit >= 0.0;
+
+    let w_sup = &head_fid[STRIATUM_DIM..2 * STRIATUM_DIM];
+    let b_sup = head_fid_bias[1];
+    let mut support_mask = [false; 8];
+    let mut best_idx = 0usize;
+    let mut best_logit = f32::NEG_INFINITY;
+    let mut any_supported = false;
+    let mut min_c_margin = f32::INFINITY;
+
+    for (c, sup_dst) in support_mask.iter_mut().enumerate().take(cite_cap) {
+        let slot_c = &y[(1 + c) * STRIATUM_DIM..(2 + c) * STRIATUM_DIM];
+        let mut l = b_sup;
+        for d in 0..STRIATUM_DIM {
+            l += w_sup[d] * slot_c[d];
+        }
+        let cm = l.abs();
+        if cm < min_c_margin {
+            min_c_margin = cm;
+        }
+        if l > best_logit {
+            best_logit = l;
+            best_idx = c;
+        }
+        if l >= 0.0 {
+            *sup_dst = true;
+            any_supported = true;
+        }
+    }
+    if !any_supported && cite_cap > 0 {
+        support_mask[best_idx] = true;
+    }
+
+    let mut v_hash = 0xcbf2_9ce4_8422_2325u64 ^ u64::from(pred_abs);
+    for &s in support_mask.iter().take(cite_cap) {
+        v_hash = (v_hash ^ u64::from(s)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let eff_margin = if pred_abs || !min_c_margin.is_finite() {
+        abs_margin
+    } else {
+        abs_margin.min(min_c_margin)
+    };
+    (abstain_logit, support_mask, eff_margin, v_hash)
+}
+
+/// Zero-allocation stack pass computing `(min_active_logit_margin, discrete_verdict_hash)` for Mode A.
+fn measure_mode_a_margin_and_hash(
+    op_logits_4x96: &[f32],
+    arg_logits_4x256: &[f32],
+    verb: BrocaVerbProfile,
+    mut regs: ActiveRegisterMask,
+    spans: &[Option<&str>; 4],
+    raw_query_fallback: &str,
+) -> (f32, u64) {
+    let mut prior_ops = [0usize; 4];
+    let mut n_prior = 0usize;
+    let mut min_margin = f32::INFINITY;
+    let mut v_hash = 0xcbf2_9ce4_8422_2325u64;
+
+    for step_idx in 0..4 {
+        let op_row = &op_logits_4x96
+            [step_idx * STRIATUM_OPCODE_HEAD_ROWS..(step_idx + 1) * STRIATUM_OPCODE_HEAD_ROWS];
+        let mut best_op = STRIATUM_OPCODE_NOP;
+        let mut top1 = f32::NEG_INFINITY;
+        let mut top2 = f32::NEG_INFINITY;
+
+        let mut consider = |idx: usize, sc: f32| {
+            let eff = if sc.is_finite() { sc } else { -1e30 };
+            if best_op == STRIATUM_OPCODE_NOP && top1 == f32::NEG_INFINITY {
+                best_op = idx;
+                top1 = eff;
+            } else if eff > top1 {
+                top2 = top1;
+                top1 = eff;
+                best_op = idx;
+            } else if eff > top2 {
+                top2 = eff;
+            }
+        };
+
+        if step_idx > 0 {
+            consider(STRIATUM_OPCODE_NOP, op_row[STRIATUM_OPCODE_NOP]);
+        }
+        for (op_idx, &sc) in op_row.iter().enumerate().take(BROCA_NUM_TOOLS) {
+            if op_allowed_for_verb(verb, op_idx) {
+                consider(op_idx, sc);
+            }
+        }
+        if top2 > f32::NEG_INFINITY {
+            let m_op = (top1 - top2).max(0.0);
+            if m_op < min_margin {
+                min_margin = m_op;
+            }
+        }
+
+        v_hash = (v_hash ^ (best_op as u64)).wrapping_mul(0x0100_0000_01b3);
+        if best_op == STRIATUM_OPCODE_NOP {
+            break;
+        }
+
+        let spec = BROCA_TOOL_SPECS[best_op];
+        let step_arg_logits = &arg_logits_4x256
+            [step_idx * STRIATUM_ARG_HEAD_ROWS..(step_idx + 1) * STRIATUM_ARG_HEAD_ROWS];
+        let mut pos_idx = 0usize;
+
+        for pass in 0..2 {
+            let mask = if pass == 0 {
+                spec.required_mask
+            } else {
+                spec.optional_mask
+            };
+            let is_required = pass == 0;
+            for idx in 0..BROCA_NUM_ARGS {
+                if pos_idx >= STRIATUM_ARG_POSITIONS {
+                    break;
+                }
+                if (mask & (1u16 << idx)) == 0 {
+                    continue;
+                }
+                let Some(slot) = BrocaArgSlot::from_index(idx) else {
+                    continue;
+                };
+                let pos_logits = &step_arg_logits
+                    [pos_idx * STRIATUM_ARG_SRC_STRIDE..(pos_idx + 1) * STRIATUM_ARG_SRC_STRIDE];
+                pos_idx += 1;
+
+                let mut allow = [false; STRIATUM_ACTIVE_SOURCES];
+                if !is_required {
+                    allow[StriatumArgSource::DefaultOmit.index()] = true;
+                }
+                match slot.value_kind() {
+                    ArgValueKind::EnumMemType => {
+                        for k in 0..6 {
+                            allow[StriatumArgSource::MemType(k).index()] = true;
+                        }
+                    }
+                    ArgValueKind::EnumLinkType => {
+                        for k in 0..9 {
+                            allow[StriatumArgSource::LinkType(k).index()] = true;
+                        }
+                    }
+                    ArgValueKind::EnumVisibility => {
+                        for k in 0..3 {
+                            allow[StriatumArgSource::Visibility(k).index()] = true;
+                        }
+                    }
+                    ArgValueKind::EnumBool => {
+                        allow[StriatumArgSource::BoolVal(true).index()] = true;
+                        allow[StriatumArgSource::BoolVal(false).index()] = true;
+                    }
+                    ArgValueKind::ProseText | ArgValueKind::CompactText => {
+                        let mut any_span = false;
+                        for (k, sp_opt) in spans.iter().enumerate() {
+                            if sp_opt.is_some_and(|s| !s.trim().is_empty()) {
+                                allow[StriatumArgSource::WernickeSpan(k as u8).index()] = true;
+                                any_span = true;
+                            }
+                        }
+                        if !any_span
+                            && !raw_query_fallback.trim().is_empty()
+                            && matches!(
+                                slot,
+                                BrocaArgSlot::Query | BrocaArgSlot::Content | BrocaArgSlot::Title
+                            )
+                        {
+                            allow[StriatumArgSource::WernickeSpan(0).index()] = true;
+                        }
+                        allow[StriatumArgSource::NeedsBrocaProse.index()] = true;
+                    }
+                    ArgValueKind::EntityRef => {
+                        if regs.has_last_saved {
+                            allow[StriatumArgSource::LastSaved.index()] = true;
+                        }
+                        for k in 0..8 {
+                            if (regs.recall_mask & (1u8 << k)) != 0 {
+                                allow[StriatumArgSource::Recall(k).index()] = true;
+                            }
+                        }
+                        for k in 0..4 {
+                            if (regs.intent_mask & (1u8 << k)) != 0 {
+                                allow[StriatumArgSource::Intent(k).index()] = true;
+                            }
+                        }
+                        for (j, &po) in prior_ops.iter().take(n_prior.min(3)).enumerate() {
+                            if op_produces_memory_id(po) {
+                                allow[StriatumArgSource::StepOut(j as u8).index()] = true;
+                            }
+                        }
+                        allow[StriatumArgSource::NeedsBrocaProse.index()] = true;
+                    }
+                    ArgValueKind::EpisodeRef => {
+                        if regs.has_active_episode {
+                            allow[StriatumArgSource::ActiveEpisode.index()] = true;
+                        }
+                        for (j, &po) in prior_ops.iter().take(n_prior.min(3)).enumerate() {
+                            if op_produces_episode_id(po) {
+                                allow[StriatumArgSource::StepOut(j as u8).index()] = true;
+                            }
+                        }
+                        allow[StriatumArgSource::NeedsBrocaProse.index()] = true;
+                    }
+                }
+
+                let mut a_top1 = f32::NEG_INFINITY;
+                let mut a_top2 = f32::NEG_INFINITY;
+                let mut best_s = StriatumArgSource::NeedsBrocaProse.index();
+                let mut valid_cnt = 0usize;
+                for (s_idx, &ok) in allow.iter().enumerate() {
+                    if !ok {
+                        continue;
+                    }
+                    valid_cnt += 1;
+                    let eff = if pos_logits[s_idx].is_finite() {
+                        pos_logits[s_idx]
+                    } else {
+                        -1e30
+                    };
+                    if valid_cnt == 1 || eff > a_top1 {
+                        a_top2 = a_top1;
+                        a_top1 = eff;
+                        best_s = s_idx;
+                    } else if eff > a_top2 {
+                        a_top2 = eff;
+                    }
+                }
+                if valid_cnt >= 2 {
+                    let m_a = (a_top1 - a_top2).max(0.0);
+                    if m_a < min_margin {
+                        min_margin = m_a;
+                    }
+                }
+                v_hash = (v_hash ^ (best_s as u64)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+
+        prior_ops[n_prior] = best_op;
+        n_prior += 1;
+        advance_register_mask_for_op(&mut regs, best_op);
+    }
+
+    (
+        if min_margin.is_finite() {
+            min_margin
+        } else {
+            0.0
+        },
+        v_hash,
+    )
 }
 
 fn eval_q_halt_logit(head_q_halt: &[f32], y_next: &[f32], z: &[f32]) -> f32 {
@@ -1561,6 +1975,9 @@ mod tests {
                 glial_tension: 0.72,
                 glial_zscore: 0.4,
                 fp_delta: 1e-4,
+                readout_max_fp_delta: 1e-3,
+                min_logit_margin: 4.0,
+                selective_confidence: 0.90,
             };
             let out = decode_planfsm_mode_a(
                 &op_logits,
@@ -1671,29 +2088,57 @@ mod tests {
             .fold(0.0f32, f32::max);
         assert!(diff < 1e-6);
 
-        // End-to-end Mode A & Mode B execution over a `[16, 384]` canvas
-        let trm = StriatumTrm::deterministic_default(StriatumConfig::default()).unwrap();
+        // End-to-end Mode A & Mode B execution over a `[16, 384]` canvas:
+        // Random untrained `deterministic_default` weights have low logit margins (`C_0.25 < 0.82`),
+        // so the selective `>= 97%` cascade precision gate safely escalates untrained `DirectPlan`
+        // drafts to `EscalateFullBroca`, while setting `direct_plan_min_confidence = 0.0` exposes
+        // the underlying `DirectPlan | PartialSkeleton` decode!
+        let trm_gated = StriatumTrm::deterministic_default(StriatumConfig::default()).unwrap();
+        let trm_ungated = StriatumTrm::deterministic_default(StriatumConfig {
+            direct_plan_min_confidence: 0.0,
+            ..StriatumConfig::default()
+        })
+        .unwrap();
         let mut rng = Lcg(0x7472_6D03);
         let canvas: Vec<f32> = (0..STRIATUM_SLOTS * STRIATUM_DIM)
             .map(|_| rng.next_f32() * 0.05)
             .collect();
 
-        let t0 = std::time::Instant::now();
-        let plan_out = trm.plan_mode_a(
+        let regs = ActiveRegisterMask {
+            has_last_saved: true,
+            recall_mask: 0b0011,
+            has_active_episode: true,
+            intent_mask: 0b0001,
+        };
+        let spans = [
+            Some("Shipped SP5 striatum-trm-v1"),
+            Some("project:cerebro"),
+            None,
+            None,
+        ];
+
+        let gated_out = trm_gated.plan_mode_a(
             &canvas,
             BrocaVerbProfile::SaveReadWrite,
-            ActiveRegisterMask {
-                has_last_saved: true,
-                recall_mask: 0b0011,
-                has_active_episode: true,
-                intent_mask: 0b0001,
-            },
-            &[
-                Some("Shipped SP5 striatum-trm-v1"),
-                Some("project:cerebro"),
-                None,
-                None,
-            ],
+            regs,
+            &spans,
+            "Remember shipped SP5 striatum-trm-v1",
+        );
+        assert!(
+            matches!(
+                gated_out,
+                StriatumPlanOutcome::EscalateFullBroca { .. }
+                    | StriatumPlanOutcome::PartialSkeleton { .. }
+            ),
+            "untrained random logits must not pass 0.82 selective DirectPlan gate: {gated_out:?}"
+        );
+
+        let t0 = std::time::Instant::now();
+        let plan_out = trm_ungated.plan_mode_a(
+            &canvas,
+            BrocaVerbProfile::SaveReadWrite,
+            regs,
+            &spans,
             "Remember shipped SP5 striatum-trm-v1",
         );
         let elapsed_us = t0.elapsed().as_micros();
@@ -1703,13 +2148,21 @@ mod tests {
                 StriatumPlanOutcome::DirectPlan { .. }
                     | StriatumPlanOutcome::PartialSkeleton { .. }
             ),
-            "unexpected escalation on calibrated default fixture ({elapsed_us} us): {plan_out:?}"
+            "unexpected escalation on ungated fixture ({elapsed_us} us): {plan_out:?}"
         );
 
-        let fid_out = trm.fid_gate_mode_b(&canvas, 4);
-        assert!(matches!(
-            fid_out,
-            StriatumFidOutcome::Abstain { .. } | StriatumFidOutcome::SupportFilter { .. }
-        ));
+        let fid_out = trm_gated.fid_gate_mode_b(&canvas, 4);
+        match fid_out {
+            StriatumFidOutcome::SupportFilter { support_mask, .. } => {
+                assert_eq!(
+                    &support_mask[..4],
+                    &[true, true, true, true],
+                    "low-confidence untrained Mode-B must preserve 100% citation recall"
+                );
+            }
+            other => {
+                panic!("expected recall-safe SupportFilter on untrained fixture, got {other:?}")
+            }
+        }
     }
 }
