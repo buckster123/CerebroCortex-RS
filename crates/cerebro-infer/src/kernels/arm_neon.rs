@@ -362,3 +362,240 @@ unsafe fn matmul_q8_neon_baseline(
         r += 1;
     }
 }
+
+/// Zero-reduction constant-scale (`127.0`) `NEON` `vcvtnq_s32_f32` activation packer (`SP3`, `D21`).
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn quantize_s2_q8_neon(s_f32: &[f32], dst_i8: &mut [i8], dst_u8: &mut [u8]) {
+    let scale_v = vdupq_n_f32(127.0);
+    let min_v = vdupq_n_f32(-127.0);
+    let max_v = vdupq_n_f32(127.0);
+    let bias_u8 = vdupq_n_u8(0x80);
+
+    for (blk_idx, blk) in s_f32.as_chunks::<Q8_BLOCK_SIZE>().0.iter().enumerate() {
+        let p = blk.as_ptr();
+        let q0 = vcvtnq_s32_f32(vminq_f32(
+            vmaxq_f32(vmulq_f32(vld1q_f32(p), scale_v), min_v),
+            max_v,
+        ));
+        let q1 = vcvtnq_s32_f32(vminq_f32(
+            vmaxq_f32(vmulq_f32(vld1q_f32(p.add(4)), scale_v), min_v),
+            max_v,
+        ));
+        let q2 = vcvtnq_s32_f32(vminq_f32(
+            vmaxq_f32(vmulq_f32(vld1q_f32(p.add(8)), scale_v), min_v),
+            max_v,
+        ));
+        let q3 = vcvtnq_s32_f32(vminq_f32(
+            vmaxq_f32(vmulq_f32(vld1q_f32(p.add(12)), scale_v), min_v),
+            max_v,
+        ));
+        let q4 = vcvtnq_s32_f32(vminq_f32(
+            vmaxq_f32(vmulq_f32(vld1q_f32(p.add(16)), scale_v), min_v),
+            max_v,
+        ));
+        let q5 = vcvtnq_s32_f32(vminq_f32(
+            vmaxq_f32(vmulq_f32(vld1q_f32(p.add(20)), scale_v), min_v),
+            max_v,
+        ));
+        let q6 = vcvtnq_s32_f32(vminq_f32(
+            vmaxq_f32(vmulq_f32(vld1q_f32(p.add(24)), scale_v), min_v),
+            max_v,
+        ));
+        let q7 = vcvtnq_s32_f32(vminq_f32(
+            vmaxq_f32(vmulq_f32(vld1q_f32(p.add(28)), scale_v), min_v),
+            max_v,
+        ));
+
+        let n01 = vcombine_s16(vqmovn_s32(q0), vqmovn_s32(q1));
+        let n23 = vcombine_s16(vqmovn_s32(q2), vqmovn_s32(q3));
+        let n45 = vcombine_s16(vqmovn_s32(q4), vqmovn_s32(q5));
+        let n67 = vcombine_s16(vqmovn_s32(q6), vqmovn_s32(q7));
+
+        let packed_lo = vcombine_s8(vqmovn_s16(n01), vqmovn_s16(n23));
+        let packed_hi = vcombine_s8(vqmovn_s16(n45), vqmovn_s16(n67));
+
+        let base = blk_idx * Q8_BLOCK_SIZE;
+        let i8_ptr = dst_i8.as_mut_ptr().add(base);
+        let u8_ptr = dst_u8.as_mut_ptr().add(base);
+        vst1q_s8(i8_ptr, packed_lo);
+        vst1q_s8(i8_ptr.add(16), packed_hi);
+        vst1q_u8(u8_ptr, veorq_u8(vreinterpretq_u8_s8(packed_lo), bias_u8));
+        vst1q_u8(
+            u8_ptr.add(16),
+            veorq_u8(vreinterpretq_u8_s8(packed_hi), bias_u8),
+        );
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) unsafe fn block_dots_s2_q8_i32_neon(
+    rows: usize,
+    x_i8: &[i8],
+    weight: &Q8MatrixView<'_>,
+    out_dots: &mut [i32],
+) {
+    let n_cols = weight.out_dim;
+    let k_dim = weight.in_dim;
+    let blocks = k_dim / Q8_BLOCK_SIZE;
+    let use_sdot = has_dotprod();
+    for m in 0..rows {
+        let x_ptr = x_i8.as_ptr().add(m * k_dim);
+        for r in 0..n_cols {
+            let w_ptr = weight.q8.as_ptr().add(r * k_dim);
+            let dst_base = (m * n_cols + r) * blocks;
+            for b in 0..blocks {
+                let off = b * Q8_BLOCK_SIZE;
+                out_dots[dst_base + b] = if use_sdot {
+                    dot32_i8_sdot(x_ptr.add(off), w_ptr.add(off))
+                } else {
+                    dot32_i8_neon_widen(x_ptr.add(off), w_ptr.add(off))
+                };
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) unsafe fn matmul_s2_q8_neon(
+    rows: usize,
+    x_i8: &[i8],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    if has_dotprod() {
+        matmul_s2_q8_neon_sdot(rows, x_i8, weight, bias, out);
+    } else {
+        matmul_s2_q8_neon_baseline(rows, x_i8, weight, bias, out);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn matmul_s2_q8_neon_sdot(
+    rows: usize,
+    x_i8: &[i8],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    const MAX_STACK_BLOCKS: usize = 128;
+    const INV127: f32 = 1.0 / 127.0;
+    let n_cols = weight.out_dim;
+    let k_dim = weight.in_dim;
+    let blocks = k_dim / Q8_BLOCK_SIZE;
+
+    let mut sw_stack = [[0.0f32; 4]; MAX_STACK_BLOCKS];
+    let mut sw_heap = if blocks > MAX_STACK_BLOCKS {
+        vec![[0.0f32; 4]; blocks]
+    } else {
+        Vec::new()
+    };
+    let sw_buf: &mut [[f32; 4]] = if blocks > MAX_STACK_BLOCKS {
+        &mut sw_heap[..blocks]
+    } else {
+        &mut sw_stack[..blocks]
+    };
+
+    let mut r = 0usize;
+    while r + 4 <= n_cols {
+        let w0 = weight.q8.as_ptr().add(r * k_dim);
+        let w1 = weight.q8.as_ptr().add((r + 1) * k_dim);
+        let w2 = weight.q8.as_ptr().add((r + 2) * k_dim);
+        let w3 = weight.q8.as_ptr().add((r + 3) * k_dim);
+
+        let sw0 = &weight.scales[r * blocks..(r + 1) * blocks];
+        let sw1 = &weight.scales[(r + 1) * blocks..(r + 2) * blocks];
+        let sw2 = &weight.scales[(r + 2) * blocks..(r + 3) * blocks];
+        let sw3 = &weight.scales[(r + 3) * blocks..(r + 4) * blocks];
+        for b in 0..blocks {
+            sw_buf[b] = [
+                sw0[b].to_f32(),
+                sw1[b].to_f32(),
+                sw2[b].to_f32(),
+                sw3[b].to_f32(),
+            ];
+        }
+
+        let b0 = bias.map(|b| b[r]).unwrap_or(0.0);
+        let b1 = bias.map(|b| b[r + 1]).unwrap_or(0.0);
+        let b2 = bias.map(|b| b[r + 2]).unwrap_or(0.0);
+        let b3 = bias.map(|b| b[r + 3]).unwrap_or(0.0);
+
+        for m in 0..rows {
+            let x_ptr = x_i8.as_ptr().add(m * k_dim);
+            let mut a0 = 0.0f32;
+            let mut a1 = 0.0f32;
+            let mut a2 = 0.0f32;
+            let mut a3 = 0.0f32;
+
+            for b in 0..blocks {
+                let off = b * Q8_BLOCK_SIZE;
+                let xp = x_ptr.add(off);
+                let sw = *sw_buf.get_unchecked(b);
+                a0 += (dot32_i8_sdot(xp, w0.add(off)) as f32) * sw[0];
+                a1 += (dot32_i8_sdot(xp, w1.add(off)) as f32) * sw[1];
+                a2 += (dot32_i8_sdot(xp, w2.add(off)) as f32) * sw[2];
+                a3 += (dot32_i8_sdot(xp, w3.add(off)) as f32) * sw[3];
+            }
+
+            let out_base = m * n_cols + r;
+            *out.get_unchecked_mut(out_base) = a0 * INV127 + b0;
+            *out.get_unchecked_mut(out_base + 1) = a1 * INV127 + b1;
+            *out.get_unchecked_mut(out_base + 2) = a2 * INV127 + b2;
+            *out.get_unchecked_mut(out_base + 3) = a3 * INV127 + b3;
+        }
+        r += 4;
+    }
+
+    while r < n_cols {
+        let wp = weight.q8.as_ptr().add(r * k_dim);
+        let sw_row = &weight.scales[r * blocks..(r + 1) * blocks];
+        for b in 0..blocks {
+            sw_buf[b][0] = sw_row[b].to_f32();
+        }
+        let br = bias.map(|b| b[r]).unwrap_or(0.0);
+        for m in 0..rows {
+            let x_ptr = x_i8.as_ptr().add(m * k_dim);
+            let mut acc = 0.0f32;
+            for b in 0..blocks {
+                let off = b * Q8_BLOCK_SIZE;
+                acc += (dot32_i8_sdot(x_ptr.add(off), wp.add(off)) as f32) * sw_buf[b][0];
+            }
+            out[m * n_cols + r] = acc * INV127 + br;
+        }
+        r += 1;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn matmul_s2_q8_neon_baseline(
+    rows: usize,
+    x_i8: &[i8],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    const INV127: f32 = 1.0 / 127.0;
+    let n_cols = weight.out_dim;
+    let k_dim = weight.in_dim;
+    let blocks = k_dim / Q8_BLOCK_SIZE;
+
+    for r in 0..n_cols {
+        let wp = weight.q8.as_ptr().add(r * k_dim);
+        let sw_row = &weight.scales[r * blocks..(r + 1) * blocks];
+        let br = bias.map(|b| b[r]).unwrap_or(0.0);
+        for m in 0..rows {
+            let x_ptr = x_i8.as_ptr().add(m * k_dim);
+            let mut acc = 0.0f32;
+            for b in 0..blocks {
+                let off = b * Q8_BLOCK_SIZE;
+                acc +=
+                    (dot32_i8_neon_widen(x_ptr.add(off), wp.add(off)) as f32) * sw_row[b].to_f32();
+            }
+            out[m * n_cols + r] = acc * INV127 + br;
+        }
+    }
+}
