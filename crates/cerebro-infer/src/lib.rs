@@ -12,6 +12,7 @@ pub mod gpu;
 pub mod kernels;
 pub mod models;
 pub mod pack;
+pub mod spinor;
 pub mod tokenizer;
 
 use std::fmt;
@@ -23,7 +24,10 @@ pub use gpu::{
     set_dispatch_policy_override, ComputeTarget, DispatchPolicy, GpuAdapterSummary, GpuBackendKind,
     WorkloadKind,
 };
-pub use kernels::{active_simd_backend, SimdBackend};
+pub use kernels::{
+    active_simd_backend, gemm_s2_q8_l16, gemm_s2_q8_l16_with_backend, gemv_s2_q8,
+    gemv_s2_q8_with_backend, quantize_s2_q8, SimdBackend,
+};
 pub use models::{
     build_grounded_chat_vocab_mask, build_unit_rms_cls_plus_mean_patch,
     compute_log_mel_patches_16x16, decode_wav_mono_16khz, extract_revin_multiscale_patches,
@@ -50,6 +54,12 @@ pub use models::{
 pub use pack::{
     pack_safetensors_bytes_to_q8, pack_safetensors_file_to_q8, F16MatrixView, F32MatrixView,
     LinearWeightView, MmapWeights, Q8MatrixView, Q8_BLOCK_SIZE,
+};
+pub use spinor::{
+    baoab_step_s2_slice, baoab_tick_s2, cayley_rotate_unit, cross3, dot3, glial_ball_squash3,
+    glial_ball_squash_slice, norm3_sq, normalize_s2_flat_in_place, normalize_s2_triplet,
+    parallel_transport3, project_tangent3, AdaptiveSpinorBlock, AdaptiveSpinorConfig,
+    AdaptiveSpinorOutcome,
 };
 pub use tokenizer::{
     BatchEncoding, ClipBatchEncoding, ClipBpeTokenizer, TokenizedSequence, WordPieceTokenizer,

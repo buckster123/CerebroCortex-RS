@@ -345,6 +345,25 @@ impl MmapWeights {
         Err(InferError::MissingTensor(candidates.join(" | ")))
     }
 
+    /// Load an arbitrary-rank tensor (`F32`, `F16`, or `BF16`) into an owned `Vec<f32>` after validating `expected_shape`.
+    pub fn load_f32_tensor(
+        &self,
+        candidates: &[&str],
+        expected_shape: &[usize],
+    ) -> Result<Vec<f32>> {
+        let name = self
+            .resolve_name(candidates)
+            .ok_or_else(|| InferError::MissingTensor(candidates.join(" | ")))?;
+        let (meta, bytes) = self.raw_slice(name)?;
+        if meta.shape.as_slice() != expected_shape {
+            return Err(InferError::ShapeMismatch(format!(
+                "{name}: expected shape {expected_shape:?}, got {:?}",
+                meta.shape
+            )));
+        }
+        decode_to_f32_vec(meta.dtype, bytes, name)
+    }
+
     /// Load a 1D vector (`F32`, `F16`, or `BF16`) into an owned `Vec<f32>` (used once at model init for norms/biases).
     pub fn load_f32_vec(&self, candidates: &[&str]) -> Result<Vec<f32>> {
         let name = self
@@ -448,6 +467,17 @@ fn is_embedding_lookup_table(name: &str) -> bool {
         || name.ends_with(".pos_embed")
 }
 
+/// Tiny 2D Spinor-TRM / MTS-Spinor structural mixers (`<= 6 KiB`) preserved in exact `F32` (`Spec 05` §3.1).
+fn is_f32_preserved_2d(name: &str) -> bool {
+    name.ends_with("slot_gate")
+        || name.ends_with("slot_up")
+        || name.ends_with("slot_down")
+        || name == "head_fid"
+        || name.ends_with(".head_fid")
+        || name == "dmi_ex"
+        || name == "dmi_chiral"
+}
+
 /// Quantize a single row-major `[out_dim, in_dim]` `f32` matrix into `(q8, scales_f16, sums_i16)`.
 pub fn quantize_matrix_q8_0(
     weights: &[f32],
@@ -535,7 +565,19 @@ pub fn pack_safetensors_bytes(src_bytes: &[u8], mode: PrecisionMode) -> Result<V
 
         if let Some((rows, cols)) = effective_2d {
             let f32_vals = decode_to_f32_vec(view.dtype(), view.data(), &name)?;
-            if is_embedding_lookup_table(&name)
+            if is_f32_preserved_2d(&name) || mode == PrecisionMode::F32 {
+                let mut f32_bytes = Vec::with_capacity(f32_vals.len() * 4);
+                for v in f32_vals {
+                    f32_bytes.extend_from_slice(&v.to_le_bytes());
+                }
+                entries.push(PackedEntry {
+                    tier: 2,
+                    name,
+                    dtype: "F32",
+                    shape: vec![rows, cols],
+                    bytes: f32_bytes,
+                });
+            } else if is_embedding_lookup_table(&name)
                 || mode == PrecisionMode::F16
                 || !cols.is_multiple_of(Q8_BLOCK_SIZE)
             {
@@ -550,18 +592,6 @@ pub fn pack_safetensors_bytes(src_bytes: &[u8], mode: PrecisionMode) -> Result<V
                     dtype: "F16",
                     shape: vec![rows, cols],
                     bytes: f16_bytes,
-                });
-            } else if mode == PrecisionMode::F32 {
-                let mut f32_bytes = Vec::with_capacity(f32_vals.len() * 4);
-                for v in f32_vals {
-                    f32_bytes.extend_from_slice(&v.to_le_bytes());
-                }
-                entries.push(PackedEntry {
-                    tier: 2,
-                    name,
-                    dtype: "F32",
-                    shape: vec![rows, cols],
-                    bytes: f32_bytes,
                 });
             } else {
                 // `Separated Q8_0`: `<name>.q8` (Tier 0 if `% 64 == 0`, else Tier 1 `% 32 == 0`),

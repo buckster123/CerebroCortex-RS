@@ -582,3 +582,194 @@ pub fn l2_normalize_inplace(v: &mut [f32]) {
         *x /= denom;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Zero-Reduction Constant-Scale (`127.0` / `1/127`) `(S^2)^C` W8A8 Kernels (`SP3`, `D21`)
+// ---------------------------------------------------------------------------
+
+/// Pack unit-sphere $(S^2)^C$ activations (`s_k in [-1, 1]`, `len % 32 == 0`) with compile-time
+/// constant scale `127.0` (`0` horizontal `absmax` reductions, `0` divisions).
+pub fn quantize_s2_q8(s_f32: &[f32], dst_i8: &mut [i8], dst_u8: &mut [u8]) {
+    assert_eq!(s_f32.len() % Q8_BLOCK_SIZE, 0);
+    assert_eq!(s_f32.len(), dst_i8.len());
+    assert_eq!(s_f32.len(), dst_u8.len());
+
+    #[cfg(target_arch = "x86_64")]
+    if x86_avx2::is_supported() {
+        unsafe { x86_avx2::quantize_s2_q8_avx2(s_f32, dst_i8, dst_u8) };
+        return;
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if arm_neon::is_supported() {
+        unsafe { arm_neon::quantize_s2_q8_neon(s_f32, dst_i8, dst_u8) };
+        return;
+    }
+
+    scalar::quantize_s2_q8_scalar(s_f32, dst_i8, dst_u8);
+}
+
+/// Compute raw 32-element `i32` block dot products `[rows * out_dim * (in_dim / 32)]` on a
+/// specific `SimdBackend` for `0 ULP` integer accumulator parity testing (`SP3`).
+pub fn block_dots_s2_q8_i32_with_backend(
+    backend: SimdBackend,
+    rows: usize,
+    act_s2: &[f32],
+    weight: &Q8MatrixView<'_>,
+    out_dots: &mut [i32],
+) {
+    assert_eq!(act_s2.len(), rows * weight.in_dim);
+    let mut x_i8 = vec![0i8; act_s2.len()];
+    let mut x_u8 = vec![128u8; act_s2.len()];
+    scalar::quantize_s2_q8_scalar(act_s2, &mut x_i8, &mut x_u8);
+
+    match backend {
+        #[cfg(target_arch = "x86_64")]
+        SimdBackend::Avx512Vnni if x86_avx512::is_supported() => unsafe {
+            x86_avx512::block_dots_s2_q8_i32_avx512_vnni(rows, &x_u8, weight, out_dots);
+        },
+        #[cfg(target_arch = "x86_64")]
+        SimdBackend::Avx2Fma if x86_avx2::is_supported() => unsafe {
+            x86_avx2::block_dots_s2_q8_i32_avx2(rows, &x_i8, weight, out_dots);
+        },
+        #[cfg(target_arch = "aarch64")]
+        SimdBackend::ArmNeonDot if arm_neon::is_supported() => unsafe {
+            arm_neon::block_dots_s2_q8_i32_neon(rows, &x_i8, weight, out_dots);
+        },
+        _ => scalar::block_dots_s2_q8_i32_scalar(rows, &x_i8, weight, out_dots),
+    }
+}
+
+/// Dispatch pre-packed $(S^2)^C$ `W8A8` GEMV/GEMM (`rows x in_dim` against `[out_dim, in_dim]`)
+/// with hoisted `1.0 / 127.0` scale on a specific `SimdBackend`.
+pub fn matmul_s2_q8_packed_with_backend(
+    backend: SimdBackend,
+    rows: usize,
+    x_i8: &[i8],
+    x_u8: &[u8],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    assert_eq!(x_i8.len(), rows * weight.in_dim);
+    assert_eq!(x_u8.len(), rows * weight.in_dim);
+    assert_eq!(out.len(), rows * weight.out_dim);
+    if let Some(b) = bias {
+        assert_eq!(b.len(), weight.out_dim);
+    }
+
+    match backend {
+        #[cfg(target_arch = "x86_64")]
+        SimdBackend::Avx512Vnni if x86_avx512::is_supported() => unsafe {
+            x86_avx512::matmul_s2_q8_avx512_vnni(rows, x_u8, weight, bias, out);
+        },
+        #[cfg(target_arch = "x86_64")]
+        SimdBackend::Avx2Fma if x86_avx2::is_supported() => unsafe {
+            x86_avx2::matmul_s2_q8_avx2(rows, x_i8, weight, bias, out);
+        },
+        #[cfg(target_arch = "aarch64")]
+        SimdBackend::ArmNeonDot if arm_neon::is_supported() => unsafe {
+            arm_neon::matmul_s2_q8_neon(rows, x_i8, weight, bias, out);
+        },
+        _ => scalar::matmul_s2_q8_scalar(rows, x_i8, weight, bias, out),
+    }
+}
+
+#[repr(align(64))]
+struct AlignedI8Buf<const N: usize>([i8; N]);
+
+#[repr(align(64))]
+struct AlignedU8Buf<const N: usize>([u8; N]);
+
+/// Zero-allocation single-row $(S^2)^C$ `W8A8` GEMV (`act_s2 [K] @ weight [N, K]^T + bias`) on a chosen `SimdBackend`.
+pub fn gemv_s2_q8_with_backend(
+    backend: SimdBackend,
+    act_s2: &[f32],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    const MAX_STACK_K: usize = 1024;
+    let k = weight.in_dim;
+    assert_eq!(act_s2.len(), k);
+    assert_eq!(k % Q8_BLOCK_SIZE, 0);
+
+    if k <= MAX_STACK_K {
+        let mut i8_buf = AlignedI8Buf([0i8; MAX_STACK_K]);
+        let mut u8_buf = AlignedU8Buf([128u8; MAX_STACK_K]);
+        quantize_s2_q8(act_s2, &mut i8_buf.0[..k], &mut u8_buf.0[..k]);
+        matmul_s2_q8_packed_with_backend(
+            backend,
+            1,
+            &i8_buf.0[..k],
+            &u8_buf.0[..k],
+            weight,
+            bias,
+            out,
+        );
+    } else {
+        let mut i8_vec = vec![0i8; k];
+        let mut u8_vec = vec![128u8; k];
+        quantize_s2_q8(act_s2, &mut i8_vec, &mut u8_vec);
+        matmul_s2_q8_packed_with_backend(backend, 1, &i8_vec, &u8_vec, weight, bias, out);
+    }
+}
+
+/// Zero-allocation single-row $(S^2)^C$ `W8A8` GEMV using the active runtime SIMD backend.
+#[inline]
+pub fn gemv_s2_q8(
+    act_s2: &[f32],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    gemv_s2_q8_with_backend(active_simd_backend(), act_s2, weight, bias, out);
+}
+
+/// Zero-allocation 16-slot micro-batched $(S^2)^C$ `W8A8` GEMM (`act_s2 [16, K] @ weight [N, K]^T + bias`,
+/// `Spec 04a` §2) reusing L1D-tiled `1x4` weight rows across all 16 TRM canvas slots.
+pub fn gemm_s2_q8_l16_with_backend(
+    backend: SimdBackend,
+    act_s2: &[f32],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    const L16: usize = 16;
+    const MAX_STACK_ELEMS: usize = L16 * 1024; // covers K <= 1024 (including K = 384 and K = 768) with 0 heap allocs
+    let k = weight.in_dim;
+    let total = L16 * k;
+    assert_eq!(act_s2.len(), total);
+    assert_eq!(k % Q8_BLOCK_SIZE, 0);
+
+    if total <= MAX_STACK_ELEMS {
+        let mut i8_buf = AlignedI8Buf([0i8; MAX_STACK_ELEMS]);
+        let mut u8_buf = AlignedU8Buf([128u8; MAX_STACK_ELEMS]);
+        quantize_s2_q8(act_s2, &mut i8_buf.0[..total], &mut u8_buf.0[..total]);
+        matmul_s2_q8_packed_with_backend(
+            backend,
+            L16,
+            &i8_buf.0[..total],
+            &u8_buf.0[..total],
+            weight,
+            bias,
+            out,
+        );
+    } else {
+        let mut i8_vec = vec![0i8; total];
+        let mut u8_vec = vec![128u8; total];
+        quantize_s2_q8(act_s2, &mut i8_vec, &mut u8_vec);
+        matmul_s2_q8_packed_with_backend(backend, L16, &i8_vec, &u8_vec, weight, bias, out);
+    }
+}
+
+/// Zero-allocation 16-slot micro-batched $(S^2)^C$ `W8A8` GEMM using the active runtime SIMD backend.
+#[inline]
+pub fn gemm_s2_q8_l16(
+    act_s2: &[f32],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    gemm_s2_q8_l16_with_backend(active_simd_backend(), act_s2, weight, bias, out);
+}
