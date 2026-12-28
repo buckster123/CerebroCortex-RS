@@ -425,10 +425,10 @@ def export_synthetic_striatum(out_dir: Path) -> None:
         for d in range(STRIATUM_DIM):
             head_op[op_row * STRIATUM_DIM + d] += gain * duals[step_k][d]
 
-    add_op_row(0, 0, 6.0)
-    add_op_row(0, 1, 6.0)
-    add_op_row(5, 2, 6.0)
-    add_op_row(67, 3, 6.0)
+    add_op_row(0, 0, 8.0)
+    add_op_row(0, 1, 8.0)
+    add_op_row(5, 2, 8.0)
+    add_op_row(67, 3, 8.0)
 
     head_arg = [0.0] * (STRIATUM_ARG_HEAD_ROWS * STRIATUM_DIM)
 
@@ -437,16 +437,16 @@ def export_synthetic_striatum(out_dir: Path) -> None:
         for d in range(STRIATUM_DIM):
             head_arg[row * STRIATUM_DIM + d] += gain * duals[step_k][d]
 
-    add_arg_row(0, 0, 0, 6.0)
+    add_arg_row(0, 0, 0, 8.0)
     for p in (1, 2, 3):
-        add_arg_row(p, 38, 0, 6.0)
-    add_arg_row(0, 1, 1, 6.0)
+        add_arg_row(p, 38, 0, 8.0)
+    add_arg_row(0, 1, 1, 8.0)
     for p in (1, 2, 3):
-        add_arg_row(p, 38, 1, 6.0)
-    add_arg_row(0, 39, 2, 6.0)
-    add_arg_row(1, 40, 2, 6.0)
-    add_arg_row(2, 25, 2, 6.0)
-    add_arg_row(3, 38, 2, 6.0)
+        add_arg_row(p, 38, 1, 8.0)
+    add_arg_row(0, 39, 2, 8.0)
+    add_arg_row(1, 40, 2, 8.0)
+    add_arg_row(2, 25, 2, 8.0)
+    add_arg_row(3, 38, 2, 8.0)
 
     s12_b = y_b0[12 * STRIATUM_DIM : 13 * STRIATUM_DIM]
     head_fid = [0.0] * (4 * STRIATUM_DIM)
