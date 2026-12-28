@@ -475,6 +475,12 @@ impl DreamEngine {
             result.episodes_consolidated += 1;
             result.memories_processed += mem_ids.len();
 
+            if cortex.spinor_config.precession && !ep_id.is_empty() {
+                let _ = cortex
+                    .bundle_and_persist_episode_precession(ep_id, scope)
+                    .await;
+            }
+
             for window in mem_ids.windows(2) {
                 let (src, tgt) = (window[0].clone(), window[1].clone());
                 if src == tgt {
@@ -611,6 +617,7 @@ impl DreamEngine {
         async fn reinforce_if_rediscovery(
             cortex: &Arc<CerebroCortex>,
             content: &str,
+            candidate_source_ids: &[String],
             scope: &VisibilityScope,
         ) -> bool {
             let storage = cortex.storage.read().await;
@@ -642,6 +649,59 @@ impl DreamEngine {
             else {
                 return false;
             };
+
+            // SP2 (`D21`): When $SO(4)$ precession is active and both procedures carry ordered
+            // `derived_from` steps, block false merges of causally reversed step chains (`AB` vs `BA`).
+            if cortex.spinor_config.precession && candidate_source_ids.len() >= 2 {
+                if let Some(exist_arr) = existing
+                    .metadata
+                    .get("derived_from")
+                    .and_then(|v| v.as_array())
+                {
+                    let exist_ids: Vec<MemoryId> = exist_arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(|s| MemoryId(s.to_string())))
+                        .collect();
+                    if exist_ids.len() >= 2 {
+                        let cand_ids: Vec<MemoryId> = candidate_source_ids
+                            .iter()
+                            .map(|s| MemoryId(s.clone()))
+                            .collect();
+                        let mut union_ids = cand_ids.clone();
+                        for id in &exist_ids {
+                            if !union_ids.contains(id) {
+                                union_ids.push(id.clone());
+                            }
+                        }
+                        if let Ok(embs) = storage
+                            .sqlite
+                            .get_embeddings_by_ids(&union_ids, crate::config::EMBEDDING_DIM)
+                            .await
+                        {
+                            let cand_steps: Vec<(&[f32], f32)> = cand_ids
+                                .iter()
+                                .filter_map(|id| embs.get(id).map(|e| (e.as_slice(), 1.0)))
+                                .collect();
+                            let exist_steps: Vec<(&[f32], f32)> = exist_ids
+                                .iter()
+                                .filter_map(|id| embs.get(id).map(|e| (e.as_slice(), 1.0)))
+                                .collect();
+                            if cand_steps.len() >= 2 && exist_steps.len() >= 2 {
+                                let cone = cortex.calibrated_hub_cone_mean_384();
+                                if let (Some(zc), Some(ze)) = (
+                                    crate::jepa::bundle_episode(&cand_steps, cone.as_deref()),
+                                    crate::jepa::bundle_episode(&exist_steps, cone.as_deref()),
+                                ) {
+                                    let order_cos = crate::storage::vector::cosine(&zc, &ze);
+                                    if order_cos < REDISCOVERY_SIMILARITY {
+                                        return false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             existing.salience = reinforced_salience(existing.salience);
             if let serde_json::Value::Object(ref mut map) = existing.metadata {
                 let n = map
@@ -762,19 +822,6 @@ impl DreamEngine {
                             // evidence — plus a rediscovery ledger in metadata)
                             // instead of storing a fragment, counted honestly in the
                             // report so the journal can say novel vs re-discovered.
-                            if reinforce_if_rediscovery(cortex, content, scope).await {
-                                total_rediscovered += 1;
-                                continue;
-                            }
-
-                            // Prefix dedup kept as the FTS5-only (Nano) fallback —
-                            // BM25 scores aren't a similarity, so no threshold works
-                            // there — and as a cheap first line everywhere.
-                            let prefix = truncate_chars(content, 40);
-                            if memories.iter().any(|n| n.content.starts_with(prefix)) {
-                                continue;
-                            }
-
                             let shown_len = indices.len().min(10);
                             let mut source_ids: Vec<String> = Vec::new();
                             if let Some(arr) = pattern["source_indices"].as_array() {
@@ -788,6 +835,19 @@ impl DreamEngine {
                                         }
                                     }
                                 }
+                            }
+
+                            if reinforce_if_rediscovery(cortex, content, &source_ids, scope).await {
+                                total_rediscovered += 1;
+                                continue;
+                            }
+
+                            // Prefix dedup kept as the FTS5-only (Nano) fallback —
+                            // BM25 scores aren't a similarity, so no threshold works
+                            // there — and as a cheap first line everywhere.
+                            let prefix = truncate_chars(content, 40);
+                            if memories.iter().any(|n| n.content.starts_with(prefix)) {
+                                continue;
                             }
 
                             let procedure_tags = {
