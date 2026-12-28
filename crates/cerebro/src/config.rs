@@ -355,6 +355,106 @@ impl TopoConfig {
 }
 
 // ---------------------------------------------------------------------------
+// Opt-In Spinor-Cybernetics & `Striatum-TRM` Sub-Cortex (`SP1..SP5`, `D21`)
+// ---------------------------------------------------------------------------
+/// Runtime configuration for `D21` Spinor-Cybernetics extensions.
+///
+/// Every feature flag defaults to `false` so Python `activation_fixtures` (`1e-4`),
+/// the 67-tool MCP contract (`D3`), and Nano-tier behavior (`D4`) remain bit-identical
+/// unless opted in via `CEREBRO_SPINOR_*` / `CEREBRO_MTS_SPINOR` / `CEREBRO_STRIATUM_TRM`.
+#[derive(Debug, Clone)]
+pub struct SpinorConfig {
+    /// Replace 2-hop scalar BFS with $\tilde{S}^{383}$ Riemannian `BAOAB` spin-glass spreading (`CEREBRO_SPINOR_SPREADING`).
+    pub spreading: bool,
+    /// `BAOAB` relaxation tick count $K$ (`CEREBRO_SPINOR_TICKS`, default `5`).
+    pub ticks: usize,
+    /// Geodesic stiffness $\mu$ (`CEREBRO_SPINOR_MU`, default `6.0`).
+    pub mu: f32,
+    /// Geodesic step size $\Delta t$ (`CEREBRO_SPINOR_DT`, default `0.25`).
+    pub dt: f32,
+    /// Enable Dream bond-frustration contradiction sensing & contested-cluster ranking (`CEREBRO_SPINOR_DREAM_TENSION`).
+    pub dream_tension: bool,
+    /// Rectified bond-frustration threshold $\theta_{\text{frust}}$ (`CEREBRO_SPINOR_FRUSTRATION_THRESH`, default `0.65`).
+    pub frustration_threshold: f32,
+    /// Enable split-subspace (`75%` static + `25%` $SO(4)$ quaternion) episode precession (`CEREBRO_SPINOR_PRECESSION`).
+    pub precession: bool,
+    /// Enable Column 4 `mts-spinor-v1` streaming somatic organ & Two-Key Glial BTSP gate (`CEREBRO_MTS_SPINOR`).
+    pub mts_spinor: bool,
+    /// Enable `striatum-trm-v1` Spinor-TRM sub-cortex between `Wernicke-1.5M` and `Broca-32M` (`CEREBRO_STRIATUM_TRM`).
+    pub striatum_trm: bool,
+}
+
+impl Default for SpinorConfig {
+    fn default() -> Self {
+        Self {
+            spreading: false,
+            ticks: 5,
+            mu: 6.0,
+            dt: 0.25,
+            dream_tension: false,
+            frustration_threshold: 0.65,
+            precession: false,
+            mts_spinor: false,
+            striatum_trm: false,
+        }
+    }
+}
+
+impl SpinorConfig {
+    pub fn from_env(embed_model: &str) -> Self {
+        let parse_bool = |key: &str, default: bool| -> bool {
+            match env::var(key).ok().as_deref().map(str::trim) {
+                Some(v)
+                    if v.eq_ignore_ascii_case("0")
+                        || v.eq_ignore_ascii_case("false")
+                        || v.eq_ignore_ascii_case("off")
+                        || v.eq_ignore_ascii_case("no") =>
+                {
+                    false
+                }
+                Some(v)
+                    if v.eq_ignore_ascii_case("1")
+                        || v.eq_ignore_ascii_case("true")
+                        || v.eq_ignore_ascii_case("on")
+                        || v.eq_ignore_ascii_case("yes") =>
+                {
+                    true
+                }
+                _ => default,
+            }
+        };
+        let parse_f32 = |key: &str, default: f32, lo: f32, hi: f32| -> f32 {
+            env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(default)
+                .clamp(lo, hi)
+        };
+        let parse_usize = |key: &str, default: usize, lo: usize, hi: usize| -> usize {
+            env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(default)
+                .clamp(lo, hi)
+        };
+
+        let has_emb = !embed_model.trim().is_empty();
+        Self {
+            spreading: has_emb && parse_bool("CEREBRO_SPINOR_SPREADING", false),
+            ticks: parse_usize("CEREBRO_SPINOR_TICKS", 5, 1, 32),
+            mu: parse_f32("CEREBRO_SPINOR_MU", 6.0, 0.25, 64.0),
+            dt: parse_f32("CEREBRO_SPINOR_DT", 0.25, 0.01, 1.0),
+            dream_tension: has_emb && parse_bool("CEREBRO_SPINOR_DREAM_TENSION", false),
+            frustration_threshold: parse_f32("CEREBRO_SPINOR_FRUSTRATION_THRESH", 0.65, 0.05, 2.0),
+            precession: has_emb && parse_bool("CEREBRO_SPINOR_PRECESSION", false),
+            mts_spinor: has_emb && parse_bool("CEREBRO_MTS_SPINOR", false),
+            striatum_trm: has_emb && parse_bool("CEREBRO_STRIATUM_TRM", false),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Hardware BrainTier (`CEREBRO_BRAIN_TIER=auto|nano|edge|workstation|foundry`, `P2`, `D19`)
 // ---------------------------------------------------------------------------
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

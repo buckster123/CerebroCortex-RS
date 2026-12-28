@@ -78,6 +78,8 @@ pub struct CerebroCortex {
     pub l5_config: crate::config::L5Config,
     /// Directed simplicial & cavity topology configuration (`T0..T3`, `D17`).
     pub topo_config: crate::config::TopoConfig,
+    /// Opt-in Spinor-Cybernetics & `Striatum-TRM` runtime configuration (`SP1..SP5`, `D21`).
+    pub spinor_config: crate::config::SpinorConfig,
     /// Adaptive hardware brain tier (`nano | edge | workstation | foundry`, `P2`, `D19`).
     pub brain_tier: crate::config::BrainTier,
     /// Lock-free Micro-JEPA model snapshot (`PF-07` — nanosecond `Arc::clone`, never held across `.await`).
@@ -147,6 +149,7 @@ impl CerebroCortex {
     ) -> Result<Self> {
         let vision_embed = vision_embed_enabled(&config);
         let brain_tier = crate::config::BrainTier::from_env(&config.embed_model);
+        let spinor_config = crate::config::SpinorConfig::from_env(&config.embed_model);
         let storage = StorageCoordinator::new(&config).await?;
         let initial_jepa = load_jepa_registry_from_sqlite(&storage.sqlite, &jepa_config).await;
         Ok(Self {
@@ -155,6 +158,7 @@ impl CerebroCortex {
             jepa_config,
             l5_config,
             topo_config,
+            spinor_config,
             brain_tier,
             jepa: std::sync::RwLock::new(Arc::new(initial_jepa)),
             trajectory: std::sync::Mutex::new(crate::jepa::TrajectoryBuffer::new()),
@@ -175,6 +179,82 @@ impl CerebroCortex {
     /// Nanosecond lock-free clone of the current Micro-JEPA registry (`PF-07`).
     pub fn jepa_snapshot(&self) -> Arc<crate::jepa::JepaRegistry> {
         self.jepa.read().expect("jepa registry poisoned").clone()
+    }
+
+    /// Builder override for `SpinorConfig` (`D21` integration tests & runtime benchmarking).
+    pub fn with_spinor_config(mut self, spinor_config: crate::config::SpinorConfig) -> Self {
+        self.spinor_config = spinor_config;
+        self
+    }
+
+    /// Resolve the `384d` Platonic hub cone mean (`StiefelBridge.mean_out` when calibrated, `MSG-002` §B.1).
+    pub fn calibrated_hub_cone_mean_384(&self) -> Option<Vec<f32>> {
+        let snap = self.jepa_snapshot();
+        for st in [&snap.soma_bridge, &snap.audio_bridge]
+            .into_iter()
+            .flatten()
+        {
+            if st.bridge.is_centered() && st.bridge.mean_out.len() >= crate::config::EMBEDDING_DIM {
+                return Some(st.bridge.mean_out[..crate::config::EMBEDDING_DIM].to_vec());
+            }
+        }
+        None
+    }
+
+    async fn run_frontier_spread(
+        &self,
+        storage: &StorageCoordinator,
+        scope: &VisibilityScope,
+        seeds: &[(NodeIndex, f32)],
+        frontier: &std::collections::HashSet<NodeIndex>,
+        visible_nodes: &HashMap<NodeIndex, bool>,
+        query_vec: Option<&[f32]>,
+    ) -> (HashMap<NodeIndex, f32>, Vec<crate::activation::TraceEvent>) {
+        if self.spinor_config.spreading {
+            if let Some(qv) = query_vec.filter(|q| q.len() == crate::config::EMBEDDING_DIM) {
+                let vis_ids: Vec<MemoryId> = frontier
+                    .iter()
+                    .filter(|idx| visible_nodes.get(idx).copied().unwrap_or(false))
+                    .filter_map(|&idx| storage.graph.graph.node_weight(idx).cloned())
+                    .collect();
+                if let Ok(embs) = storage
+                    .sqlite
+                    .get_embeddings_by_ids(&vis_ids, crate::config::EMBEDDING_DIM)
+                    .await
+                {
+                    if embs.len() >= 2 {
+                        let mut saliences = HashMap::with_capacity(vis_ids.len());
+                        if let Ok(nodes) = storage.sqlite.get_memories_by_ids(&vis_ids, scope).await
+                        {
+                            for nd in nodes {
+                                saliences.insert(nd.id, nd.salience);
+                            }
+                        }
+                        let cone = self.calibrated_hub_cone_mean_384();
+                        let params = crate::activation::SpinGlassParams {
+                            ticks: self.spinor_config.ticks,
+                            mu: self.spinor_config.mu,
+                            dt: self.spinor_config.dt,
+                            ..crate::activation::SpinGlassParams::default()
+                        };
+                        if let Some(spin_out) = crate::activation::spread_spin_glass_events(
+                            &storage.graph.graph,
+                            seeds,
+                            visible_nodes,
+                            &embs,
+                            &saliences,
+                            qv,
+                            cone.as_deref(),
+                            params,
+                            Utc::now(),
+                        ) {
+                            return spin_out;
+                        }
+                    }
+                }
+            }
+        }
+        spread_events(&storage.graph.graph, seeds, visible_nodes)
     }
 
     /// Swap a freshly-trained `AssociativeJepaState` into memory after persisting to SQLite.
@@ -995,7 +1075,16 @@ impl CerebroCortex {
                     })
                     .collect()
             };
-        let (activated, events) = spread_events(&storage.graph.graph, &seeds, &visible_nodes);
+        let (activated, events) = self
+            .run_frontier_spread(
+                &storage,
+                &scope,
+                &seeds,
+                &frontier,
+                &visible_nodes,
+                qv_norm.as_deref(),
+            )
+            .await;
         let mut topo_analysis = if self.topo_config.enabled {
             let active_verts = collect_visible_active_vertices(&seeds, &activated, &visible_nodes);
             Some(crate::topology::analyze_active_subgraph(
@@ -1443,7 +1532,16 @@ impl CerebroCortex {
                     })
                     .collect()
             };
-        let (activated, _events) = spread_events(&storage.graph.graph, &seeds, &visible_nodes);
+        let (activated, _events) = self
+            .run_frontier_spread(
+                &storage,
+                &scope,
+                &seeds,
+                &frontier,
+                &visible_nodes,
+                query_vec.as_deref(),
+            )
+            .await;
         let topo_analysis = if self.topo_config.enabled {
             let active_verts = collect_visible_active_vertices(&seeds, &activated, &visible_nodes);
             Some(crate::topology::analyze_active_subgraph(

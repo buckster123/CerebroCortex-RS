@@ -1,6 +1,7 @@
 pub mod actr;
 pub mod fsrs;
 pub mod l5;
+pub mod spin_glass;
 pub mod spreading;
 
 pub use actr::{actr_activation, base_level_activation};
@@ -9,6 +10,11 @@ pub use fsrs::{
     update_stability_on_recall,
 };
 pub use l5::{apical_burst_multiplier, positive_cosine, ApicalTuftContext};
+pub use spin_glass::{
+    center_and_normalize, estimate_empirical_cone_mean, relax_spin_glass_subgraph,
+    signed_link_coupling, spread_spin_glass_events, BondFrustration, SpinEdge, SpinGlassParams,
+    SpinGlassReport, SpinNodeInput, SpinNodeReadout,
+};
 pub use spreading::{reachable_frontier, spread, spread_events, spread_traced, TraceEvent};
 
 // ---------------------------------------------------------------------------
