@@ -552,16 +552,16 @@ unsafe fn matmul_s2_q8_neon_sdot(
     while r < n_cols {
         let wp = weight.q8.as_ptr().add(r * k_dim);
         let sw_row = &weight.scales[r * blocks..(r + 1) * blocks];
-        for b in 0..blocks {
-            sw_buf[b][0] = sw_row[b].to_f32();
+        for (slot, &sw_b) in sw_buf.iter_mut().zip(sw_row.iter()) {
+            slot[0] = sw_b.to_f32();
         }
         let br = bias.map(|b| b[r]).unwrap_or(0.0);
         for m in 0..rows {
             let x_ptr = x_i8.as_ptr().add(m * k_dim);
             let mut acc = 0.0f32;
-            for b in 0..blocks {
+            for (b, sw_slot) in sw_buf.iter().enumerate() {
                 let off = b * Q8_BLOCK_SIZE;
-                acc += (dot32_i8_sdot(x_ptr.add(off), wp.add(off)) as f32) * sw_buf[b][0];
+                acc += (dot32_i8_sdot(x_ptr.add(off), wp.add(off)) as f32) * sw_slot[0];
             }
             out[m * n_cols + r] = acc * INV127 + br;
         }
@@ -590,10 +590,9 @@ unsafe fn matmul_s2_q8_neon_baseline(
         for m in 0..rows {
             let x_ptr = x_i8.as_ptr().add(m * k_dim);
             let mut acc = 0.0f32;
-            for b in 0..blocks {
+            for (b, &sw_b) in sw_row.iter().enumerate() {
                 let off = b * Q8_BLOCK_SIZE;
-                acc +=
-                    (dot32_i8_neon_widen(x_ptr.add(off), wp.add(off)) as f32) * sw_row[b].to_f32();
+                acc += (dot32_i8_neon_widen(x_ptr.add(off), wp.add(off)) as f32) * sw_b.to_f32();
             }
             out[m * n_cols + r] = acc * INV127 + br;
         }
