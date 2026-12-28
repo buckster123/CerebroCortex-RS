@@ -1109,49 +1109,37 @@ pub fn decode_planfsm_mode_a(
                     allow[StriatumArgSource::NeedsBrocaProse.index()] = true;
                 }
                 ArgValueKind::EntityRef => {
-                    let mut any_ref = false;
                     if regs.has_last_saved {
                         allow[StriatumArgSource::LastSaved.index()] = true;
-                        any_ref = true;
                     }
                     for k in 0..8 {
                         if (regs.recall_mask & (1u8 << k)) != 0 {
                             allow[StriatumArgSource::Recall(k).index()] = true;
-                            any_ref = true;
                         }
                     }
                     for k in 0..4 {
                         if (regs.intent_mask & (1u8 << k)) != 0 {
                             allow[StriatumArgSource::Intent(k).index()] = true;
-                            any_ref = true;
                         }
                     }
                     for (j, &prior_op) in prior_op_indices.iter().enumerate().take(3) {
                         if op_produces_memory_id(prior_op) {
                             allow[StriatumArgSource::StepOut(j as u8).index()] = true;
-                            any_ref = true;
                         }
                     }
-                    if !any_ref && is_required {
-                        // Safe escape hatch -> escalates to Broca-32M `<REG:$LITERAL>` instead of dangling register!
-                        allow[StriatumArgSource::NeedsBrocaProse.index()] = true;
-                    }
+                    // Safe escape hatch -> escalates explicit literal IDs (`<REG:$LITERAL>`) to Broca-32M!
+                    allow[StriatumArgSource::NeedsBrocaProse.index()] = true;
                 }
                 ArgValueKind::EpisodeRef => {
-                    let mut any_ep = false;
                     if regs.has_active_episode {
                         allow[StriatumArgSource::ActiveEpisode.index()] = true;
-                        any_ep = true;
                     }
                     for (j, &prior_op) in prior_op_indices.iter().enumerate().take(3) {
                         if op_produces_episode_id(prior_op) {
                             allow[StriatumArgSource::StepOut(j as u8).index()] = true;
-                            any_ep = true;
                         }
                     }
-                    if !any_ep && is_required {
-                        allow[StriatumArgSource::NeedsBrocaProse.index()] = true;
-                    }
+                    allow[StriatumArgSource::NeedsBrocaProse.index()] = true;
                 }
             }
 
