@@ -202,6 +202,7 @@ async fn dispatch_slm_verb(
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("question is required"))?
                 .to_string(),
+            steps: None,
             hint: None,
             detail: args["detail"].as_str().map(str::to_string),
             session_id: args["session_id"].as_str().map(str::to_string),
@@ -215,6 +216,7 @@ async fn dispatch_slm_verb(
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("note is required"))?
                 .to_string(),
+            steps: None,
             hint: args["hint"].as_str().map(str::to_string),
             detail: None,
             session_id: args["session_id"].as_str().map(str::to_string),
@@ -222,16 +224,40 @@ async fn dispatch_slm_verb(
             confirm: false,
             confirm_id: None,
         },
-        "cerebro_act" => RelayRequest {
-            verb: SlmVerb::Act,
-            input: args["instruction"].as_str().unwrap_or("").to_string(),
-            hint: None,
-            detail: None,
-            session_id: args["session_id"].as_str().map(str::to_string),
-            agent_id: args["agent_id"].as_str().map(str::to_string),
-            confirm: args["confirm"].as_bool().unwrap_or(false),
-            confirm_id: args["confirm_id"].as_str().map(str::to_string),
-        },
+        "cerebro_act" => {
+            let steps_opt: Option<Vec<String>> = args
+                .get("steps")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|v| !v.is_empty());
+            let mut instr = args["instruction"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if instr.is_empty() {
+                if let Some(ref st) = steps_opt {
+                    instr = st.join("; then ");
+                }
+            }
+            RelayRequest {
+                verb: SlmVerb::Act,
+                input: instr,
+                steps: steps_opt,
+                hint: None,
+                detail: None,
+                session_id: args["session_id"].as_str().map(str::to_string),
+                agent_id: args["agent_id"].as_str().map(str::to_string),
+                confirm: args["confirm"].as_bool().unwrap_or(false),
+                confirm_id: args["confirm_id"].as_str().map(str::to_string),
+            }
+        }
         other => {
             anyhow::bail!("tool not implemented in --profile=slm: {other} (available: cerebro_ask, cerebro_save, cerebro_act)")
         }
@@ -500,9 +526,58 @@ mod slm_profile_tests {
             .is_none());
         assert!(s
             .sqlite
-            .get_memory(&MemoryId(id1), &scope)
+            .get_memory(&MemoryId(id1.clone()), &scope)
             .await
             .unwrap()
             .is_some());
+        drop(s);
+
+        // 4. D22 Slice E3: Multi-op `cerebro_act` `steps` array enforces Two-Phase Atomic
+        //    `Compile-All -> Guard-Check-All -> Execute-All` (Step 0 must NOT write on preview
+        //    when Step 1 touches `delete_memory`!):
+        let filt = cerebro::storage::sqlite::ListFilter {
+            memory_type: None,
+            limit: 100,
+            offset: 0,
+            include_deleted: false,
+            since: None,
+        };
+        let count_pre = brain
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(&scope, &filt)
+            .await
+            .unwrap()
+            .len();
+        let multi_preview = parse_ok(
+            &call_slm(
+                "cerebro_act",
+                json!({
+                    "steps": [
+                        "Store a procedural rule that CubeCL LLVM stays pinned to 231.0.1",
+                        "Delete memory $RECALL_0"
+                    ],
+                    "session_id": "s1",
+                    "agent_id": "FORGE"
+                }),
+            )
+            .await,
+        );
+        assert_eq!(multi_preview["status"].as_str(), Some("confirm_required"));
+        let count_post_preview = brain
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(&scope, &filt)
+            .await
+            .unwrap()
+            .len();
+        assert_eq!(
+            count_pre, count_post_preview,
+            "Step 0 must not execute when Step 1 requires confirmation"
+        );
     }
 }

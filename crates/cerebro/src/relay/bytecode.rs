@@ -141,11 +141,11 @@ impl ShadowedRegisters {
     }
 }
 
-/// Bind runtime `$STEP_OUT_0..2` DAG wires and intra-plan registers on a single step's JSON args.
+/// Bind runtime `$STEP_OUT_0..3` DAG wires and intra-plan registers on a single step's JSON args.
 pub fn resolve_runtime_step_args(
     val: &mut Value,
     live_session: &RelaySession,
-    step_outputs: &[Option<String>; 4],
+    step_outputs: &[Option<String>],
 ) -> anyhow::Result<()> {
     match val {
         Value::String(s) => {

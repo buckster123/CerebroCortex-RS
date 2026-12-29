@@ -157,15 +157,15 @@ impl Default for StriatumConfig {
         Self {
             n_latent_ticks: 4,
             max_sup_segments: 3,
-            halt_prob_threshold: 0.85,
-            seg0_halt_prob_threshold: 0.93,
-            seg0_margin_threshold: 2.5,
+            halt_prob_threshold: 0.88,
+            seg0_halt_prob_threshold: 0.95,
+            seg0_margin_threshold: 3.0,
             min_commit_prob: 0.55,
             max_glial_zscore: 3.5,
-            fp_delta_threshold: 0.45,
-            direct_plan_min_confidence: 0.84,
-            abstain_min_confidence: 0.62,
-            support_filter_min_confidence: 0.65,
+            fp_delta_threshold: 0.35,
+            direct_plan_min_confidence: 0.86,
+            abstain_min_confidence: 0.80,
+            support_filter_min_confidence: 0.72,
             seg0_prose_bailout_margin_threshold: 4.4,
         }
     }
@@ -232,6 +232,24 @@ impl StriatumConfig {
         }
         if let Some(m) = meta.get("max_sup_segments").and_then(|s| s.parse().ok()) {
             cfg.max_sup_segments = m;
+        }
+        if let Some(c) = meta
+            .get("direct_plan_min_confidence")
+            .and_then(|s| s.parse().ok())
+        {
+            cfg.direct_plan_min_confidence = c;
+        }
+        if let Some(c) = meta
+            .get("abstain_min_confidence")
+            .and_then(|s| s.parse().ok())
+        {
+            cfg.abstain_min_confidence = c;
+        }
+        if let Some(c) = meta
+            .get("support_filter_min_confidence")
+            .and_then(|s| s.parse().ok())
+        {
+            cfg.support_filter_min_confidence = c;
         }
         Some(cfg)
     }

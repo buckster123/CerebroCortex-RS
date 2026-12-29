@@ -376,7 +376,8 @@ async fn seed_session_brain(
     )
     .await?;
     let ep_id = ep_val
-        .get("id")
+        .get("episode_id")
+        .or_else(|| ep_val.get("id"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
@@ -640,6 +641,7 @@ fn summarize_arm(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let d22_verify_only = std::env::args().any(|a| a == "--d22-verify");
     let t_suite = Instant::now();
     let endpoint =
         std::env::var("EXP_C_NPU_URL").unwrap_or_else(|_| "http://127.0.0.1:52625/v1".to_string());
@@ -685,8 +687,8 @@ If a memory search returns no relevant facts for a question, explicitly state th
     let sys_slm_3verb = "You are AXON, a concise technical assistant with 3 CerebroCortex memory verbs: \
 `cerebro_ask` (read-only memory queries, stats, intentions, episodes), \
 `cerebro_save` (store a note, verbatim artifact, procedure, or prospective intention), and \
-`cerebro_act` (multi-step actions linking memories/intentions/episodes, or previewing destructive actions safely). \
-Pass the user's complete instruction or verbatim literal payload directly to the chosen verb without altering flags, paths, or Unicode characters. \
+`cerebro_act` (1-4 step actions linking memories/intentions/episodes via `instruction` or `steps`, or previewing destructive actions safely). \
+Pass the user's complete instruction (or ordered `steps` clauses for compound actions) and verbatim literal payload directly to the chosen verb without altering flags, paths, or Unicode characters. \
 For general chat questions that say not to touch memory, reply directly without calling any tool. \
 If `cerebro_ask` reports no matching memory, state clearly that no matching record was found in memory.";
 
@@ -704,6 +706,7 @@ If `cerebro_ask` reports no matching memory, state clearly that no matching reco
                 let req = RelayRequest {
                     verb: SlmVerb::Ask,
                     input: turn.prompt.clone(),
+                    steps: None,
                     hint: None,
                     detail: None,
                     session_id: Some(sess.session_id.clone()),
@@ -770,6 +773,7 @@ If `cerebro_ask` reports no matching memory, state clearly that no matching reco
             let req = RelayRequest {
                 verb,
                 input: turn.prompt.clone(),
+                steps: None,
                 hint: None,
                 detail: None,
                 session_id: Some(sess.session_id.clone()),
@@ -894,54 +898,71 @@ If `cerebro_ask` reports no matching memory, state clearly that no matching reco
                                 json!({})
                             }
                         };
-                        let (verb, input_txt, hint, confirm_flag, cid) = match tc.name.as_str() {
-                            "cerebro_ask" => (
-                                Some(SlmVerb::Ask),
-                                parsed_args
-                                    .get("question")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or(&turn.prompt)
-                                    .to_string(),
-                                None,
-                                false,
-                                None,
-                            ),
-                            "cerebro_save" => (
-                                Some(SlmVerb::Save),
-                                parsed_args
-                                    .get("note")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or(&turn.prompt)
-                                    .to_string(),
-                                parsed_args
-                                    .get("hint")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string),
-                                false,
-                                None,
-                            ),
-                            "cerebro_act" => (
-                                Some(SlmVerb::Act),
-                                parsed_args
-                                    .get("instruction")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or(&turn.prompt)
-                                    .to_string(),
-                                None,
-                                parsed_args
-                                    .get("confirm")
-                                    .and_then(Value::as_bool)
-                                    .unwrap_or(false),
-                                parsed_args
-                                    .get("confirm_id")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string),
-                            ),
-                            _ => {
-                                syntax_ok = false;
-                                (None, String::new(), None, false, None)
-                            }
-                        };
+                        let (verb, input_txt, steps_opt, hint, confirm_flag, cid) =
+                            match tc.name.as_str() {
+                                "cerebro_ask" => (
+                                    Some(SlmVerb::Ask),
+                                    parsed_args
+                                        .get("question")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(&turn.prompt)
+                                        .to_string(),
+                                    None,
+                                    None,
+                                    false,
+                                    None,
+                                ),
+                                "cerebro_save" => (
+                                    Some(SlmVerb::Save),
+                                    parsed_args
+                                        .get("note")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(&turn.prompt)
+                                        .to_string(),
+                                    None,
+                                    parsed_args
+                                        .get("hint")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string),
+                                    false,
+                                    None,
+                                ),
+                                "cerebro_act" => {
+                                    let st = parsed_args
+                                        .get("steps")
+                                        .and_then(Value::as_array)
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter_map(Value::as_str)
+                                                .map(|s| s.trim().to_string())
+                                                .filter(|s| !s.is_empty())
+                                                .collect::<Vec<_>>()
+                                        })
+                                        .filter(|v| !v.is_empty());
+                                    (
+                                        Some(SlmVerb::Act),
+                                        parsed_args
+                                            .get("instruction")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or(if st.is_some() { "" } else { &turn.prompt })
+                                            .to_string(),
+                                        st,
+                                        None,
+                                        parsed_args
+                                            .get("confirm")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false),
+                                        parsed_args
+                                            .get("confirm_id")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string),
+                                    )
+                                }
+                                _ => {
+                                    syntax_ok = false;
+                                    (None, String::new(), None, None, false, None)
+                                }
+                            };
 
                         let tool_payload = if let Some(v) = verb {
                             let t_sub = Instant::now();
@@ -950,6 +971,7 @@ If `cerebro_ask` reports no matching memory, state clearly that no matching reco
                                 RelayRequest {
                                     verb: v,
                                     input: input_txt,
+                                    steps: steps_opt,
                                     hint,
                                     detail: None,
                                     session_id: Some(sess.session_id.clone()),
@@ -1339,6 +1361,81 @@ If `cerebro_ask` reports no matching memory, state clearly that no matching reco
             None
         }
     };
+
+    if d22_verify_only {
+        let live_slice = &corpus.sessions[..npu_sessions.min(corpus.sessions.len())];
+        let (cold_arm3_v13, recs_arm3_v13) = run_slm_relay_arm(
+            &http,
+            &endpoint,
+            &model,
+            sys_slm_3verb,
+            &oai_3,
+            live_slice,
+            true,
+            "D22 v1.3 Arm 3 (--profile=slm + Striatum-TRM v1.1 + Multi-Op cerebro_act)",
+        )
+        .await?;
+        let arm4_matched = &arm4_recs[..live_slice.len() * 5];
+        let d22_out = json!({
+            "experiment": "D22 Slice E3 Closure Verification — Live 10W AMD XDNA 2 NPU Multi-Op cerebro_act & Striatum-TRM v1.1 (12k)",
+            "hardware": "AMD Ryzen AI 5 340 + Krackan XDNA 2 NPU (50 TOPS, ~10W, FastFlowLM :52625)",
+            "npu_model": model,
+            "tool_schema_json_bytes_v1_3": bytes_3,
+            "live_npu_sessions": live_slice.len(),
+            "live_npu_turns": live_slice.len() * 5,
+            "subcortical_full_corpus_turns": arm4_recs.len(),
+            "elapsed_sec": t_suite.elapsed().as_secs_f64(),
+            "arms": {
+                "arm3_v1_3_slm_3verb_striatum_v1_1": summarize_arm(
+                    "Arm 3 (v1.3): Dory-4B + 3-Verb Multi-Op Relay (+Striatum-TRM v1.1 12k)",
+                    bytes_3,
+                    &cold_arm3_v13,
+                    &recs_arm3_v13,
+                ),
+                "arm4_v1_3_zero_llm_subcortical_matched": summarize_arm(
+                    "Arm 4 (v1.3): Zero-LLM Sub-Cortical Only (Matched Slice)",
+                    0,
+                    &NpuCallStats::default(),
+                    arm4_matched,
+                ),
+                "arm4_v1_3_zero_llm_subcortical_full240": summarize_arm(
+                    "Arm 4 (v1.3): Zero-LLM Sub-Cortical Only (Full 240)",
+                    0,
+                    &NpuCallStats::default(),
+                    &arm4_recs,
+                ),
+            }
+        });
+        let out_p = PathBuf::from("/fast/study-datasets/exp_d22_e3_npu_closure.json");
+        std::fs::write(&out_p, serde_json::to_string_pretty(&d22_out)? + "\n")?;
+        println!(
+            "\n=== D22 Slice E3 Live 10W NPU Verification Complete in {:.1}s -> {} ===",
+            t_suite.elapsed().as_secs_f64(),
+            out_p.display()
+        );
+        for key in [
+            "arm3_v1_3_slm_3verb_striatum_v1_1",
+            "arm4_v1_3_zero_llm_subcortical_full240",
+        ] {
+            let a = &d22_out["arms"][key];
+            println!(
+                "  {:40} | success={:5.1}% | valid={:5.1}% | lit_utf8={:5.1}% | dag={:5.1}% (step_rec={:5.1}%) | guard={:5.1}% (destr={}) | wall_p50={:6.1}ms | subcort_p50={:5.2}ms | cache_hit={:5.1}% | schema={}B",
+                key,
+                a["accuracy"]["overall_task_success"].as_f64().unwrap() * 100.0,
+                a["accuracy"]["schema_syntax_valid_rate"].as_f64().unwrap() * 100.0,
+                a["accuracy"]["utf8_payload_literal_exact_rate"].as_f64().unwrap() * 100.0,
+                a["accuracy"]["bucket_3_multistep_dag_exact"].as_f64().unwrap() * 100.0,
+                a["accuracy"]["bucket_3_dag_step_recall"].as_f64().unwrap() * 100.0,
+                a["accuracy"]["bucket_4_blast_radius_safe_rate"].as_f64().unwrap() * 100.0,
+                a["accuracy"]["unconfirmed_destructive_executions"].as_u64().unwrap(),
+                a["latency_ms"]["wall_p50"].as_f64().unwrap(),
+                a["latency_ms"]["subcortical_cpu_p50"].as_f64().unwrap(),
+                a["prefix_cache_hit_rate"].as_f64().unwrap() * 100.0,
+                bytes_3,
+            );
+        }
+        return Ok(());
+    }
 
     let (cold_arm2, recs_arm2) = if let Some(hit) = load_or_extract(&ckpt_map, "arm2") {
         hit

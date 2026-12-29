@@ -436,6 +436,7 @@ async fn main() -> anyhow::Result<()> {
         RelayRequest {
             verb: SlmVerb::Ask,
             input: "Why did we pin llvm-sys to 231.0.1 for CubeCL CUDA?".into(),
+            steps: None,
             hint: None,
             detail: None,
             session_id: Some("foundry_eval".into()),
@@ -457,6 +458,7 @@ async fn main() -> anyhow::Result<()> {
         RelayRequest {
             verb: SlmVerb::Ask,
             input: "Show me cortex stats and brain status.".into(),
+            steps: None,
             hint: None,
             detail: None,
             session_id: Some("foundry_eval".into()),

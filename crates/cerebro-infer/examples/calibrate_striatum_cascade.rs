@@ -841,7 +841,7 @@ fn main() {
         .iter()
         .filter(|&&(m, ref s)| m == 1 && s[2].tgt_abstain)
         .count();
-    for &tau_abs in &[0.55f32, 0.58, 0.60, 0.62, 0.64, 0.65] {
+    for &tau_abs in &[0.62f32, 0.75, 0.85, 0.90, 0.93, 0.95, 0.97, 0.985] {
         let mut fired = 0usize;
         let mut true_pos = 0usize;
         for &(m, ref s) in &all_obs {
