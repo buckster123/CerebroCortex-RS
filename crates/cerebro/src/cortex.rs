@@ -1186,13 +1186,13 @@ impl CerebroCortex {
                 qv_norm.as_deref(),
             )
             .await;
-        let mut topo_analysis = if self.topo_config.enabled {
-            let active_verts = collect_visible_active_vertices(&seeds, &activated, &visible_nodes);
-            Some(crate::topology::analyze_active_subgraph(
-                &storage.graph.graph,
-                &active_verts,
-                Utc::now(),
-                self.topo_config.gain,
+        let active_verts_for_topo = if self.topo_config.enabled
+            && self.topo_config.mode != crate::config::TopologyMode::Off
+        {
+            Some(collect_visible_active_vertices(
+                &seeds,
+                &activated,
+                &visible_nodes,
             ))
         } else {
             None
@@ -1296,6 +1296,25 @@ impl CerebroCortex {
 
         // 4. Bulk-load full nodes
         let nodes = storage.sqlite.get_memories_by_ids(&all_ids, &scope).await?;
+        let mut topo_analysis = active_verts_for_topo.map(|active_verts| {
+            let hints: HashMap<MemoryId, crate::topology::NodeContextHint> = nodes
+                .iter()
+                .map(|n| {
+                    (
+                        n.id.clone(),
+                        crate::topology::NodeContextHint::from_memory_node(n),
+                    )
+                })
+                .collect();
+            crate::topology::analyze_active_subgraph_with_mode(
+                &storage.graph.graph,
+                &active_verts,
+                Some(&hints),
+                Utc::now(),
+                self.topo_config.gain,
+                self.topo_config.mode,
+            )
+        });
 
         // 5. Base prefrontal ranking + Layer-5 apical-basal coincidence (`L1`, `D16`)
         //    + waking simplicial coherence gain (`T2`, `D17`).
@@ -1643,13 +1662,13 @@ impl CerebroCortex {
                 query_vec.as_deref(),
             )
             .await;
-        let topo_analysis = if self.topo_config.enabled {
-            let active_verts = collect_visible_active_vertices(&seeds, &activated, &visible_nodes);
-            Some(crate::topology::analyze_active_subgraph(
-                &storage.graph.graph,
-                &active_verts,
-                Utc::now(),
-                self.topo_config.gain,
+        let active_verts_for_topo = if self.topo_config.enabled
+            && self.topo_config.mode != crate::config::TopologyMode::Off
+        {
+            Some(collect_visible_active_vertices(
+                &seeds,
+                &activated,
+                &visible_nodes,
             ))
         } else {
             None
@@ -1717,6 +1736,25 @@ impl CerebroCortex {
         }
 
         let nodes = storage.sqlite.get_memories_by_ids(&all_ids, &scope).await?;
+        let topo_analysis = active_verts_for_topo.map(|active_verts| {
+            let hints: HashMap<MemoryId, crate::topology::NodeContextHint> = nodes
+                .iter()
+                .map(|n| {
+                    (
+                        n.id.clone(),
+                        crate::topology::NodeContextHint::from_memory_node(n),
+                    )
+                })
+                .collect();
+            crate::topology::analyze_active_subgraph_with_mode(
+                &storage.graph.graph,
+                &active_verts,
+                Some(&hints),
+                Utc::now(),
+                self.topo_config.gain,
+                self.topo_config.mode,
+            )
+        });
         let base_ranked = self
             .prefrontal
             .rank_results(&nodes, Some(&sims_map), Some(&assoc_map));

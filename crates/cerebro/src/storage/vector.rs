@@ -283,7 +283,8 @@ impl VectorStore {
     /// Return top-k most similar memory IDs.
     ///
     /// When vec0 is available and the embedder is initialized, runs cosine-distance
-    /// KNN in sqlite-vec (over-fetches 5× then filters by scope).
+    /// KNN in sqlite-vec (over-fetches 5× then filters by scope) and fuses any
+    /// FTS5 BM25 lexical hits via Reciprocal Rank Fusion (`D22` Slice `E1`).
     /// Falls back to FTS5 BM25 keyword search otherwise.
     pub async fn search(
         &self,
@@ -294,11 +295,15 @@ impl VectorStore {
     ) -> Result<Vec<(MemoryId, f32)>> {
         if self.vec_available {
             if let Some(ref embedder) = self.embedder {
-                let results = self
+                let vec_results = self
                     .vec_search(query, k, scope_sql, scope_params, embedder.clone())
                     .await?;
-                if !results.is_empty() {
-                    return Ok(results);
+                if !vec_results.is_empty() {
+                    let fts_results = self
+                        .fts5_search(query, k.min(64), scope_sql, scope_params)
+                        .await
+                        .unwrap_or_default();
+                    return Ok(fuse_vec_and_fts_rrf(vec_results, fts_results, k));
                 }
                 // vec0 returned nothing (e.g. no embeddings stored yet) — fall through to FTS5
             }
@@ -311,6 +316,7 @@ impl VectorStore {
     /// the storage guard (see `CerebroCortex::embed_lockfree`), so query
     /// inference can't stall writers for the embed duration. `None` (no
     /// embedder, or the embed failed upstream) → straight to FTS5.
+    /// When `query_vec` is `Some`, also blends FTS5 BM25 lexical RRF hits (`D22` Slice `E1`).
     pub async fn search_seeded(
         &self,
         query: &str,
@@ -321,9 +327,13 @@ impl VectorStore {
     ) -> Result<Vec<(MemoryId, f32)>> {
         if self.vec_available {
             if let Some(qv) = query_vec {
-                let results = self.vec_search_blob(qv, k, scope_sql, scope_params).await?;
-                if !results.is_empty() {
-                    return Ok(results);
+                let vec_results = self.vec_search_blob(qv, k, scope_sql, scope_params).await?;
+                if !vec_results.is_empty() {
+                    let fts_results = self
+                        .fts5_search(query, k.min(64), scope_sql, scope_params)
+                        .await
+                        .unwrap_or_default();
+                    return Ok(fuse_vec_and_fts_rrf(vec_results, fts_results, k));
                 }
                 // vec0 returned nothing (e.g. no embeddings stored yet) — fall through to FTS5
             }
@@ -413,45 +423,37 @@ impl VectorStore {
         Ok(results)
     }
 
-    async fn fts5_search(
+    /// Public FTS5 BM25 disjunction keyword search (`D4`, `D22` Slice `E1`).
+    ///
+    /// Replaces stock whitespace boolean-`AND` quoting with source-contiguous quoted
+    /// content bigrams (`<= 5`) + stopword-filtered quoted unigrams (`<= 24`) joined
+    /// by `OR` and ranked by column-weighted Okapi `bm25(memories_fts, 0.0, 1.0, 0.1)`
+    /// (`10:1` `content:tags` priority across `memories_fts(id UNINDEXED, content, tags)`).
+    pub async fn fts5_search(
         &self,
         query: &str,
         k: usize,
         scope_sql: &str,
         scope_params: &[String],
     ) -> Result<Vec<(MemoryId, f32)>> {
-        // Quote each token individually — FTS5 treats "word1" "word2" as implicit
-        // AND with no positional constraint, which matches the original semantics
-        // while safely neutralizing any FTS5 operators in the raw query string.
-        let safe_query: String = query
-            .split_whitespace()
-            .filter_map(|w| {
-                let clean = w.replace('\0', "");
-                if clean.is_empty() {
-                    None
-                } else {
-                    Some(format!("\"{}\"", clean.replace('"', "\"\"")))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let safe_query = if safe_query.is_empty() {
+        if k == 0 {
             return Ok(Vec::new());
-        } else {
-            safe_query
+        }
+        let Some(safe_query) = build_fts5_disjunction_query(query) else {
+            return Ok(Vec::new());
         };
         let k_i64 = k as i64;
 
-        // CB-014: surface FTS5's bm25() rank instead of a flat 0.5, so keyword
-        // relevance actually discriminates results when this score feeds
-        // recall_score (vector_sim, the largest weight) and the spreading seed.
-        // bm25() is more negative for a better match; map it monotonically into
-        // (0,1] via a logistic on the negated score so a better match scores higher.
+        // CB-014 + D22 Slice E1: surface column-weighted FTS5 `bm25(memories_fts, 0.0, 1.0, 0.1)`
+        // (`id UNINDEXED = 0.0`, `content = 1.0`, `tags = 0.1` -> 10:1 content-to-tags ratio).
+        // `bm25()` is negative (more negative = stronger IDF / exact-phrase match); order `ASC`
+        // and map monotonically into `(0, 1]` with temperature `4.0` so multi-clause queries
+        // never saturate `f32` at `1.0` while tiny 2-doc unit tests stay strictly separated.
         let sql = format!(
-            "SELECT m.id, bm25(memories_fts) FROM memories_fts \
+            "SELECT m.id, bm25(memories_fts, 0.0, 1.0, 0.1) AS bm25_score FROM memories_fts \
              JOIN memories m ON m.id = memories_fts.id \
              WHERE memories_fts MATCH ? AND {scope_sql} AND m.deleted_at IS NULL \
-             ORDER BY rank LIMIT ?"
+             ORDER BY bm25_score ASC LIMIT ?"
         );
 
         let conn = self.conn.lock().await;
@@ -469,12 +471,264 @@ impl VectorStore {
         let mut results = Vec::new();
         for row in rows {
             let (id, bm25) = row?;
-            // bm25 < 0 → relevance > 0.5 (good match); bm25 → 0 → relevance → 0.5.
-            let relevance = (1.0 / (1.0 + (bm25 as f32).exp())).clamp(0.0, 1.0);
+            let relevance = (1.0 / (1.0 + ((bm25 / 4.0) as f32).exp())).clamp(0.0, 1.0);
             results.push((MemoryId(id), relevance));
         }
         Ok(results)
     }
+}
+
+// ---------------------------------------------------------------------------
+// FTS5 Disjunction Query Builder & Hybrid RRF Fusion (`D22` Slice `E1`)
+// ---------------------------------------------------------------------------
+
+const FTS5_STOPWORDS: &[&str] = &[
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had",
+    "do", "does", "did", "will", "would", "shall", "should", "may", "might", "must", "can",
+    "could", "what", "which", "who", "whom", "whose", "when", "where", "why", "how", "many",
+    "much", "to", "of", "in", "for", "on", "with", "at", "by", "from", "about", "into", "between",
+    "after", "before", "that", "this", "these", "those", "it", "its", "i", "me", "my", "mine",
+    "you", "your", "he", "him", "his", "she", "her", "we", "us", "our", "they", "them", "their",
+    "and", "or", "not", "no", "but", "if", "so", "than", "too", "very", "just", "any", "some",
+    "there", "say", "said", "tell", "told", "ask", "asked",
+];
+
+#[inline]
+fn is_fts5_stopword(lower: &str) -> bool {
+    FTS5_STOPWORDS.contains(&lower)
+}
+
+#[inline]
+fn quote_fts5_phrase(s: &str) -> String {
+    format!("\"{}\"", s.replace('\0', "").replace('"', "\"\""))
+}
+
+/// Build an injection-safe SQLite FTS5 `OR`-disjoined query with source-contiguous
+/// content bigrams (`<= 5`) + stopword-filtered unigrams (`<= 24`) (`D22` Slice `E1`).
+///
+/// Safeguards (`PAPER-MSG-010` §1):
+/// 1. Only emits bigrams `(tok_i, tok_{i+1})` that were **adjacent in the raw query before
+///    stopword stripping** with only whitespace/`-`/`_` between them (never across clause
+///    punctuation or dropped stopwords, preventing phantom bigrams like `"melanie painted"`
+///    from `"What did Melanie say she painted"`).
+/// 2. Wraps every bigram and unigram in double quotes (`"..."`) so hyphens (`bdx-blue-01`,
+///    `--profile=slm`), colons, and uppercase FTS5 operators (`AND`, `NOT`, `NEAR`) never
+///    trigger `fts5: syntax error`.
+/// 3. Falls back cleanly to unfiltered quoted tokens whenever all query tokens are stopwords
+///    (`"to be or not to be"` -> `"to" OR "be" OR "or" OR "not"`).
+pub fn build_fts5_disjunction_query(raw_query: &str) -> Option<String> {
+    #[derive(Debug)]
+    struct RawSpan<'a> {
+        raw: &'a str,
+        lower: String,
+        start: usize,
+        end: usize,
+        keep_len: bool,
+        is_stop: bool,
+        has_upper_or_digit: bool,
+    }
+
+    let cleaned_owned;
+    let src: &str = if raw_query.contains('\0') {
+        cleaned_owned = raw_query.replace('\0', " ");
+        &cleaned_owned
+    } else {
+        raw_query
+    };
+
+    let mut spans: Vec<RawSpan<'_>> = Vec::new();
+    let mut cur_start: Option<usize> = None;
+    for (byte_idx, ch) in src.char_indices() {
+        if ch.is_alphanumeric() {
+            if cur_start.is_none() {
+                cur_start = Some(byte_idx);
+            }
+        } else if let Some(st) = cur_start.take() {
+            let slice = &src[st..byte_idx];
+            let lower = slice.to_lowercase();
+            let char_len = slice.chars().count();
+            let all_digits = slice.chars().all(|c| c.is_ascii_digit());
+            let keep_len = char_len >= 2 || all_digits;
+            let is_stop = is_fts5_stopword(&lower);
+            let has_upper_or_digit = slice
+                .chars()
+                .any(|c| c.is_uppercase() || c.is_ascii_digit());
+            spans.push(RawSpan {
+                raw: slice,
+                lower,
+                start: st,
+                end: byte_idx,
+                keep_len,
+                is_stop,
+                has_upper_or_digit,
+            });
+        }
+    }
+    if let Some(st) = cur_start {
+        let slice = &src[st..];
+        let lower = slice.to_lowercase();
+        let char_len = slice.chars().count();
+        let all_digits = slice.chars().all(|c| c.is_ascii_digit());
+        let keep_len = char_len >= 2 || all_digits;
+        let is_stop = is_fts5_stopword(&lower);
+        let has_upper_or_digit = slice
+            .chars()
+            .any(|c| c.is_uppercase() || c.is_ascii_digit());
+        spans.push(RawSpan {
+            raw: slice,
+            lower,
+            start: st,
+            end: src.len(),
+            keep_len,
+            is_stop,
+            has_upper_or_digit,
+        });
+    }
+
+    if spans.is_empty() {
+        return None;
+    }
+
+    // 1. Source-contiguous content bigrams (adjacent in `spans`, separated only by whitespace / `-` / `_`,
+    //    both non-stopwords with `keep_len == true`), prioritized by entity/digit case and length, capped at 5.
+    let mut bigram_candidates: Vec<(u8, usize, usize, String)> = Vec::new();
+    for (idx, pair) in spans.windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        if !a.keep_len || !b.keep_len || a.is_stop || b.is_stop {
+            continue;
+        }
+        let gap = &src[a.end..b.start];
+        if !gap.is_empty()
+            && gap
+                .chars()
+                .all(|c| c.is_whitespace() || c == '-' || c == '_')
+        {
+            let _ = a.raw;
+            let entity_prio = u8::from(a.has_upper_or_digit) + u8::from(b.has_upper_or_digit);
+            let combined_len = a.lower.len() + b.lower.len();
+            let phrase = format!("{} {}", a.lower, b.lower);
+            bigram_candidates.push((entity_prio, combined_len, idx, phrase));
+        }
+    }
+    bigram_candidates.sort_by(|x, y| {
+        y.0.cmp(&x.0)
+            .then_with(|| y.1.cmp(&x.1))
+            .then_with(|| x.2.cmp(&y.2))
+    });
+    let mut clauses: Vec<String> = Vec::new();
+    let mut seen_bigrams: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (_, _, _, phrase) in bigram_candidates {
+        if seen_bigrams.insert(phrase.clone()) {
+            clauses.push(quote_fts5_phrase(&phrase));
+            if seen_bigrams.len() >= 5 {
+                break;
+            }
+        }
+    }
+
+    // 2. Stopword-filtered unigrams (`<= 24`), falling back to unfiltered tokens if empty.
+    let mut unigrams: Vec<String> = Vec::new();
+    let mut seen_uni: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for sp in &spans {
+        if sp.keep_len && !sp.is_stop && seen_uni.insert(sp.lower.clone()) {
+            unigrams.push(sp.lower.clone());
+            if unigrams.len() >= 24 {
+                break;
+            }
+        }
+    }
+    if unigrams.is_empty() {
+        for sp in &spans {
+            if sp.keep_len && seen_uni.insert(sp.lower.clone()) {
+                unigrams.push(sp.lower.clone());
+                if unigrams.len() >= 24 {
+                    break;
+                }
+            }
+        }
+    }
+    if unigrams.is_empty() {
+        for sp in &spans {
+            if seen_uni.insert(sp.lower.clone()) {
+                unigrams.push(sp.lower.clone());
+                if unigrams.len() >= 24 {
+                    break;
+                }
+            }
+        }
+    }
+
+    for u in unigrams {
+        clauses.push(quote_fts5_phrase(&u));
+    }
+
+    if clauses.is_empty() {
+        None
+    } else {
+        Some(clauses.join(" OR "))
+    }
+}
+
+/// Reciprocal Rank Fusion between `vec0` cosine results and `FTS5` BM25 disjunction hits (`D22` Slice `E1`).
+///
+/// - When `fts_results` is empty, returns `vec_results` untouched (zero overhead, exact synthetic vector parity).
+/// - Boosts `vec0` hits that also match lexical FTS5 terms/phrases, and reserves up to `(k / 4).clamp(2, 12)`
+///   candidate slots for top lexical-only hits (rescuing rare identifiers/entities outside `vec0` top-`k`
+///   and un-embedded rows in mixed stores per `CB-009`).
+fn fuse_vec_and_fts_rrf(
+    mut vec_results: Vec<(MemoryId, f32)>,
+    fts_results: Vec<(MemoryId, f32)>,
+    k: usize,
+) -> Vec<(MemoryId, f32)> {
+    if fts_results.is_empty() || k == 0 {
+        vec_results.truncate(k);
+        return vec_results;
+    }
+
+    let mut fts_rank_map: std::collections::HashMap<MemoryId, (usize, f32)> =
+        std::collections::HashMap::with_capacity(fts_results.len());
+    for (idx, (id, rel)) in fts_results.iter().enumerate() {
+        fts_rank_map.entry(id.clone()).or_insert((idx + 1, *rel));
+    }
+
+    let mut seen_in_vec: std::collections::HashSet<MemoryId> =
+        std::collections::HashSet::with_capacity(vec_results.len());
+    for (id, cos_sim) in &mut vec_results {
+        seen_in_vec.insert(id.clone());
+        if let Some(&(r_f, bm_rel)) = fts_rank_map.get(id) {
+            let rrf_b = 0.15 * (61.0 / (60.0 + r_f as f32)) + 0.04 * (bm_rel - 0.5).max(0.0);
+            *cos_sim = (*cos_sim + rrf_b).clamp(0.0, 1.0);
+        }
+    }
+
+    let mut rescued: Vec<(MemoryId, f32)> = Vec::new();
+    let rescue_cap = (k / 4).clamp(2, 12).min(k);
+    for (idx, (id, bm_rel)) in fts_results.into_iter().enumerate() {
+        if !seen_in_vec.contains(&id) {
+            let r_f = idx + 1;
+            // Conservative seed floor in `[0.06, 0.34]`: high enough to enter `seeds` (`>= 0.05`)
+            // and let `cortex.rs` substitute exact `cosine(qv, &sm)` when embedded (or retain
+            // lexical relevance when un-embedded), while never outranking strong semantic matches
+            // on an accidental single-word collision.
+            let seed_score = (0.22 * (61.0 / (60.0 + r_f as f32)) + 0.12 * (bm_rel - 0.5).max(0.0))
+                .clamp(0.06, 0.34);
+            rescued.push((id, seed_score));
+            if rescued.len() >= rescue_cap {
+                break;
+            }
+        }
+    }
+
+    vec_results.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if !rescued.is_empty() {
+        let keep_vec = k.saturating_sub(rescued.len());
+        vec_results.truncate(keep_vec);
+        vec_results.extend(rescued);
+        vec_results.sort_by(|a, b| b.1.total_cmp(&a.1));
+    } else {
+        vec_results.truncate(k);
+    }
+    vec_results
 }
 
 // ---------------------------------------------------------------------------
@@ -669,5 +923,121 @@ mod tests {
             .await
             .unwrap();
         assert!(hits3.iter().all(|(id, _, _)| *id != a.id));
+    }
+
+    #[test]
+    fn fts5_disjunction_builder_emits_only_source_contiguous_bigrams_and_escapes_operators() {
+        // 1. Intervening stopwords ("say she") and punctuation must NEVER form a phantom
+        //    bigram `"melanie painted"`, while contiguous `"Lake Tahoe"` MUST emit `"lake tahoe"`.
+        let q = build_fts5_disjunction_query("What did Melanie say she painted at Lake Tahoe?")
+            .expect("non-empty query");
+        assert!(
+            q.contains("\"lake tahoe\""),
+            "expected contiguous entity bigram in {q}"
+        );
+        assert!(
+            !q.contains("\"melanie painted\""),
+            "must never emit phantom bigram across stripped stopwords: {q}"
+        );
+        assert!(q.contains("\"melanie\"") && q.contains("\"painted\""));
+
+        // 2. Clause boundary punctuation (`;`, `,`) blocks bigram formation across clauses.
+        let q_punct = build_fts5_disjunction_query("alpha, beta; gamma").expect("punctuated terms");
+        assert!(
+            !q_punct.contains("\"alpha beta\"") && !q_punct.contains("\"beta gamma\""),
+            "comma/semicolon boundary must prevent cross-clause bigrams: {q_punct}"
+        );
+
+        // 3. All-stopword queries fall back cleanly to quoted unfiltered tokens.
+        let q_stop =
+            build_fts5_disjunction_query("to be or not to be").expect("all-stopword fallback");
+        assert_eq!(q_stop, "\"to\" OR \"be\" OR \"or\" OR \"not\"");
+
+        // 4. Pure punctuation / empty string returns None.
+        assert!(build_fts5_disjunction_query("   ??? --- ...  ").is_none());
+    }
+
+    #[tokio::test]
+    async fn fts5_disjunction_handles_hyphens_operators_and_conversational_partial_matches() {
+        use crate::types::VisibilityScope;
+
+        let (sqlite, vector, _dir) = fresh_store().await;
+        let m_phrase = MemoryNode::new(
+            "Melanie painted a sunrise landscape over Lake Tahoe during autumn",
+            MemoryType::Episodic,
+        );
+        let m_partial = MemoryNode::new(
+            "We swam in a cold mountain lake near Tahoe City last summer",
+            MemoryType::Episodic,
+        );
+        let m_robot = MemoryNode::new(
+            "Telemetry spike on bdx-blue-01 under --profile=slm firewall test",
+            MemoryType::Episodic,
+        );
+        let mut m_tag_only = MemoryNode::new(
+            "General maintenance checklist entry for peripheral servo inspection",
+            MemoryType::Semantic,
+        );
+        m_tag_only.tags = vec!["quartzbeacon".to_string()];
+        let m_content_match = MemoryNode::new(
+            "Primary quartzbeacon calibration reference document",
+            MemoryType::Semantic,
+        );
+
+        for n in [
+            &m_phrase,
+            &m_partial,
+            &m_robot,
+            &m_tag_only,
+            &m_content_match,
+        ] {
+            sqlite.insert_memory(n).await.unwrap();
+        }
+
+        let (scope_sql, scope_params) = VisibilityScope::global().sql_filter();
+
+        // Conversational question with many words NOT in `m_phrase` ("What", "did", "say", "she", "trip"):
+        // old implicit boolean-AND returned 0 rows; OR-disjunction retrieves both and ranks exact `"Lake Tahoe"` first!
+        let hits = vector
+            .fts5_search(
+                "What did Melanie say she painted on her trip to Lake Tahoe?",
+                5,
+                scope_sql,
+                &scope_params,
+            )
+            .await
+            .unwrap();
+        assert!(
+            hits.len() >= 2,
+            "disjunction FTS5 must retrieve partial conversational matches: {hits:?}"
+        );
+        assert_eq!(
+            hits[0].0, m_phrase.id,
+            "exact phrase + entity match must rank #1: {hits:?}"
+        );
+
+        // Hyphens, CLI flags, colons, quotes, and uppercase FTS5 keywords (`AND`, `NOT`, `NEAR`) never throw syntax error!
+        let hits_ops = vector
+            .fts5_search(
+                "--profile=slm bdx-blue-01 AND NOT NEAR \"unbalanced col:val",
+                5,
+                scope_sql,
+                &scope_params,
+            )
+            .await
+            .unwrap();
+        assert_eq!(hits_ops.first().map(|h| &h.0), Some(&m_robot.id));
+
+        // 10:1 `content:tags` weighting (`bm25(memories_fts, 0.0, 1.0, 0.1)`): content hit outranks tag-only hit!
+        let hits_weight = vector
+            .fts5_search("quartzbeacon", 5, scope_sql, &scope_params)
+            .await
+            .unwrap();
+        assert_eq!(hits_weight.len(), 2);
+        assert_eq!(
+            hits_weight[0].0, m_content_match.id,
+            "10:1 content:tags BM25 weight must rank content match ahead of tag-only match: {hits_weight:?}"
+        );
+        assert!(hits_weight[0].1 > hits_weight[1].1);
     }
 }

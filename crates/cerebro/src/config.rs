@@ -270,13 +270,40 @@ impl L5Config {
     }
 }
 
-/// Directed Simplicial & Cavity Topology configuration (`T0..T3`, `D17`).
+/// Waking active-subgraph topological reranking policy (`D17`, `D22` Slice `E2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopologyMode {
+    /// Disable waking active-subgraph simplicial reranking (`g_topo == 1.0`, `RecallTrace.topology == None`).
+    Off,
+    /// Unconditionally apply `D17` directed flag-complex coherence multipliers (`g_topo`).
+    Always,
+    /// Automatically gate `g_topo` on cyclic homology (`betti_1 >= 1`) and cross-context edge diversity
+    /// (`cross_context_ratio >= 0.20`), preventing contractible single-session filler cliques from
+    /// distorting needle-in-a-haystack retrieval while engaging smoothly on cyclic multi-session brains (`D22`).
+    #[default]
+    AutoDensity,
+}
+
+impl TopologyMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "off" | "no" | "disabled" => Some(Self::Off),
+            "1" | "true" | "on" | "yes" | "always" => Some(Self::Always),
+            "auto" | "auto_density" | "autodensity" => Some(Self::AutoDensity),
+            _ => None,
+        }
+    }
+}
+
+/// Directed Simplicial & Cavity Topology configuration (`T0..T3`, `D17`, `D22` Slice `E2`).
 ///
 /// Pure-Rust link-graph topology operates with zero embedding/ONNX requirement,
-/// so `enabled` defaults to `true` even in `CEREBRO_EMBED_MODEL=""` Nano tier (`D4`).
+/// so `enabled` defaults to `true` (`mode = AutoDensity`) even in `CEREBRO_EMBED_MODEL=""` Nano tier (`D4`).
 #[derive(Debug, Clone)]
 pub struct TopoConfig {
     pub enabled: bool,
+    pub mode: TopologyMode,
     pub gain: f32,
     pub max_cavity_schemas: usize,
     pub max_1simplex_ttl_days: f32,
@@ -287,6 +314,7 @@ impl Default for TopoConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            mode: TopologyMode::AutoDensity,
             gain: 0.15,
             max_cavity_schemas: 3,
             max_1simplex_ttl_days: 30.0,
@@ -297,7 +325,7 @@ impl Default for TopoConfig {
 
 impl TopoConfig {
     pub fn from_env() -> Self {
-        let parse_bool = |key: &str, default: bool| -> bool {
+        let parse_opt_bool = |key: &str| -> Option<bool> {
             match env::var(key).ok().as_deref().map(str::trim) {
                 Some(v)
                     if v.eq_ignore_ascii_case("0")
@@ -305,7 +333,7 @@ impl TopoConfig {
                         || v.eq_ignore_ascii_case("off")
                         || v.eq_ignore_ascii_case("no") =>
                 {
-                    false
+                    Some(false)
                 }
                 Some(v)
                     if v.eq_ignore_ascii_case("1")
@@ -313,9 +341,9 @@ impl TopoConfig {
                         || v.eq_ignore_ascii_case("on")
                         || v.eq_ignore_ascii_case("yes") =>
                 {
-                    true
+                    Some(true)
                 }
-                _ => default,
+                _ => None,
             }
         };
         let parse_f32 = |key: &str, default: f32, lo: f32, hi: f32| -> f32 {
@@ -334,8 +362,21 @@ impl TopoConfig {
                 .clamp(lo, hi)
         };
 
+        let explicit_mode = env::var("CEREBRO_TOPO_MODE")
+            .ok()
+            .or_else(|| env::var("CEREBRO_TOPOLOGY_MODE").ok())
+            .and_then(|v| TopologyMode::parse(&v));
+        let explicit_enabled = parse_opt_bool("CEREBRO_TOPO_ENABLED");
+
+        let (enabled, mode) = match (explicit_enabled, explicit_mode) {
+            (Some(false), _) | (_, Some(TopologyMode::Off)) => (false, TopologyMode::Off),
+            (_, Some(m)) => (true, m),
+            (Some(true), None) | (None, None) => (true, TopologyMode::AutoDensity),
+        };
+
         Self {
-            enabled: parse_bool("CEREBRO_TOPO_ENABLED", true),
+            enabled,
+            mode,
             gain: parse_f32("CEREBRO_TOPO_GAIN", 0.15, 0.0, 0.50),
             max_cavity_schemas: parse_usize("CEREBRO_TOPO_MAX_CAVITY_SCHEMAS", 3, 0, 10),
             max_1simplex_ttl_days: parse_f32(
