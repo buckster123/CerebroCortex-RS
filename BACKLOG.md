@@ -112,9 +112,20 @@
 
 ---
 
-## Parked / Post-JEPA Horizon
+## Phase J — 18-Page Empirical Systems Paper (`Exp A..E`) & `D22` Post-Study Architectural Closure (`E1` – `E5`, `v1.3.0`)
 
-- **`striatum-trm-v1.1` `12k`-Step `s2_glial` Maturity Pass (`MSG-008` §C):** Run `12,000` steps (`s2_glial` only, ~13–15 passes over the `2.70 GiB` `train_canvas.safetensors` archive) with (1) `4×` active-readout / `0.25×` auxiliary-slot `fp_reg`, (2) `net_think` verdict-slot (`12..=15`) `glial_calib`, and (3) `PartialSkeleton` `tau = 0.88` `PlanFsm` prefix-masking so `Broca-32M` only decodes `$LITERAL` prose spans.
-- **Native Pi 5 Cortex-A76 `SDOT` Timer Confirmation (`MSG-008` §B):** On next physical Pi 5 ApexOS colony sync, run `bench_language_center_cascade` natively on `ArmNeonDot` (`asm!("sdot ...")`) to replace the interpolated `~140–160 µs/tick` `mts-spinor-v1` estimate and log native Cortex-A76 `StriatumTrm` p50 `ms` in `CHARTER.md` `D21`.
+| Slice | Branch | Core Capability & Verified Hardware Measurements (`PAPER-MSG-001`..`PAPER-MSG-011`) | Status |
+| :--- | :--- | :--- | :---: |
+| **`STUDY`** | `feat/paper-empirical-study-and-manuscript` | All 5 physical-hardware empirical suites (`Exp A` `LoCoMo`/`LongMemEval-S` QA, `Exp B` retrieval/Nano/colony ablations, `Exp C` live 10W AMD XDNA 2 NPU 4-arm firewall study, `Exp D1` Zen 5 `AVX-512`/`AVX2` $\leftrightarrow$ physical Raspberry Pi 5 `4 GB`/`8 GB` `NEON SDOT` bit-exact `0.000000` `INT32` parity & `216.6 µs/tick` Pi 5 somatic timer, `Exp D2` Tesla T4 `12k`-step + 3-seed `(S^2)^{128}` `33.40 dB` vs. static `RMSNorm` `-1.52 dB` SNR proof, `Exp E` 17-bridge Stiefel audit + 120-episode 200 Hz MuJoCo `1.0000` overload `AUROC`) + provenance-stamped 18-page `paper/main.pdf`. | ✅ Merged (#90, #91) |
+| **`E1`+`E2`** | `feat/d22-e1-e2-fts5-disjunction-and-auto-topology` | Phrase-boosted FTS5 BM25 disjunction (`bm25(memories_fts, 0.0, 1.0, 0.1)`, Nano Recall@5 `1.78% -> 51.93%` `LoCoMo`, `1.89% -> 75.53%` in `192.5 µs` `LongMemEval-S`) + $k = 60$ `vec0 + FTS5` hybrid RRF (`E1`); `TopologyMode::AutoDensity` (`CEREBRO_TOPO_MODE=auto`, $O(1)$ forest fast-path + `β1 >= 2 && cross_context_ratio >= 0.35` gate + intra-session filler suppression, `LongMemEval-S` TurnR@5 `66.12% -> 69.92%`, `-504.7 µs`, `E2`). | ✅ Merged (#92) |
+| **`E3`** | `feat/d22-e3-multiop-act-and-striatum-v1-1` | Promote `12,000`-step `striatum-trm-v1.1` (`73.78%` Seg-2 exact, `98.13%` `DirectPlan` precision @ `0.90`); add optional `steps?: Vec<String>` (`+117` B schema) to `cerebro_act` with Two-Phase Atomic `Compile-All -> Guard-Check-All -> Execute-All` + SQLite `$ACTIVE_EPISODE` / `$INTENT_0..3` hydration; verified live on 10W XDNA 2 NPU (Arm-3 overall `64.0% -> 80.0%`, Bucket-3 3-step DAG `0.0% -> 70.0%`, `0` unsafe executions; Zero-LLM Arm-4 `45.8% -> 65.0%`, `100.0%` DAG). | ✅ Merged (#93) |
+| **`E4`** | `feat/d22-e4-fault-augmented-mts-spinor-v1-1` | Physics-guarded fault-augmented `mts-spinor-v1.1` (`518.9 KiB`, frozen `Q_soma` bridge) distilled on strict `96/24` MuJoCo holdout with nominal-only `sigma_inv` & shock-attenuated $\mathcal{L}_{\text{fp}}$: unseen 24-ep holdout `384d` hub cos `0.5222 -> 0.7239` (18-fault OOD `0.5117 -> 0.7551`), zero-reembed regime `R@1` `26.67% -> 90.83%`, `AUROC = 1.0000` preserved across all 4 fault classes. | ✅ Merged (#94) |
+| **`E5`** | `docs/d22-v1-3-hf-release-charter-and-paper-closure` | Publish [`buckmazzta/cerebro-models`](https://huggingface.co/buckmazzta/cerebro-models) `v1.3.0-d22-empirical-closure`, record `CHARTER.md` `D22`, commit `paper/results/exp_d22_closure.json` + Appendix D in `paper/main.pdf`, sync docs/gotchas, and install refreshed local binaries. | ✅ Shipped (#95) |
+
+---
+
+## Parked / Post-`D22` Horizon
+
+- **Partial-Skeleton `PlanFsm` Prefix Masking (`MSG-008` §C.3):** Thread `Striatum-TRM` high-confidence opcode/arg skeletons (`tau = 0.88`) directly into `Broca-32M` `PlanFsm` prefix-masking so `Broca-32M` only decodes `$LITERAL` prose spans on escalated turns.
 - **ApexOS-RS Upstream Sync (`BACKPORT-QUEUE.md` #337):** Sibling cutover handover & parity completed (`PR #50`); cut `ApexOS-RS` over to standalone `cerebro-mcp` / `cerebro-api`.
 - **Dream Overlay Diff (Lucida U4 Note):** Persist per-phase affected `MemoryId` lists in `dream_reports` metadata for visual diff highlighting in the Dream lens.

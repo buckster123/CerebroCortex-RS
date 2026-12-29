@@ -12,14 +12,16 @@ ACT-R + FSRS forgetting math · Collins &amp; Loftus / $\tilde{S}^{383}$ spin-gl
 <a href="Cargo.toml"><img alt="Rust Workspace" src="https://img.shields.io/badge/rust-6_crates-orange?logo=rust&logoColor=white"></a>
 <a href="https://github.com/buckster123/CerebroCortex-RS/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/buckster123/CerebroCortex-RS/ci.yml?label=ci"></a>
 <a href="#67-tool-mcp-surface"><img alt="MCP Tools" src="https://img.shields.io/badge/MCP_tools-67%2F67-22c55e"></a>
-<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-423_passing-22c55e"></a>
-<a href="https://huggingface.co/buckmazzta/cerebro-models"><img alt="Hugging Face Models" src="https://img.shields.io/badge/%F0%9F%A4%97_models-cerebro--models_v1.2-ffb000"></a>
+<a href="#verification--test-matrix"><img alt="Tests" src="https://img.shields.io/badge/tests-428_passing-22c55e"></a>
+<a href="https://huggingface.co/buckmazzta/cerebro-models"><img alt="Hugging Face Models" src="https://img.shields.io/badge/%F0%9F%A4%97_models-cerebro--models_v1.3-ffb000"></a>
+<a href="paper/main.pdf"><img alt="Empirical Paper" src="https://img.shields.io/badge/paper-18p_empirical_study-8b5cf6"></a>
 <a href="https://buckster123.github.io/CerebroCortex-RS/"><img alt="Live Showcase" src="https://img.shields.io/badge/web_showcase-Lucida_Pages-3a7de0"></a>
 </p>
 
 <p>
 <a href="https://buckster123.github.io/CerebroCortex-RS/"><strong>Live Web Showcase</strong></a> ·
-<a href="https://huggingface.co/buckmazzta/cerebro-models"><strong>HF Model Suite</strong></a> ·
+<a href="https://huggingface.co/buckmazzta/cerebro-models"><strong>HF Model Suite (v1.3)</strong></a> ·
+<a href="paper/main.pdf"><strong>18-Page Empirical Paper</strong></a> ·
 <a href="#60-second-quick-start">Quick Start</a> ·
 <a href="#architecture--surfaces">Architecture</a> ·
 <a href="#cognitive-micro-jepa-layer-5--platonic-pipeline">Cognitive &amp; Platonic Hub</a> ·
@@ -34,7 +36,7 @@ ACT-R + FSRS forgetting math · Collins &amp; Loftus / $\tilde{S}^{383}$ spin-gl
 ---
 
 > [!NOTE]
-> **100% Pure-Rust Cognitive, Omni-Modal, Inference, Language Center &amp; Spinor-Cybernetics Substrate (`D18`, `D19`, `D20`, `D21`):** Every activation curve, 2-hop / $\tilde{S}^{383}$ spin-glass spread, $SO(4)$ episodic precession, multi-head Micro-JEPA predictor, Layer-5 dendritic gate, directed flag-complex cavity scanner, closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT bridge, **neural encoder** (`BAAI/bge-small-en-v1.5`, Matryoshka `Platonic-33M`/`109M` `384d ⊂ 768d`, `CLIP ViT-B/32` `512d`/`1536d`, `384d` `VL-JEPA`, `AudioJepaEncoder` `.wav`, `MtsJepaEncoder` `RevIN`, and **`75.8 µs/tick` `mts-spinor-v1`** $O(1)$ streaming somatic organ), **and onboard Language Center** (`Wernicke-1.5M` `254 µs` reflex router + **`2.52 MiB` `striatum-trm-v1` `(S^2)^{128}` Glial-TRM `2.09 ms` `97.82%`-precision planner** + `Broca-32M` Fusion-in-Decoder causal GQA transformer w/ compile-time `PlanFsm` &amp; cited `<BOS_CHAT>` SSE) executes in **100% pure MIT/Apache-2.0 Rust** (`crates/cerebro-infer` `Separated Q8_0` `mmap` + zero-reduction $(S^2)^C$ `W8A8` `AVX512_VNNI` / `AVX2` / ARM64 `NEON` `sdot` SIMD + opt-in `CubeCL` Vulkan UMA &amp; NVIDIA Blackwell `sm_120` CUDA PTX) — **zero C++ ONNX Runtime (`ort-sys`), zero `tokenizers` / `onig_sys`, zero `openssl-sys`, zero BLAS/LAPACK, zero Python/PyTorch**. Stripped binaries weigh **`11–13 MiB`** (`-66%` vs. ONNX), idling at **~23 MB RSS** in Nano tier (`CEREBRO_EMBED_MODEL=""`).
+> **100% Pure-Rust Cognitive, Omni-Modal, Inference, Language Center &amp; Spinor-Cybernetics Substrate (`D18`–`D22`, [`paper/main.pdf`](paper/main.pdf)):** Every activation curve, 2-hop / $\tilde{S}^{383}$ spin-glass spread, $SO(4)$ episodic precession, multi-head Micro-JEPA predictor, Layer-5 dendritic gate, `AutoDensity`-gated directed flag-complex cavity scanner, closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT bridge, **neural encoder** (`BAAI/bge-small-en-v1.5`, Matryoshka `Platonic-33M`/`109M` `384d ⊂ 768d`, `CLIP ViT-B/32` `512d`/`1536d`, `384d` `VL-JEPA`, `AudioJepaEncoder` `.wav`, `MtsJepaEncoder` `RevIN`, and **`75.8 µs/tick` Zen 5 / `216.6 µs/tick` Pi 5 `mts-spinor-v1.1`** $O(1)$ streaming somatic organ w/ **`90.83%`** zero-reembed regime `R@1` &amp; **`1.0000`** overload `AUROC`), **and onboard Language Center** (`Wernicke-1.5M` `254 µs` reflex router + **`2.53 MiB` `striatum-trm-v1.1` `12k` `(S^2)^{128}` Glial-TRM `2.09 ms` `98.13%`-precision planner** w/ **`33.40 dB`** tick-15 `W8A8` SNR &amp; Two-Phase Atomic multi-op `cerebro_act` lifting live 10W XDNA 2 NPU 4B task success to **`80.0%`** w/ **`0`** unsafe ops + `Broca-32M` Fusion-in-Decoder causal GQA transformer w/ compile-time `PlanFsm` &amp; cited `<BOS_CHAT>` SSE) executes in **100% pure MIT/Apache-2.0 Rust** (`crates/cerebro-infer` `Separated Q8_0` `mmap` + bit-exact `0.000000` `INT32` $(S^2)^C$ `W8A8` `AVX512_VNNI` / `AVX2` / physical Pi 5 ARM64 `NEON` `sdot` SIMD + opt-in `CubeCL` Vulkan UMA &amp; NVIDIA Blackwell `sm_120` CUDA PTX) — **zero C++ ONNX Runtime (`ort-sys`), zero `tokenizers` / `onig_sys`, zero `openssl-sys`, zero BLAS/LAPACK, zero Python/PyTorch**. Stripped binaries weigh **`11–13 MiB`** (`-66%` vs. ONNX), idling at **~23 MB RSS** in Nano tier (`CEREBRO_EMBED_MODEL=""`, **`75.5%`** `LongMemEval-S` TurnR@5 in **`192.5 µs`**).
 
 ## Why CerebroCortex-RS Exists
 
@@ -378,7 +380,7 @@ All **67 tools** ship fully implemented over newline-delimited JSON-RPC 2.0 (`"2
 | `CEREBRO_VISION_BACKEND` / `_URL` / `_MODEL` | `auto` | Tiered VLM captioning (`ollama` local/LAN → cloud fallback) |
 | `CEREBRO_JEPA_ENABLED` | `true` | Enable/disable Micro-JEPA training, phantom-hop recall &amp; offline REM (`_MIN_STEPS=64`, `_PHANTOM_WEIGHT=0.65`, `_SURPRISE_GAIN=0.20`) |
 | `CEREBRO_L5_ENABLED` | `true` | Enable/disable Layer-5 cortical plasticity (`_BASAL_FLOOR=0.22`, `_APICAL_GAIN=0.30`, `_NASCENT_TTL_DAYS=7.0`, `_BTSP_SURPRISE_Z=2.5`, `_BTSP_AROUSAL=0.65`) |
-| `CEREBRO_TOPO_ENABLED` | `true` | Enable/disable pure-Rust directed flag-complex &amp; cavity topology even in Nano tier (`_GAIN=0.15`, `_MAX_CAVITY_SCHEMAS=3`, `_MAX_1SIMPLEX_TTL_DAYS=30.0`, `_MAX_1SIMPLEX_MAX_WEIGHT=0.40`) |
+| `CEREBRO_TOPO_ENABLED` / `CEREBRO_TOPO_MODE` | `true` / `auto` | Enable/disable pure-Rust directed flag-complex &amp; cavity topology (`auto` = `AutoDensity` forest fast-path &amp; cross-context gate, `always`, `off`; `D22` `E2`) |
 | `CEREBRO_API_ADDR` / `CEREBRO_API_TOKEN` | `127.0.0.1:8765` | `cerebro-api` + Lucida bind address &amp; bearer token (required for non-loopback binds) |
 | `CEREBRO_RETAIN_VERSIONS` / `_DREAM_REPORTS` / `_AUDIT_ROWS` | `10` / `90` / `20000` | Lifecycle retention caps (`0` = keep forever) |
 
@@ -400,13 +402,13 @@ cargo test --workspace --locked
 | Suite | Passing Tests | What It Gates |
 | :--- | :---: | :--- |
 | `cerebro-infer` | **41** | 64-byte `mmap` `.q8.safetensors` (`__metadata__`-preserving), `WordPiece` UTF-8 byte offsets &amp; `CLIP-BPE`, 4-backend `Q8_0` &amp; zero-reduction $(S^2)^C$ `W8A8` SIMD (`AVX512_VNNI`/`AVX2`/`NEON` `sdot`/`Scalar`), 3D `R_Cayley` `BAOAB`, `BgeSmallEncoder` token tap, Matryoshka `BertJepaEncoder`, `ClipVitB32Encoder` `1536d`, `AudioJepaEncoder`, `MtsJepaEncoder`, `MtsSpinorEncoder`, `WernickeRouter`, `StriatumTrm` (`seg0` reflex + prose bailout), `BrocaFidDecoder` &amp; `PlanFsm`, Vulkan UMA &amp; CUDA `DispatchPolicy`, Python Foundry ↔ Rust roundtrips |
-| `cerebro` (unit) | **201** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading &amp; $\tilde{S}^{383}$ spin-glass frontier, $SO(4)$ episodic precession, Layer-5 apical math, `38/17/12` `ops/` Blast-Radius Firewall &amp; `relay/`, Micro-JEPA &amp; 17-pt `SIGReg`, tall `f64` One-Sided Jacobi Thin SVD `StiefelBridge` (`v4`) &amp; Sinkhorn OT, `u128` flag-complex $(\beta_0, \beta_1)$ homology &amp; cavity scanner, `buckmazzta/cerebro-models` resolution, 9 engines, LLM SSE, 9-format ingest, vision |
-| `cerebro` (integration) | **100** | Cosine `vec0` migration, scope &amp; write-ownership isolation, `J1`–`J4` Micro-JEPA, `L1`–`L4` apical recall/LTP/BTSP/RPE/IT-PT routing, `T0`–`T3` cavity `Schematic` cones, opposite-pole REM chords &amp; waking simplicial recall, `P0`–`P4` `StiefelBridge` `v3 → v4` upgrade, bidirectional `Modality ↔ Hub` docking, `.wav` acoustic &amp; `RevIN` / `mts-spinor-v1` Two-Key BTSP hazard ingestion |
-| `cerebro-mcp` | **57** | `agy` `server/discover` + `initialize` handshake, `--profile=full` (67 tools) &amp; `--profile=slm` (3-verb relay + `confirm_id` guard), byte-safe 32 MiB framing, caller-alias strictness, panic isolation, audit trail |
+| `cerebro` (unit) | **205** | ACT-R/FSRS (`±1e-4` Python fixtures), spreading &amp; $\tilde{S}^{383}$ spin-glass frontier, $SO(4)$ episodic precession, Layer-5 apical math, `38/17/12` `ops/` Blast-Radius Firewall &amp; Two-Phase Atomic `relay/`,phrase-boosted FTS5 BM25 disjunction &amp; hybrid RRF, Micro-JEPA &amp; 17-pt `SIGReg`, tall `f64` One-Sided Jacobi Thin SVD `StiefelBridge` (`v4`) &amp; Sinkhorn OT, `AutoDensity` `u128` flag-complex $(\beta_0, \beta_1)$ homology &amp; cavity scanner, `buckmazzta/cerebro-models` resolution, 9 engines, LLM SSE, 9-format ingest, vision |
+| `cerebro` (integration) | **101** | Cosine `vec0` migration, scope &amp; write-ownership isolation, `J1`–`J4` Micro-JEPA, `L1`–`L4` apical recall/LTP/BTSP/RPE/IT-PT routing, `T0`–`T3` + `E1`–`E2` cavity `Schematic` cones, opposite-pole REM chords &amp; `AutoDensity` simplicial recall, `P0`–`P4` `StiefelBridge` `v3 → v4` upgrade, bidirectional `Modality ↔ Hub` docking, `.wav` acoustic &amp; `RevIN` / `mts-spinor-v1.1` Two-Key BTSP hazard ingestion |
+| `cerebro-mcp` | **57** | `agy` `server/discover` + `initialize` handshake, `--profile=full` (67 tools) &amp; `--profile=slm` (3-verb relay + Two-Phase Atomic `steps?` + `confirm_id` guard), byte-safe 32 MiB framing, caller-alias strictness, panic isolation, audit trail |
 | `cerebro-api` | **11** | Loopback/CSRF/token security guards, PCA 2D layout, `/stats` top-level `jepa`, `l5`, `topology`, `platonic` &amp; `language_center` telemetry, `/api/relay` &amp; `/api/chat` SSE |
 | `cerebro-cli` | **3** | Subcommand argument parsing &amp; non-destructive soft-delete / session / procedure CLI contracts |
 | `ui-slint` (`cerebro-ui`) | **10** | UTF-16 FNV-1a star placement parity with `ui-web/`, star/edge ranking, 2-hop trace preparation |
-| **Workspace Total** | **423** | Enforced on every PR via GitHub Actions CI |
+| **Workspace Total** | **428** | Enforced on every PR via GitHub Actions CI |
 
 ---
 
@@ -414,10 +416,11 @@ cargo test --workspace --locked
 
 | Document | Scope |
 | :--- | :--- |
+| [**18-Page Empirical Systems Paper (`paper/main.pdf`)**](paper/main.pdf) | Hardware-grounded `Exp A`–`E` study (`LoCoMo`, `LongMemEval-S`, live 10W XDNA 2 NPU, physical Pi 5 `SDOT`, 12k `(S^2)^{128}` SNR, 200 Hz MuJoCo) + Appendix D `v1.3.0` (`D22`) closure |
 | [**Live Web Showcase (`GitHub Pages`)**](https://buckster123.github.io/CerebroCortex-RS/) | Interactive Lucida night-sky architecture explorer, 6-layer substrate board &amp; live telemetry (`site/`) |
-| [**Hugging Face Model Suite (`buckmazzta/cerebro-models`)**](https://huggingface.co/buckmazzta/cerebro-models) | MIT `Separated Q8_0` `.safetensors` (`striatum-trm-v1`, `mts-spinor-v1`, `wernicke-v1`, `broca-32m-v1`, `Platonic-33M`/`109M`, `Audio-JEPA`, `MTS-JEPA`), 17 `CJEP` `v4` Stiefel bridges &amp; `v1.0..v1.2` milestone tags |
+| [**Hugging Face Model Suite (`buckmazzta/cerebro-models`)**](https://huggingface.co/buckmazzta/cerebro-models) | MIT `Separated Q8_0` `.safetensors` (`striatum-trm-v1.1`, `mts-spinor-v1.1`, `wernicke-v1`, `broca-32m-v1`, `Platonic-33M`/`109M`, `Audio-JEPA`, `MTS-JEPA`), 17 `CJEP` `v4` Stiefel bridges &amp; `v1.0..v1.3` milestone tags |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Deep cognitive math, 5-column Stiefel hub, Language Center, Spinor-Cybernetics, 13-table SQLite schema, 8-phase Dream &amp; 67-tool map |
-| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural &amp; licensing decisions (`D1`–`D21`) |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural &amp; licensing decisions (`D1`–`D22`) |
 | [`docs/spinor-trm/GROUNDING_CONTRACT.md`](docs/spinor-trm/GROUNDING_CONTRACT.md) | Opt-in `D21` Spinor-Cybernetics, zero-reduction $(S^2)^C$ `W8A8` SIMD, `mts-spinor-v1`, `striatum-trm-v1` &amp; parked `v1.1` blueprint |
 | [`docs/language-center/`](docs/language-center/) | `RFC-BROCA-00..02` Onboard `Wernicke-1.5M` + `Broca-32M` FiD, `--profile=slm` 3-verb relay &amp; Lucida `"Ask Cortex"` specs |
 | [`docs/platonic/`](docs/platonic/) | `RFC-PLATONIC-00..02` Omni-Modal Stiefel Procrustes, Somatic Columns &amp; Blackwell CUDA Foundry specs |
