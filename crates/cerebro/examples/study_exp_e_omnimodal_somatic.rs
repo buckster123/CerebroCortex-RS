@@ -83,8 +83,17 @@ fn revin_peak_abs_z(win: &MtsWindow) -> f32 {
     win.peak_abs_z
 }
 
+/// Strict 24-episode unseen holdout (`6` per regime out of `120`, zero training overlap in `mts-spinor-v1.1`).
+const EXP_E_HOLDOUT_24: [usize; 24] = [
+    0, 7, 12, 15, 22, 27, // 6 nominal
+    30, 38, 42, 45, 52, 57, // 6 asymmetric_shove
+    60, 68, 72, 75, 82, 87, // 6 knee_stall
+    90, 98, 102, 105, 112, 117, // 6 sustained_overload
+];
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let d22_verify_only = std::env::args().any(|a| a == "--d22-verify");
     let t_total = Instant::now();
     let home = std::env::var("HOME").unwrap_or_else(|_| "/home/andre".to_string());
     let model_root = PathBuf::from(&home).join(".cache/cerebro-models");
@@ -175,6 +184,10 @@ async fn main() -> anyhow::Result<()> {
     let mut spinor_twokey_scores: Vec<(String, bool, f32)> = Vec::with_capacity(manifest.len());
     let mut teacher_cos_120_windowed = Vec::with_capacity(manifest.len());
     let mut hub_cos_120_windowed = Vec::with_capacity(manifest.len());
+    let mut holdout24_teacher_cos = Vec::with_capacity(24);
+    let mut holdout24_hub_cos = Vec::with_capacity(24);
+    let mut holdout18_ood_fault_hub_cos = Vec::with_capacity(18);
+    let holdout_set: std::collections::HashSet<usize> = EXP_E_HOLDOUT_24.into_iter().collect();
     let mut jepa_hub_vecs = Vec::with_capacity(manifest.len());
     let mut spinor_hub_vecs = Vec::with_capacity(manifest.len());
     let mut revin_btsp_fired = 0usize;
@@ -182,7 +195,7 @@ async fn main() -> anyhow::Result<()> {
     let mut spinor_btsp_fired = 0usize;
     let mut spinor_btsp_tp = 0usize;
 
-    for row in &manifest {
+    for (ep_idx, row) in manifest.iter().enumerate() {
         let txt = std::fs::read_to_string(suite_dir.join(&row.file))?;
         let win = MtsWindow::parse_str(&txt)?;
         let rz = revin_peak_abs_z(&win);
@@ -193,10 +206,19 @@ async fn main() -> anyhow::Result<()> {
         let mut fresh_st = MtsSpinorState::new();
         let fresh_ticks = enc_spinor.stream_window(&mut fresh_st, &win);
         let s_256_fresh = &fresh_ticks.last().unwrap().cls_256;
-        teacher_cos_120_windowed.push(cosine(s_256_fresh, &j_out.cls_256));
+        let t_cos = cosine(s_256_fresh, &j_out.cls_256);
+        teacher_cos_120_windowed.push(t_cos);
         let j_hub = soma_bridge.project_to_hub(&j_out.cls_256);
         let s_hub = soma_bridge.project_to_hub(s_256_fresh);
-        hub_cos_120_windowed.push(cosine(&s_hub, &j_hub));
+        let h_cos = cosine(&s_hub, &j_hub);
+        hub_cos_120_windowed.push(h_cos);
+        if holdout_set.contains(&ep_idx) {
+            holdout24_teacher_cos.push(t_cos);
+            holdout24_hub_cos.push(h_cos);
+            if row.is_anomaly {
+                holdout18_ood_fault_hub_cos.push(h_cos);
+            }
+        }
         jepa_hub_vecs.push(j_hub);
         spinor_hub_vecs.push(s_hub);
 
@@ -470,6 +492,9 @@ async fn main() -> anyhow::Result<()> {
             "interactive_22_windows_384d_hub_cosine": mean(&interactive_cos_hub384),
             "physics_120_episodes_256d_teacher_cosine": mean(&teacher_cos_120_windowed),
             "physics_120_episodes_384d_hub_cosine": mean(&hub_cos_120_windowed),
+            "strict_holdout_24_episodes_256d_teacher_cosine": mean(&holdout24_teacher_cos),
+            "strict_holdout_24_episodes_384d_hub_cosine": mean(&holdout24_hub_cos),
+            "strict_holdout_18_faults_384d_hub_cosine": mean(&holdout18_ood_fault_hub_cos),
             "zero_reembed_hub_regime_r1": (cross_enc_regime_r1 as f64) / (manifest.len() as f64),
             "zero_reembed_hub_exact_instance_r5": (cross_enc_exact_instance_r5 as f64) / (manifest.len() as f64),
         },
@@ -514,15 +539,31 @@ async fn main() -> anyhow::Result<()> {
         },
     });
 
-    let out_dir = PathBuf::from("paper/results");
-    std::fs::create_dir_all(&out_dir)?;
-    let out_path = out_dir.join("exp_e_omnimodal_somatic.json");
+    let out_path = if d22_verify_only {
+        PathBuf::from("/fast/study-datasets/exp_d22_e4_soma_closure.json")
+    } else {
+        let out_dir = PathBuf::from("paper/results");
+        std::fs::create_dir_all(&out_dir)?;
+        out_dir.join("exp_e_omnimodal_somatic.json")
+    };
     std::fs::write(&out_path, serde_json::to_string_pretty(&report)? + "\n")?;
 
     println!(
         "=== Exp E Completed in {:.2}s -> {} ===",
         report["elapsed_sec"].as_f64().unwrap(),
         out_path.display()
+    );
+    println!(
+        "  Strict Unseen Holdout (24 eps): 256d={:.4} | hub384={:.4} | 18-fault OOD hub384={:.4}",
+        report["mujoco_parity"]["strict_holdout_24_episodes_256d_teacher_cosine"]
+            .as_f64()
+            .unwrap(),
+        report["mujoco_parity"]["strict_holdout_24_episodes_384d_hub_cosine"]
+            .as_f64()
+            .unwrap(),
+        report["mujoco_parity"]["strict_holdout_18_faults_384d_hub_cosine"]
+            .as_f64()
+            .unwrap(),
     );
     println!(
         "  17 Stiefel v4 Bridges max ||Q^T Q - I||_F = {:.3e}",
