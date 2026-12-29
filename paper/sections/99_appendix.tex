@@ -1,0 +1,78 @@
+\section{Complete 67-Tool Blast-Radius Partition}
+\label{app:tools}
+
+Table~\ref{tab:app_tool_partition} enumerates all $67$ canonical MCP tools exposed under \texttt{--profile=full} and their exact kernel-enforced safety tiers in \texttt{crates/cerebro/src/ops/mod.rs} (\texttt{classify\_tool\_safety}) under \texttt{--profile=slm}. Any plan step touching a \textbf{Guarded} opcode halts prior to execution and returns a deterministic $6$-hex \texttt{confirm\_id} bound to the FNV-1a \texttt{plan\_hash}, scoped to $(\texttt{VisibilityScope}, \texttt{session\_id})$ with a $5$-minute TTL.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{Complete kernel-enforced blast-radius partition of all $67$ canonical \textsc{CerebroCortex-RS} MCP tools into $38$ Read, $17$ Write ($16$ unconditional + $1$ conditional), and $12$ Guarded ($9$ unconditional + $3$ conditional spend/filesystem) operations.}
+\label{tab:app_tool_partition}
+\begin{tabular}{@{}p{2.7cm}cp{12.8cm}@{}}
+\toprule
+\textbf{Safety Tier} & \textbf{Count} & \textbf{Canonical Tool Opcodes (\texttt{ALL\_67\_TOOL\_NAMES})} \\
+\midrule
+\textbf{Read}\newline(\texttt{cerebro\_ask},\newline\texttt{RelayReadOnly}) & 38 &
+\texttt{recall}, \texttt{memory\_search}, \texttt{get\_memory}, \texttt{export\_memories}, \texttt{memory\_neighbors}, \texttt{common\_neighbors}, \texttt{find\_path}, \texttt{check\_near\_duplicates}, \texttt{session\_recall}, \texttt{get\_thread\_memories}, \texttt{list\_threads}, \texttt{get\_episode}, \texttt{get\_episode\_memories}, \texttt{list\_episodes}, \texttt{dream\_status}, \texttt{list\_intentions}, \texttt{list\_procedures}, \texttt{find\_relevant\_procedures}, \texttt{list\_schemas}, \texttt{find\_matching\_schemas}, \texttt{get\_schema\_sources}, \texttt{emotional\_summary}, \texttt{activation\_curve}, \texttt{activation\_heatmap}, \texttt{activation\_at\_risk}, \texttt{memory\_health}, \texttt{cortex\_stats}, \texttt{memory\_graph\_stats}, \texttt{audit\_summary}, \texttt{query\_audit}, \texttt{find\_by\_tags}, \texttt{list\_tags}, \texttt{list\_agents}, \texttt{check\_inbox}, \texttt{cognitive\_bootstrap}, \texttt{search\_vision}, \texttt{list\_deleted}, \texttt{get\_memory\_versions} \\
+\midrule
+\textbf{Write}\newline(\texttt{cerebro\_save},\newline\texttt{RelayMutate}) & 17 &
+\emph{16 unconditional:} \texttt{remember}, \texttt{memory\_store}, \texttt{associate}, \texttt{session\_save}, \texttt{episode\_start}, \texttt{episode\_add\_step}, \texttt{episode\_end}, \texttt{store\_intention}, \texttt{resolve\_intention}, \texttt{store\_procedure}, \texttt{record\_procedure\_outcome}, \texttt{create\_schema}, \texttt{register\_agent}, \texttt{send\_message}, \texttt{restore\_memory}, \texttt{restore\_version}.\newline
+\emph{1 conditional:} \texttt{update\_memory} (Write for content/tag/salience edits; escalates to Guarded if \texttt{visibility} or \texttt{set\_agent\_id} changes). \\
+\midrule
+\textbf{Guarded}\newline(\texttt{cerebro\_act},\newline\texttt{confirm\_id} lock) & 12 &
+\emph{9 unconditional:} \texttt{delete\_memory}, \texttt{bulk\_delete}, \texttt{purge\_memory}, \texttt{purge\_all\_deleted}, \texttt{prune\_thread}, \texttt{delete\_tag}, \texttt{rename\_tag}, \texttt{merge\_tags}, \texttt{share\_memory}.\newline
+\emph{3 conditional:} \texttt{dream\_run} (Write only when \texttt{max\_llm\_calls == 0}; Guarded otherwise), \texttt{ingest\_file} (Write only inside canonicalized \texttt{CEREBRO\_RELAY\_ALLOW\_INGEST\_ROOTS}; Guarded otherwise), \texttt{describe\_image} (Write only on local free VLM + allowed path/b64; Guarded otherwise). \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Hardware, Runtime, and Artifact Provenance}
+\label{app:hardware}
+
+All empirical experiments were executed directly on physical hardware (zero synthetic latency projection or simulated NPU/Pi timings). Table~\ref{tab:app_hw} documents the exact host platforms, compiler toolchains, and model checkpoints used across Experiments~A--E. Every quantitative table and plot in Section~\ref{sec:eval} is auto-generated from committed JSON artifacts under \texttt{paper/results/*.json} by \texttt{scripts/study/render\_tables\_and\_figures.py}, stamping both the active Git SHA and source SHA-256 digests directly into the generated \LaTeX{} files.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{Physical hardware platforms, quantization formats, and software provenance used across Experiments~A--E.}
+\label{tab:app_hw}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Platform / Role} & \textbf{Silicon \& Memory} & \textbf{Runtime / ISA Backend} & \textbf{Experiments} \\
+\midrule
+Workstation CPU & AMD Ryzen AI~5 340 (Zen~5, 12T), 22.3\,GiB RAM & Rust 1.101+, \texttt{AVX-512 VNNI} / \texttt{AVX2} / \texttt{Scalar} & Exp~A, B, D1, E \\
+Workstation NPU & AMD Krackan XDNA~2 (\texttt{aie2p} 6$\times$8, 50\,TOPS, $\sim$10\,W) & \texttt{FastFlowLM} (\texttt{dory2-loopdraft:4b}, 64K ctx) & Exp~C \\
+Edge ARM64 Node~1 & Raspberry Pi~5 Model B (Cortex-A76 4C), 8\,GiB + NVMe & Rust native \texttt{aarch64}, \texttt{NEON SDOT} / \texttt{Scalar} & Exp~D1 \\
+Edge ARM64 Node~2 & Raspberry Pi~5 Model B (Cortex-A76 4C), 4\,GiB & Rust native \texttt{aarch64}, \texttt{NEON SDOT} & Exp~D1 \\
+Cloud GPU Foundry & NVIDIA Tesla T4 (15.4\,GiB VRAM, \texttt{sm\_75}) & PyTorch 2.x \texttt{FP16} AMP + \texttt{torch.compile} & Exp~D2 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\section{Sub-Cortical Organ Weight Inventory}
+\label{app:organs}
+
+Table~\ref{tab:app_organs} summarizes the on-disk quantized footprints and architectural configurations of the embedded sub-cortical organs mapped zero-copy via \texttt{memmap2} inside \texttt{cerebro-infer}. All five core organs together occupy $100.62$\,MiB on disk yet remain demand-paged via \texttt{mmap}, peaking at $96.4$\,MiB working RSS on a $4$\,GiB Raspberry Pi~5 ($2.4\%$ of system RAM; $13.3$\,MiB post-\texttt{mmap}) and $105.6$\,MiB on x86-64 Zen~5.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Embedded sub-cortical organ weight inventory in \texttt{cerebro-infer}.}
+\label{tab:app_organs}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+\textbf{Organ} & \textbf{Size} & \textbf{Quant} & \textbf{Manifold / Role} \\
+\midrule
+\texttt{bge-small-en-v1.5} & $45.78$\,MiB & \texttt{Q8\_0} & $S^{383}$ hub encoder \\
+\texttt{wernicke-1.5m} & $3.67$\,MiB & \texttt{Q8\_0} & Bilinear UTF-8 span router \\
+\texttt{striatum-trm-v1} & $2.53$\,MiB & \texttt{W8A8} & $(S^2)^{128}$ $s_a{=}\frac{1}{127}$ DAG/FiD \\
+\texttt{broca-32m-v1} & $48.14$\,MiB & \texttt{Q8\_0} & \texttt{PlanFsm} + Cross-KV FiD \\
+\texttt{mts-spinor-v1} & $0.51$\,MiB & \texttt{W8A8} & $(S^2)^{64}$ $O(1)$ somatic stream \\
+\texttt{Q\_*.cjep} ($\times 17$) & $21.08$\,MiB & \texttt{FP32} & $\mathcal{V}_d(\mathbb{R}^D)$ Stiefel bridges \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}

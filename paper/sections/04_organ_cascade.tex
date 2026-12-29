@@ -1,0 +1,82 @@
+\section{3-Verb SLM Firewall and Sub-Cortical Organ Cascade}
+\label{sec:cascade}
+
+Exposing a full cognitive memory architecture to an autonomous agent requires fine-grained operations spanning episodic lifecycle management, associative graph mutation, FSRS review scheduling, topological inspection, and administrative maintenance---totaling $67$ distinct MCP tools in \textsc{CerebroCortex-RS}. Serialized as standard JSON tool definitions, these $67$ schemas occupy $29.9$\,KB ($33.9$\,KB in OpenAI function-calling format, rendering to $10{,}907$ prompt tokens on \texttt{Dory2.0-4B}), severely taxing the context window, NPU prefill latency, and structured-output reliability of $4\text{B}$--$9\text{B}$ edge models. Simply vector-retrieving top-$k$ tool schemas per turn (\emph{Tool-RAG}) reduces prompt length but invalidates hardware prefix caches on every turn and fails whenever domain nouns mask structural lifecycle tools on multi-step turns (Section~\ref{sec:eval}).
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    font=\footnotesize\sffamily,
+    node distance=11mm and 15mm,
+    box/.style={draw=black!75, rounded corners=3pt, thick, align=center, inner sep=6pt, minimum height=13mm},
+    slm/.style={box, fill=blue!6},
+    tier1/.style={box, fill=teal!8},
+    tier2/.style={box, fill=orange!10},
+    tier3/.style={box, fill=purple!8},
+    store/.style={box, fill=gray!10, minimum height=9mm},
+    arr/.style={-{Stealth[length=2.2mm]}, thick, draw=black!80}
+]
+  \node[slm] (agent) {\textbf{Edge SLM / Host}\\$1.9$\,KB Static 3-Verb Schema\\(\texttt{cerebro\_ask/save/act})};
+  \node[tier1, right=of agent] (bge) {\textbf{BGE-small Q8\_0}\\$+$ \textbf{Wernicke-1.5M}\\Token Tap \& UTF-8 Spans\\($254.5\,\mu\text{s}$, $3.67$\,MiB)};
+  \node[tier2, right=of bge] (striatum) {\textbf{Striatum-TRM}\\$(S^2)^{128}$ \texttt{W8A8} $s_a{=}\frac{1}{127}$\\$4$-Step DAG \& FiD Gate\\($2.71$\,ms p50, $2.53$\,MiB)};
+  \node[tier3, right=of striatum] (broca) {\textbf{Broca-32M FiD}\\Compile-Time \texttt{PlanFsm}\\$\&$ Cross-KV Citations\\($42.1$\,ms, $48.14$\,MiB)};
+  \node[store, below=12mm of striatum] (kernel) {\textbf{\texttt{cerebro::ops} Blast-Radius Firewall ($38$ Read / $17$ Write / $12$ Guarded \texttt{confirm\_id}) $\to$ SQLite WAL $+$ \texttt{vec0} $+$ \texttt{petgraph}}};
+
+  \draw[arr] (agent) -- (bge);
+  \draw[arr] (bge) -- node[above, font=\scriptsize, yshift=1pt]{$[L,384]$} node[below, font=\scriptsize, yshift=-1pt]{+ spans} (striatum);
+  \draw[arr] (striatum) -- node[above, font=\scriptsize, yshift=1pt]{$C_{0.25}{<}0.84$} node[below, font=\scriptsize, yshift=-1pt]{or prose} (broca);
+  \draw[arr] (bge.south) -- ++(0,-4.5mm) -| node[pos=0.25, above, font=\scriptsize]{reflex} ([xshift=-32mm]kernel.north);
+  \draw[arr] (striatum.south) -- node[right, font=\scriptsize, xshift=1pt]{$C_{0.25}{\ge}0.84$ ($97.8\%$)} (kernel.north);
+  \draw[arr] (broca.south) -- ++(0,-4.5mm) -| node[pos=0.25, above, font=\scriptsize]{$100\%$ valid FSM} ([xshift=32mm]kernel.north);
+\end{tikzpicture}%
+}
+\caption{Three-tier sub-cortical organ cascade behind the \texttt{--profile=slm} 3-verb firewall. Static $1.9$\,KB schemas preserve multi-turn NPU prefix caches while zero-copy \texttt{Wernicke} byte spans, $(S^2)^{128}$ \texttt{Striatum-TRM} reflex compilation, and \texttt{Broca-32M} \texttt{PlanFsm} enforce type- and blast-radius-safe execution across all $67$ internal operations.}
+\label{fig:arch_cascade}
+\end{figure*}
+
+We resolve this bottleneck by shifting tool compilation inside the memory runtime via a kernel-enforced \textbf{3-Verb Blast-Radius Firewall} backed by a three-tier cascade of cache-resident \texttt{Q8\_0} sub-cortical organs (Figure~\ref{fig:arch_cascade}).
+
+\subsection{3-Verb Blast-Radius Partition and Confirmation Lock}
+\label{sec:firewall}
+
+In \texttt{--profile=slm}, external agents interact exclusively through three compact meta-verbs totaling $1.8$\,KB of schema definition ($-93.8\%$ prompt overhead), aligned strictly with side-effect blast radius across all $67$ internal tools:
+\begin{enumerate}
+  \item \texttt{cerebro\_ask} (\textbf{$38$ Read tools}): Side-effect-free non-rehearsing associative recall, episode inspection, graph traversal, and grounded question answering (\texttt{ExecMode::RelayReadOnly}).
+  \item \texttt{cerebro\_save} (\textbf{$17$ Write tools}): Additive or single-node auto-versioned operations including \texttt{remember}, \texttt{store\_procedure}, and \texttt{store\_intention} (updating session \texttt{\$LAST\_SAVED}).
+  \item \texttt{cerebro\_act} (\textbf{$12$ Guarded tools} $+$ multi-step mutations): Compound graph/episode chains and high-blast-radius mutations (deletions, purges, bulk merges, paid LLM consolidation triggers). Any compiled plan touching a Guarded opcode halts prior to execution and returns a deterministic $6$-hex \texttt{confirm\_id} bound to an FNV-1a \texttt{plan\_hash} with a $5$-minute TTL scoped to $(\texttt{VisibilityScope}, \texttt{session\_id})$, preventing unconfirmed destructive execution even under prompt injection or router misprediction.
+\end{enumerate}
+
+\subsection{Tier 1: Zero-Copy Token Tap and \texttt{Wernicke-1.5M} Span Router}
+\label{sec:wernicke}
+
+Every incoming natural-language request is encoded once by the hub text encoder (\texttt{bge-small-en-v1.5}, quantized \texttt{Q8\_0}). Rather than running a separate tokenizer or encoder for intent routing, \texttt{Wernicke-1.5M} ($3.67$\,MiB \texttt{Q8\_0}) taps the pre-pool token sequence $\mathbf{H}_{\text{tok}} \in \mathbb{R}^{L_{\text{seq}} \times 384}$ alongside the pooled sentence vector $\mathbf{h}_{\text{cls}} \in S^{383}$ at zero duplicate encoder cost.
+
+A shared \texttt{SwiGLU} trunk ($1216 \to 512 \to 1024 \to 512$) drives a hierarchical $8$-family and $72$-opcode classifier ($67$ tools plus $5$ meta-control states: \texttt{NoopChat}, \texttt{Clarify}, \texttt{ConfirmPending}, \texttt{CancelPending}, and \texttt{CompoundChain}) together with four typed bilinear UTF-8 span-pointer heads (\texttt{PrimaryText}, \texttt{SecondaryTarget}, \texttt{TagList}, \texttt{FilePath}). For each pointer slot $r \in \{0,\dots,3\}$, start and end token scores are decoded in $O(L_{\text{seq}})$ time via suffix-maximum dynamic programming enforcing $0 \le i \le j < L_{\text{seq}}$, mapping $(0, 0)$ (\texttt{[CLS]}) to the inactive-slot sentinel and returning exact zero-copy UTF-8 byte slices $[b_{\text{start}} .. b_{\text{end}}]$ from the raw input buffer. Because arguments are sliced by byte offset rather than regenerated autoregressively, literal file paths, commit hashes, CLI flags, and Unicode strings cannot be corrupted during extraction. Single-step trivial reflexes resolve directly in $253.7\,\mu\text{s}$; multi-argument, register-dependent, or multi-step turns escalate to Tier~2.
+
+\subsection{Tier 2: \texttt{Striatum-TRM} $(S^2)^{128}$ Recursive DAG Compiler}
+\label{sec:striatum}
+
+Single-pass encoders underfit multi-step tool dependencies and cross-slot citation filtering, whereas invoking an autoregressive decoder on every turn costs $37$--$58$\,ms. Sitting between Tier~1 and Tier~3, \texttt{Striatum-TRM} ($2.52$\,MiB \texttt{Q8\_0}, $\sim 1.95\text{M}$ parameters) is a 2-layer weight-shared \textsc{Spinor-TRM-MLP} operating over a fixed $L = 16, D = 384$ canvas factored onto $(S^2)^{128}$ ($C = 128$ triplets per slot) in two execution modes:
+
+\paragraph{Canvas Construction and Entry Lift.}
+In \textbf{Mode~A (4-Step DAG Compilation)}, Slots~$0..11$ pack $\mathbf{h}_{\text{cls}}$, up to four boundary-reinforced pooled \texttt{Wernicke} span vectors ($0.5\,\overline{\mathbf{h}}_{s:e} + 0.25(\mathbf{h}_s + \mathbf{h}_e)$), live session coreference summaries (\texttt{\$LAST\_SAVED}, \texttt{\$ACTIVE\_EPISODE}), and top-$6$ salience-weighted \texttt{\$RECALL\_0..5} / \texttt{\$INTENT} anchors; Slots~$12..15$ represent target plan steps \texttt{Step\_0..3} initialized with \texttt{Wernicke}'s coarse opcode prior and register-availability bitmask. In \textbf{Mode~B (Grounded FiD Gate)}, Slots~$0..11$ mirror \texttt{Broca-32M}'s $12$-segment evidence layout ($\mathbf{h}_{\text{cls}}$, candidate citations $\mathbf{h}_{\text{cite},0..7}$, episode, visibility scope, and recency), while Slots~$12..15$ hold the global \texttt{<ABSTAIN>} verdict and multi-hop bridge accumulators. Because raw $S^{383}$ inputs have coordinate $\operatorname{RMS} = 384^{-1/2} \approx 0.051$, a single dynamic-\texttt{Q8} linear lift $\texttt{w\_in\_lift} \in \mathbb{R}^{384 \times 384}$ plus mode-role embeddings projects the canvas onto stabilized $(S^2)^{128}$ ($\epsilon = 0.05$) once prior to recursion, loading full static \texttt{INT8} dynamic range for all subsequent ticks.
+
+\paragraph{Zero-Reduction Recursive Kernel.}
+Precomputing $\mathbf{X}_{\text{proj}} = W_x \mathbf{X}$ once, each supervision segment $m \in \{0,\dots,M_{\max}-1\}$ ($M_{\max} = 3$) executes $n = 4$ scratchpad ticks $\mathbf{Z} \leftarrow \mathcal{G}_{\text{think}}(\mathbf{X}_{\text{proj}}, [\mathbf{Y}; \mathbf{Z}])$ followed by one $\mathbf{X}_{\text{proj}}$-omitted commit tick $\mathbf{Y} \leftarrow \mathcal{G}_{\text{commit}}([\mathbf{Y}; \mathbf{Z}])$. By Proposition~\ref{prop:product_sphere}(3), $[\mathbf{Y}; \mathbf{Z}] \in (S^2)^{256}$ ($K = 768$) directly feeds a register-tiled $16$-slot constant-scale ($s_a = 1/127$) \texttt{W8A8} micro-GEMM (\texttt{gemm\_s2\_q8\_l16}) with zero horizontal \texttt{absmax} scans and zero heap allocations. Each of the two shared layers applies a lightweight \texttt{FP32} bidirectional $16$-slot \texttt{SwiGLU} mixer ($16 \to 32 \to 16$, $4$\,KiB) followed by a \texttt{Q8\_0} channel \texttt{SwiGLU} block ($384 \to 512 \to 384$) and triplet projection back onto $(S^2)^{128}$.
+
+\paragraph{43-Source DAG Readout and Selective Risk-Coverage Gate.}
+Across \texttt{Step\_0..3} (Slots~$12..15$), Mode~A decodes opcodes and argument pointers over $43$ discrete symbolic sources: $4$ \texttt{Wernicke} byte spans, $14$ session registers (\texttt{\$LAST\_SAVED}, \texttt{\$RECALL\_0..7}, \texttt{\$ACTIVE\_EPISODE}, \texttt{\$INTENT\_0..3}), $20$ typed schema enums/booleans ($6$ \texttt{MemoryType}, $9$ \texttt{LinkType}, $3$ \texttt{VisibilityScope}, $2$ \texttt{bool}), \texttt{DefaultOmit}, $3$ intra-plan DAG wires (\texttt{\$STEP\_OUT\_0..2}, restricted to $j < \text{step}$), and \texttt{NeedsBrocaProse} ($42$). Stepping \texttt{ActiveRegisterMask} sequentially across \texttt{Step\_0..3} unlocks downstream registers dynamically (e.g., \texttt{Step\_0} \texttt{remember} enables \texttt{\$LAST\_SAVED} and \texttt{\$STEP\_OUT\_0} for \texttt{Step\_1} \texttt{associate}).
+
+Because each slot on $(S^2)^{128}$ has exact norm $\sqrt{128} \approx 11.31$, linear readout margins scale proportionally; we evaluate temperature-calibrated selective confidence ($\beta = 0.25$ on Mode~A):
+\begin{equation}
+  C_\beta(\mathbf{Y}, \mathbf{Z}) = \sigma(q_{\text{halt}}) \cdot \sigma\!\Big(\beta \min_{s \in \mathcal{R}_{\text{act}}} \Delta\text{logit}_s\Big),
+\end{equation}
+where $q_{\text{halt}}$ is the 1-pass halting head and $\Delta\text{logit}_s$ is the top-1 minus top-2 valid-masked logit margin across active readout slots $\mathcal{R}_{\text{act}}$. Plans with zero \texttt{NeedsBrocaProse} slots clearing $C_{0.25} \ge 0.84$ execute directly (fast-exiting at $m = 0$ in $\sim 2.0$\,ms when already above threshold, or settling via active-readout triplet displacement $\|\mathbf{y}^{(m)} - \mathbf{y}^{(m-1)}\|_2^2$ on $m \ge 1$). Conversely, turns predicting \texttt{NeedsBrocaProse} at $m = 0$ ($m_{\text{prose}} \ge 4.4$ under decisive opcode margin $m_{\text{op}} \ge 2.0$) fast-bail to Tier~3 in $1.99$\,ms p50 rather than burning trailing segments. In Mode~B, high-confidence unanswerable queries ($C_{1.0} \ge 0.62$) short-circuit directly to \texttt{<ABSTAIN>}, while uncertain citation masks ($< 0.65$) fall back to full top-$k$ passage retention to preserve recall for Tier~3.
+
+\subsection{Tier 3: \texttt{Broca-32M} Compile-Time \texttt{PlanFsm} and Cross-KV FiD}
+\label{sec:broca}
+
+Turns requiring free-form prose synthesis (\texttt{NeedsBrocaProse}), low-margin ambiguous plans ($C_{0.25} < 0.84$), or cited natural-language answers escalate to \texttt{Broca-32M} ($48.14$\,MiB \texttt{Q8\_0}): an $8$-layer, $512$-dimensional decoder using $4{:}1$ grouped-query attention ($8$ query / $2$ KV heads, $d_h = 64$), NeoX 1D RoPE, \texttt{SwiGLU} ($1536$), and a weight-tied $[30656, 512]$ \texttt{Q8\_0} output head ($\sqrt{512}$ input scaling) extending WordPiece with $134$ dedicated framing, opcode, argument-tag, register, and enum tokens.
+
+Rather than re-encoding retrieved memories as raw text tokens---which multiplies KV-cache footprint and decode latency---\texttt{Broca-32M} performs \textbf{Latent Cross-KV Fusion-in-Decoder (FiD)}, projecting up to $12$ hub vectors ($[\mathbf{h}_{\text{query}}; \mathbf{h}_{\text{cite},0..7}; \text{episode/scope/recency}]$ plus learned $[12, 384]$ segment embeddings) directly into key-value memory. During bytecode generation, a compile-time deterministic pushdown automaton (\texttt{PlanFsmState}) masks logits at every decode step to enforce valid opcode transitions, required/optional argument ordering, type-checked enums, and live \texttt{ActiveRegisterMask} invariants---eliminating malformed tool invocations by construction.

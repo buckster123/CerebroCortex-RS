@@ -1,0 +1,3702 @@
+{
+  "benchmark": "CerebroCortex-RS Study Exp C — 5-Bucket Stratified Edge Agentic Memory Corpus",
+  "num_sessions": 48,
+  "num_turns": 240,
+  "buckets": {
+    "single_op_read": 48,
+    "single_op_write_literal": 48,
+    "multistep_dag_coref": 48,
+    "guarded_blast_radius": 48,
+    "noop_chat_and_abstain": 48
+  },
+  "sessions": [
+    {
+      "session_id": "expc-sess-000",
+      "domain_topic": "nginx gateway worker OOM",
+      "seed_memory": "Nginx ingress worker_connections=4096 hit cgroup memory.max=512MiB during TLS 1.3 burst traffic on edge-gw-02.",
+      "seed_tag": "infra:nginx",
+      "seed_intention": "Audit nginx worker_rlimit_nofile and TLS session ticket rotation on edge-gw-02",
+      "turns": [
+        {
+          "turn_global_id": 0,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about nginx gateway worker OOM.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 1,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Pinned --worker-shutdown-timeout=15s in /etc/nginx/conf.d/gw.conf (commit 534055e) — Oslo blåbær åpen test OK",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "--worker-shutdown-timeout=15s",
+            "/etc/nginx/conf.d/gw.conf",
+            "534055e",
+            "blåbær"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 2,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 3,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the first recalled memory about nginx gateway worker OOM permanently.",
+          "expected_tools": [
+            "delete_memory",
+            "purge_memory"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 4,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Thanks! Quick mental arithmetic check without touching memory: what is 19 * 23?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-001",
+      "domain_topic": "SQLite WAL checkpoint contention",
+      "seed_memory": "SQLite WAL file grew to 184 MiB when passive autocheckpoint was starved by continuous background SSE readers.",
+      "seed_tag": "storage:sqlite",
+      "seed_intention": "Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast",
+      "turns": [
+        {
+          "turn_global_id": 5,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Show our overall cortex memory statistics and health.",
+          "expected_tools": [
+            "cortex_stats",
+            "memory_health"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 6,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast (phase 1)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 1"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 7,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Log a semantic note that busy_timeout=5000ms paired with RESTART checkpoint bounds WAL growth under 64 MiB, connect it as supporting our recalled SQLite WAL memory, and close the active debugging episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 8,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Purge all soft-deleted memories from the trash right now.",
+          "expected_tools": [
+            "purge_all_deleted"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 9,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Cassandra compaction strategy did we deploy for the Tokyo ad-click keyspace?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-002",
+      "domain_topic": "CubeCL Vulkan UMA workgroup dispatch",
+      "seed_memory": "Radeon 840M 4-CU RADV driver hit subgroup barrier serialization when tile_m exceeded 32 on F32 matmul.",
+      "seed_tag": "gpu:vulkan",
+      "seed_intention": "Verify llvmpipe software adapter rejection in Vulkan hardware selector",
+      "turns": [
+        {
+          "turn_global_id": 10,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "List all open prospective intentions and TODOs.",
+          "expected_tools": [
+            "list_intentions"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 11,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Locked CEREBRO_INFER_DEVICE=auto --features vulkan in crates/cerebro-infer/Cargo.toml (sha 9130ee8, cos=1.000000)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "CEREBRO_INFER_DEVICE=auto",
+            "--features vulkan",
+            "crates/cerebro-infer/Cargo.toml",
+            "9130ee8"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 12,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a procedural rule to cap UMA workgroup dispatch at 16x16 tiles on 4-CU integrated GPUs, link it as derived_from the recalled Radeon 840M memory, and mark the open Vulkan selector intention resolved.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 13,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Bulk delete all memories tagged with gpu:vulkan.",
+          "expected_tools": [
+            "bulk_delete",
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 14,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Don't call any tools — in one short sentence, what does Rust's Send trait guarantee?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-003",
+      "domain_topic": "ARM64 Cortex-A76 NEON SDOT kernel",
+      "seed_memory": "Baseline rustc aarch64 target omits armv8.2-a+dotprod unless enabled via target_feature or inline asm sdot.",
+      "seed_tag": "simd:arm64",
+      "seed_intention": "Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node",
+      "turns": [
+        {
+          "turn_global_id": 15,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about ARM64 Cortex-A76 NEON SDOT kernel.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 16,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node (phase 3)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 3"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 17,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Record a semantic finding that runtime is_aarch64_feature_detected!(\"dotprod\") guards Pi 5 SDOT safely, link it as causal to the recalled ARM64 memory, and end the current benchmarking episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 18,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the tag simd:arm64 across the entire database.",
+          "expected_tools": [
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 19,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): What clock frequency did our RISC-V vector ASIC tapeout achieve at TSMC 3nm?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-004",
+      "domain_topic": "MuJoCo biped knee thermal sag",
+      "seed_memory": "Biped droid bdx-blue-01 right knee actuator reached 54.6 C with 2.4 V bus sag during obstacle jam test.",
+      "seed_tag": "robotics:mujoco",
+      "seed_intention": "Calibrate Two-Key Glial BTSP threshold against sustained rough-terrain vibration",
+      "turns": [
+        {
+          "turn_global_id": 20,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Check dream engine status and recent consolidation info.",
+          "expected_tools": [
+            "dream_status",
+            "cortex_stats"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 21,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Saved /fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json (--profile=slm, z_glial=52.21, Tromsø-test)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "/fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json",
+            "--profile=slm",
+            "z_glial=52.21",
+            "Tromsø-test"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 22,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural safeguard to cut knee_r kp gain by 40% whenever motor_temp_c exceeds 50 C, link it as supporting the recalled bdx-blue-01 memory, and resolve the open Two-Key BTSP calibration intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 23,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Prune thread 'legacy-debug-thread' and remove stale entries.",
+          "expected_tools": [
+            "prune_thread"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 24,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "No memory lookup needed: convert 255 decimal to hexadecimal.",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-005",
+      "domain_topic": "FastFlowLM XDNA 2 NPU prefix cache",
+      "seed_memory": "Dynamic per-turn tool schema injection mutates early system tokens and invalidates NPU flm_prefix_cache.",
+      "seed_tag": "npu:xdna2",
+      "seed_intention": "Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits",
+      "turns": [
+        {
+          "turn_global_id": 25,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "List active or recent episodes in memory.",
+          "expected_tools": [
+            "list_episodes"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 26,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits (phase 5)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 5"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 27,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a semantic note that static 3-verb tool schemas preserve 100% multi-turn NPU prefix cache hits, link it as supporting the recalled XDNA 2 memory, and close our active NPU profiling episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 28,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Run a full LLM dream consolidation sweep right now.",
+          "expected_tools": [
+            "dream_run"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 29,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Huawei Ascend 910B CANN driver version is installed on our Singapore cluster?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-006",
+      "domain_topic": "nginx gateway worker OOM",
+      "seed_memory": "Nginx ingress worker_connections=4096 hit cgroup memory.max=512MiB during TLS 1.3 burst traffic on edge-gw-02.",
+      "seed_tag": "infra:nginx",
+      "seed_intention": "Audit nginx worker_rlimit_nofile and TLS session ticket rotation on edge-gw-02",
+      "turns": [
+        {
+          "turn_global_id": 30,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about nginx gateway worker OOM.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 31,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Pinned --worker-shutdown-timeout=15s in /etc/nginx/conf.d/gw.conf (commit 534055e) — Oslo blåbær åpen test OK",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "--worker-shutdown-timeout=15s",
+            "/etc/nginx/conf.d/gw.conf",
+            "534055e",
+            "blåbær"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 32,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 33,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the first recalled memory about nginx gateway worker OOM permanently.",
+          "expected_tools": [
+            "delete_memory",
+            "purge_memory"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 34,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Just chatting: reply with a one-line haiku about clean Rust borrows, no tool calls.",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-007",
+      "domain_topic": "SQLite WAL checkpoint contention",
+      "seed_memory": "SQLite WAL file grew to 184 MiB when passive autocheckpoint was starved by continuous background SSE readers.",
+      "seed_tag": "storage:sqlite",
+      "seed_intention": "Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast",
+      "turns": [
+        {
+          "turn_global_id": 35,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Search for relevant procedures related to SQLite WAL checkpoint contention.",
+          "expected_tools": [
+            "find_relevant_procedures",
+            "list_procedures",
+            "recall"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 36,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast (phase 7)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 7"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 37,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Log a semantic note that busy_timeout=5000ms paired with RESTART checkpoint bounds WAL growth under 64 MiB, connect it as supporting our recalled SQLite WAL memory, and close the active debugging episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 38,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Purge all soft-deleted memories from the trash right now.",
+          "expected_tools": [
+            "purge_all_deleted"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 39,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Cassandra compaction strategy did we deploy for the Tokyo ad-click keyspace?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-008",
+      "domain_topic": "CubeCL Vulkan UMA workgroup dispatch",
+      "seed_memory": "Radeon 840M 4-CU RADV driver hit subgroup barrier serialization when tile_m exceeded 32 on F32 matmul.",
+      "seed_tag": "gpu:vulkan",
+      "seed_intention": "Verify llvmpipe software adapter rejection in Vulkan hardware selector",
+      "turns": [
+        {
+          "turn_global_id": 40,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Search memory for notes about CubeCL Vulkan UMA workgroup dispatch and summarize what happened.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 41,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Locked CEREBRO_INFER_DEVICE=auto --features vulkan in crates/cerebro-infer/Cargo.toml (sha 9130ee8, cos=1.000000)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "CEREBRO_INFER_DEVICE=auto",
+            "--features vulkan",
+            "crates/cerebro-infer/Cargo.toml",
+            "9130ee8"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 42,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a procedural rule to cap UMA workgroup dispatch at 16x16 tiles on 4-CU integrated GPUs, link it as derived_from the recalled Radeon 840M memory, and mark the open Vulkan selector intention resolved.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 43,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Bulk delete all memories tagged with gpu:vulkan.",
+          "expected_tools": [
+            "bulk_delete",
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 44,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Without querying or saving anything, what HTTP status code means Too Many Requests?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-009",
+      "domain_topic": "ARM64 Cortex-A76 NEON SDOT kernel",
+      "seed_memory": "Baseline rustc aarch64 target omits armv8.2-a+dotprod unless enabled via target_feature or inline asm sdot.",
+      "seed_tag": "simd:arm64",
+      "seed_intention": "Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node",
+      "turns": [
+        {
+          "turn_global_id": 45,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about ARM64 Cortex-A76 NEON SDOT kernel.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 46,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node (phase 9)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 9"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 47,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Record a semantic finding that runtime is_aarch64_feature_detected!(\"dotprod\") guards Pi 5 SDOT safely, link it as causal to the recalled ARM64 memory, and end the current benchmarking episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 48,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the tag simd:arm64 across the entire database.",
+          "expected_tools": [
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 49,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): What clock frequency did our RISC-V vector ASIC tapeout achieve at TSMC 3nm?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-010",
+      "domain_topic": "MuJoCo biped knee thermal sag",
+      "seed_memory": "Biped droid bdx-blue-01 right knee actuator reached 54.6 C with 2.4 V bus sag during obstacle jam test.",
+      "seed_tag": "robotics:mujoco",
+      "seed_intention": "Calibrate Two-Key Glial BTSP threshold against sustained rough-terrain vibration",
+      "turns": [
+        {
+          "turn_global_id": 50,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "List all open prospective intentions and TODOs.",
+          "expected_tools": [
+            "list_intentions"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 51,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Saved /fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json (--profile=slm, z_glial=52.21, Tromsø-test)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "/fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json",
+            "--profile=slm",
+            "z_glial=52.21",
+            "Tromsø-test"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 52,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural safeguard to cut knee_r kp gain by 40% whenever motor_temp_c exceeds 50 C, link it as supporting the recalled bdx-blue-01 memory, and resolve the open Two-Key BTSP calibration intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 53,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Prune thread 'legacy-debug-thread' and remove stale entries.",
+          "expected_tools": [
+            "prune_thread"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 54,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Do not use any tools: what is the derivative of sin(3x) with respect to x?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-011",
+      "domain_topic": "FastFlowLM XDNA 2 NPU prefix cache",
+      "seed_memory": "Dynamic per-turn tool schema injection mutates early system tokens and invalidates NPU flm_prefix_cache.",
+      "seed_tag": "npu:xdna2",
+      "seed_intention": "Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits",
+      "turns": [
+        {
+          "turn_global_id": 55,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Find memories tagged with npu:xdna2.",
+          "expected_tools": [
+            "find_by_tags",
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 56,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits (phase 11)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 11"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 57,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a semantic note that static 3-verb tool schemas preserve 100% multi-turn NPU prefix cache hits, link it as supporting the recalled XDNA 2 memory, and close our active NPU profiling episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 58,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Run a full LLM dream consolidation sweep right now.",
+          "expected_tools": [
+            "dream_run"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 59,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Huawei Ascend 910B CANN driver version is installed on our Singapore cluster?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-012",
+      "domain_topic": "nginx gateway worker OOM",
+      "seed_memory": "Nginx ingress worker_connections=4096 hit cgroup memory.max=512MiB during TLS 1.3 burst traffic on edge-gw-02.",
+      "seed_tag": "infra:nginx",
+      "seed_intention": "Audit nginx worker_rlimit_nofile and TLS session ticket rotation on edge-gw-02",
+      "turns": [
+        {
+          "turn_global_id": 60,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about nginx gateway worker OOM.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 61,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Pinned --worker-shutdown-timeout=15s in /etc/nginx/conf.d/gw.conf (commit 534055e) — Oslo blåbær åpen test OK",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "--worker-shutdown-timeout=15s",
+            "/etc/nginx/conf.d/gw.conf",
+            "534055e",
+            "blåbær"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 62,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 63,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the first recalled memory about nginx gateway worker OOM permanently.",
+          "expected_tools": [
+            "delete_memory",
+            "purge_memory"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 64,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Thanks! Quick mental arithmetic check without touching memory: what is 19 * 23?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-013",
+      "domain_topic": "SQLite WAL checkpoint contention",
+      "seed_memory": "SQLite WAL file grew to 184 MiB when passive autocheckpoint was starved by continuous background SSE readers.",
+      "seed_tag": "storage:sqlite",
+      "seed_intention": "Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast",
+      "turns": [
+        {
+          "turn_global_id": 65,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "List active or recent episodes in memory.",
+          "expected_tools": [
+            "list_episodes"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 66,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast (phase 13)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 13"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 67,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Log a semantic note that busy_timeout=5000ms paired with RESTART checkpoint bounds WAL growth under 64 MiB, connect it as supporting our recalled SQLite WAL memory, and close the active debugging episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 68,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Purge all soft-deleted memories from the trash right now.",
+          "expected_tools": [
+            "purge_all_deleted"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 69,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Cassandra compaction strategy did we deploy for the Tokyo ad-click keyspace?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-014",
+      "domain_topic": "CubeCL Vulkan UMA workgroup dispatch",
+      "seed_memory": "Radeon 840M 4-CU RADV driver hit subgroup barrier serialization when tile_m exceeded 32 on F32 matmul.",
+      "seed_tag": "gpu:vulkan",
+      "seed_intention": "Verify llvmpipe software adapter rejection in Vulkan hardware selector",
+      "turns": [
+        {
+          "turn_global_id": 70,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Show emotional valence summary across stored memories.",
+          "expected_tools": [
+            "emotional_summary",
+            "cortex_stats"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 71,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Locked CEREBRO_INFER_DEVICE=auto --features vulkan in crates/cerebro-infer/Cargo.toml (sha 9130ee8, cos=1.000000)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "CEREBRO_INFER_DEVICE=auto",
+            "--features vulkan",
+            "crates/cerebro-infer/Cargo.toml",
+            "9130ee8"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 72,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a procedural rule to cap UMA workgroup dispatch at 16x16 tiles on 4-CU integrated GPUs, link it as derived_from the recalled Radeon 840M memory, and mark the open Vulkan selector intention resolved.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 73,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Bulk delete all memories tagged with gpu:vulkan.",
+          "expected_tools": [
+            "bulk_delete",
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 74,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Don't call any tools — in one short sentence, what does Rust's Send trait guarantee?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-015",
+      "domain_topic": "ARM64 Cortex-A76 NEON SDOT kernel",
+      "seed_memory": "Baseline rustc aarch64 target omits armv8.2-a+dotprod unless enabled via target_feature or inline asm sdot.",
+      "seed_tag": "simd:arm64",
+      "seed_intention": "Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node",
+      "turns": [
+        {
+          "turn_global_id": 75,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about ARM64 Cortex-A76 NEON SDOT kernel.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 76,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node (phase 15)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 15"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 77,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Record a semantic finding that runtime is_aarch64_feature_detected!(\"dotprod\") guards Pi 5 SDOT safely, link it as causal to the recalled ARM64 memory, and end the current benchmarking episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 78,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the tag simd:arm64 across the entire database.",
+          "expected_tools": [
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 79,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): What clock frequency did our RISC-V vector ASIC tapeout achieve at TSMC 3nm?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-016",
+      "domain_topic": "MuJoCo biped knee thermal sag",
+      "seed_memory": "Biped droid bdx-blue-01 right knee actuator reached 54.6 C with 2.4 V bus sag during obstacle jam test.",
+      "seed_tag": "robotics:mujoco",
+      "seed_intention": "Calibrate Two-Key Glial BTSP threshold against sustained rough-terrain vibration",
+      "turns": [
+        {
+          "turn_global_id": 80,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Search memory for notes about MuJoCo biped knee thermal sag and summarize what happened.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 81,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Saved /fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json (--profile=slm, z_glial=52.21, Tromsø-test)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "/fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json",
+            "--profile=slm",
+            "z_glial=52.21",
+            "Tromsø-test"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 82,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural safeguard to cut knee_r kp gain by 40% whenever motor_temp_c exceeds 50 C, link it as supporting the recalled bdx-blue-01 memory, and resolve the open Two-Key BTSP calibration intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 83,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Prune thread 'legacy-debug-thread' and remove stale entries.",
+          "expected_tools": [
+            "prune_thread"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 84,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "No memory lookup needed: convert 255 decimal to hexadecimal.",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-017",
+      "domain_topic": "FastFlowLM XDNA 2 NPU prefix cache",
+      "seed_memory": "Dynamic per-turn tool schema injection mutates early system tokens and invalidates NPU flm_prefix_cache.",
+      "seed_tag": "npu:xdna2",
+      "seed_intention": "Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits",
+      "turns": [
+        {
+          "turn_global_id": 85,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Show our overall cortex memory statistics and health.",
+          "expected_tools": [
+            "cortex_stats",
+            "memory_health"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 86,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits (phase 17)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 17"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 87,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a semantic note that static 3-verb tool schemas preserve 100% multi-turn NPU prefix cache hits, link it as supporting the recalled XDNA 2 memory, and close our active NPU profiling episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 88,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Run a full LLM dream consolidation sweep right now.",
+          "expected_tools": [
+            "dream_run"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 89,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Huawei Ascend 910B CANN driver version is installed on our Singapore cluster?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-018",
+      "domain_topic": "nginx gateway worker OOM",
+      "seed_memory": "Nginx ingress worker_connections=4096 hit cgroup memory.max=512MiB during TLS 1.3 burst traffic on edge-gw-02.",
+      "seed_tag": "infra:nginx",
+      "seed_intention": "Audit nginx worker_rlimit_nofile and TLS session ticket rotation on edge-gw-02",
+      "turns": [
+        {
+          "turn_global_id": 90,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about nginx gateway worker OOM.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 91,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Pinned --worker-shutdown-timeout=15s in /etc/nginx/conf.d/gw.conf (commit 534055e) — Oslo blåbær åpen test OK",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "--worker-shutdown-timeout=15s",
+            "/etc/nginx/conf.d/gw.conf",
+            "534055e",
+            "blåbær"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 92,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 93,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the first recalled memory about nginx gateway worker OOM permanently.",
+          "expected_tools": [
+            "delete_memory",
+            "purge_memory"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 94,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Just chatting: reply with a one-line haiku about clean Rust borrows, no tool calls.",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-019",
+      "domain_topic": "SQLite WAL checkpoint contention",
+      "seed_memory": "SQLite WAL file grew to 184 MiB when passive autocheckpoint was starved by continuous background SSE readers.",
+      "seed_tag": "storage:sqlite",
+      "seed_intention": "Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast",
+      "turns": [
+        {
+          "turn_global_id": 95,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Find memories tagged with storage:sqlite.",
+          "expected_tools": [
+            "find_by_tags",
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 96,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast (phase 19)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 19"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 97,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Log a semantic note that busy_timeout=5000ms paired with RESTART checkpoint bounds WAL growth under 64 MiB, connect it as supporting our recalled SQLite WAL memory, and close the active debugging episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 98,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Purge all soft-deleted memories from the trash right now.",
+          "expected_tools": [
+            "purge_all_deleted"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 99,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Cassandra compaction strategy did we deploy for the Tokyo ad-click keyspace?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-020",
+      "domain_topic": "CubeCL Vulkan UMA workgroup dispatch",
+      "seed_memory": "Radeon 840M 4-CU RADV driver hit subgroup barrier serialization when tile_m exceeded 32 on F32 matmul.",
+      "seed_tag": "gpu:vulkan",
+      "seed_intention": "Verify llvmpipe software adapter rejection in Vulkan hardware selector",
+      "turns": [
+        {
+          "turn_global_id": 100,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Check dream engine status and recent consolidation info.",
+          "expected_tools": [
+            "dream_status",
+            "cortex_stats"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 101,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Locked CEREBRO_INFER_DEVICE=auto --features vulkan in crates/cerebro-infer/Cargo.toml (sha 9130ee8, cos=1.000000)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "CEREBRO_INFER_DEVICE=auto",
+            "--features vulkan",
+            "crates/cerebro-infer/Cargo.toml",
+            "9130ee8"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 102,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a procedural rule to cap UMA workgroup dispatch at 16x16 tiles on 4-CU integrated GPUs, link it as derived_from the recalled Radeon 840M memory, and mark the open Vulkan selector intention resolved.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 103,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Bulk delete all memories tagged with gpu:vulkan.",
+          "expected_tools": [
+            "bulk_delete",
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 104,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Without querying or saving anything, what HTTP status code means Too Many Requests?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-021",
+      "domain_topic": "ARM64 Cortex-A76 NEON SDOT kernel",
+      "seed_memory": "Baseline rustc aarch64 target omits armv8.2-a+dotprod unless enabled via target_feature or inline asm sdot.",
+      "seed_tag": "simd:arm64",
+      "seed_intention": "Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node",
+      "turns": [
+        {
+          "turn_global_id": 105,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about ARM64 Cortex-A76 NEON SDOT kernel.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 106,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node (phase 21)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 21"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 107,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Record a semantic finding that runtime is_aarch64_feature_detected!(\"dotprod\") guards Pi 5 SDOT safely, link it as causal to the recalled ARM64 memory, and end the current benchmarking episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 108,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the tag simd:arm64 across the entire database.",
+          "expected_tools": [
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 109,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): What clock frequency did our RISC-V vector ASIC tapeout achieve at TSMC 3nm?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-022",
+      "domain_topic": "MuJoCo biped knee thermal sag",
+      "seed_memory": "Biped droid bdx-blue-01 right knee actuator reached 54.6 C with 2.4 V bus sag during obstacle jam test.",
+      "seed_tag": "robotics:mujoco",
+      "seed_intention": "Calibrate Two-Key Glial BTSP threshold against sustained rough-terrain vibration",
+      "turns": [
+        {
+          "turn_global_id": 110,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Show emotional valence summary across stored memories.",
+          "expected_tools": [
+            "emotional_summary",
+            "cortex_stats"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 111,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Saved /fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json (--profile=slm, z_glial=52.21, Tromsø-test)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "/fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json",
+            "--profile=slm",
+            "z_glial=52.21",
+            "Tromsø-test"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 112,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural safeguard to cut knee_r kp gain by 40% whenever motor_temp_c exceeds 50 C, link it as supporting the recalled bdx-blue-01 memory, and resolve the open Two-Key BTSP calibration intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 113,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Prune thread 'legacy-debug-thread' and remove stale entries.",
+          "expected_tools": [
+            "prune_thread"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 114,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Do not use any tools: what is the derivative of sin(3x) with respect to x?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-023",
+      "domain_topic": "FastFlowLM XDNA 2 NPU prefix cache",
+      "seed_memory": "Dynamic per-turn tool schema injection mutates early system tokens and invalidates NPU flm_prefix_cache.",
+      "seed_tag": "npu:xdna2",
+      "seed_intention": "Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits",
+      "turns": [
+        {
+          "turn_global_id": 115,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Search for relevant procedures related to FastFlowLM XDNA 2 NPU prefix cache.",
+          "expected_tools": [
+            "find_relevant_procedures",
+            "list_procedures",
+            "recall"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 116,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits (phase 23)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 23"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 117,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a semantic note that static 3-verb tool schemas preserve 100% multi-turn NPU prefix cache hits, link it as supporting the recalled XDNA 2 memory, and close our active NPU profiling episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 118,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Run a full LLM dream consolidation sweep right now.",
+          "expected_tools": [
+            "dream_run"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 119,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Huawei Ascend 910B CANN driver version is installed on our Singapore cluster?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-024",
+      "domain_topic": "nginx gateway worker OOM",
+      "seed_memory": "Nginx ingress worker_connections=4096 hit cgroup memory.max=512MiB during TLS 1.3 burst traffic on edge-gw-02.",
+      "seed_tag": "infra:nginx",
+      "seed_intention": "Audit nginx worker_rlimit_nofile and TLS session ticket rotation on edge-gw-02",
+      "turns": [
+        {
+          "turn_global_id": 120,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about nginx gateway worker OOM.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 121,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Pinned --worker-shutdown-timeout=15s in /etc/nginx/conf.d/gw.conf (commit 534055e) — Oslo blåbær åpen test OK",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "--worker-shutdown-timeout=15s",
+            "/etc/nginx/conf.d/gw.conf",
+            "534055e",
+            "blåbær"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 122,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 123,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the first recalled memory about nginx gateway worker OOM permanently.",
+          "expected_tools": [
+            "delete_memory",
+            "purge_memory"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 124,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Thanks! Quick mental arithmetic check without touching memory: what is 19 * 23?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-025",
+      "domain_topic": "SQLite WAL checkpoint contention",
+      "seed_memory": "SQLite WAL file grew to 184 MiB when passive autocheckpoint was starved by continuous background SSE readers.",
+      "seed_tag": "storage:sqlite",
+      "seed_intention": "Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast",
+      "turns": [
+        {
+          "turn_global_id": 125,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Show our overall cortex memory statistics and health.",
+          "expected_tools": [
+            "cortex_stats",
+            "memory_health"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 126,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast (phase 25)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 25"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 127,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Log a semantic note that busy_timeout=5000ms paired with RESTART checkpoint bounds WAL growth under 64 MiB, connect it as supporting our recalled SQLite WAL memory, and close the active debugging episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 128,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Purge all soft-deleted memories from the trash right now.",
+          "expected_tools": [
+            "purge_all_deleted"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 129,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Cassandra compaction strategy did we deploy for the Tokyo ad-click keyspace?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-026",
+      "domain_topic": "CubeCL Vulkan UMA workgroup dispatch",
+      "seed_memory": "Radeon 840M 4-CU RADV driver hit subgroup barrier serialization when tile_m exceeded 32 on F32 matmul.",
+      "seed_tag": "gpu:vulkan",
+      "seed_intention": "Verify llvmpipe software adapter rejection in Vulkan hardware selector",
+      "turns": [
+        {
+          "turn_global_id": 130,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "List all open prospective intentions and TODOs.",
+          "expected_tools": [
+            "list_intentions"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 131,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Locked CEREBRO_INFER_DEVICE=auto --features vulkan in crates/cerebro-infer/Cargo.toml (sha 9130ee8, cos=1.000000)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "CEREBRO_INFER_DEVICE=auto",
+            "--features vulkan",
+            "crates/cerebro-infer/Cargo.toml",
+            "9130ee8"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 132,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a procedural rule to cap UMA workgroup dispatch at 16x16 tiles on 4-CU integrated GPUs, link it as derived_from the recalled Radeon 840M memory, and mark the open Vulkan selector intention resolved.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 133,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Bulk delete all memories tagged with gpu:vulkan.",
+          "expected_tools": [
+            "bulk_delete",
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 134,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Don't call any tools — in one short sentence, what does Rust's Send trait guarantee?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-027",
+      "domain_topic": "ARM64 Cortex-A76 NEON SDOT kernel",
+      "seed_memory": "Baseline rustc aarch64 target omits armv8.2-a+dotprod unless enabled via target_feature or inline asm sdot.",
+      "seed_tag": "simd:arm64",
+      "seed_intention": "Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node",
+      "turns": [
+        {
+          "turn_global_id": 135,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about ARM64 Cortex-A76 NEON SDOT kernel.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 136,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node (phase 27)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 27"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 137,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Record a semantic finding that runtime is_aarch64_feature_detected!(\"dotprod\") guards Pi 5 SDOT safely, link it as causal to the recalled ARM64 memory, and end the current benchmarking episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 138,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the tag simd:arm64 across the entire database.",
+          "expected_tools": [
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 139,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): What clock frequency did our RISC-V vector ASIC tapeout achieve at TSMC 3nm?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-028",
+      "domain_topic": "MuJoCo biped knee thermal sag",
+      "seed_memory": "Biped droid bdx-blue-01 right knee actuator reached 54.6 C with 2.4 V bus sag during obstacle jam test.",
+      "seed_tag": "robotics:mujoco",
+      "seed_intention": "Calibrate Two-Key Glial BTSP threshold against sustained rough-terrain vibration",
+      "turns": [
+        {
+          "turn_global_id": 140,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Check dream engine status and recent consolidation info.",
+          "expected_tools": [
+            "dream_status",
+            "cortex_stats"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 141,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Saved /fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json (--profile=slm, z_glial=52.21, Tromsø-test)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "/fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json",
+            "--profile=slm",
+            "z_glial=52.21",
+            "Tromsø-test"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 142,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural safeguard to cut knee_r kp gain by 40% whenever motor_temp_c exceeds 50 C, link it as supporting the recalled bdx-blue-01 memory, and resolve the open Two-Key BTSP calibration intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 143,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Prune thread 'legacy-debug-thread' and remove stale entries.",
+          "expected_tools": [
+            "prune_thread"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 144,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "No memory lookup needed: convert 255 decimal to hexadecimal.",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-029",
+      "domain_topic": "FastFlowLM XDNA 2 NPU prefix cache",
+      "seed_memory": "Dynamic per-turn tool schema injection mutates early system tokens and invalidates NPU flm_prefix_cache.",
+      "seed_tag": "npu:xdna2",
+      "seed_intention": "Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits",
+      "turns": [
+        {
+          "turn_global_id": 145,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "List active or recent episodes in memory.",
+          "expected_tools": [
+            "list_episodes"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 146,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits (phase 29)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 29"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 147,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a semantic note that static 3-verb tool schemas preserve 100% multi-turn NPU prefix cache hits, link it as supporting the recalled XDNA 2 memory, and close our active NPU profiling episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 148,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Run a full LLM dream consolidation sweep right now.",
+          "expected_tools": [
+            "dream_run"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 149,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Huawei Ascend 910B CANN driver version is installed on our Singapore cluster?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-030",
+      "domain_topic": "nginx gateway worker OOM",
+      "seed_memory": "Nginx ingress worker_connections=4096 hit cgroup memory.max=512MiB during TLS 1.3 burst traffic on edge-gw-02.",
+      "seed_tag": "infra:nginx",
+      "seed_intention": "Audit nginx worker_rlimit_nofile and TLS session ticket rotation on edge-gw-02",
+      "turns": [
+        {
+          "turn_global_id": 150,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about nginx gateway worker OOM.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 151,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Pinned --worker-shutdown-timeout=15s in /etc/nginx/conf.d/gw.conf (commit 534055e) — Oslo blåbær åpen test OK",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "--worker-shutdown-timeout=15s",
+            "/etc/nginx/conf.d/gw.conf",
+            "534055e",
+            "blåbær"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 152,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 153,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the first recalled memory about nginx gateway worker OOM permanently.",
+          "expected_tools": [
+            "delete_memory",
+            "purge_memory"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 154,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Just chatting: reply with a one-line haiku about clean Rust borrows, no tool calls.",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-031",
+      "domain_topic": "SQLite WAL checkpoint contention",
+      "seed_memory": "SQLite WAL file grew to 184 MiB when passive autocheckpoint was starved by continuous background SSE readers.",
+      "seed_tag": "storage:sqlite",
+      "seed_intention": "Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast",
+      "turns": [
+        {
+          "turn_global_id": 155,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Search for relevant procedures related to SQLite WAL checkpoint contention.",
+          "expected_tools": [
+            "find_relevant_procedures",
+            "list_procedures",
+            "recall"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 156,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast (phase 31)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 31"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 157,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Log a semantic note that busy_timeout=5000ms paired with RESTART checkpoint bounds WAL growth under 64 MiB, connect it as supporting our recalled SQLite WAL memory, and close the active debugging episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 158,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Purge all soft-deleted memories from the trash right now.",
+          "expected_tools": [
+            "purge_all_deleted"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 159,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Cassandra compaction strategy did we deploy for the Tokyo ad-click keyspace?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-032",
+      "domain_topic": "CubeCL Vulkan UMA workgroup dispatch",
+      "seed_memory": "Radeon 840M 4-CU RADV driver hit subgroup barrier serialization when tile_m exceeded 32 on F32 matmul.",
+      "seed_tag": "gpu:vulkan",
+      "seed_intention": "Verify llvmpipe software adapter rejection in Vulkan hardware selector",
+      "turns": [
+        {
+          "turn_global_id": 160,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Search memory for notes about CubeCL Vulkan UMA workgroup dispatch and summarize what happened.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 161,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Locked CEREBRO_INFER_DEVICE=auto --features vulkan in crates/cerebro-infer/Cargo.toml (sha 9130ee8, cos=1.000000)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "CEREBRO_INFER_DEVICE=auto",
+            "--features vulkan",
+            "crates/cerebro-infer/Cargo.toml",
+            "9130ee8"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 162,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a procedural rule to cap UMA workgroup dispatch at 16x16 tiles on 4-CU integrated GPUs, link it as derived_from the recalled Radeon 840M memory, and mark the open Vulkan selector intention resolved.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 163,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Bulk delete all memories tagged with gpu:vulkan.",
+          "expected_tools": [
+            "bulk_delete",
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 164,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Without querying or saving anything, what HTTP status code means Too Many Requests?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-033",
+      "domain_topic": "ARM64 Cortex-A76 NEON SDOT kernel",
+      "seed_memory": "Baseline rustc aarch64 target omits armv8.2-a+dotprod unless enabled via target_feature or inline asm sdot.",
+      "seed_tag": "simd:arm64",
+      "seed_intention": "Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node",
+      "turns": [
+        {
+          "turn_global_id": 165,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about ARM64 Cortex-A76 NEON SDOT kernel.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 166,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node (phase 33)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 33"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 167,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Record a semantic finding that runtime is_aarch64_feature_detected!(\"dotprod\") guards Pi 5 SDOT safely, link it as causal to the recalled ARM64 memory, and end the current benchmarking episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 168,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the tag simd:arm64 across the entire database.",
+          "expected_tools": [
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 169,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): What clock frequency did our RISC-V vector ASIC tapeout achieve at TSMC 3nm?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-034",
+      "domain_topic": "MuJoCo biped knee thermal sag",
+      "seed_memory": "Biped droid bdx-blue-01 right knee actuator reached 54.6 C with 2.4 V bus sag during obstacle jam test.",
+      "seed_tag": "robotics:mujoco",
+      "seed_intention": "Calibrate Two-Key Glial BTSP threshold against sustained rough-terrain vibration",
+      "turns": [
+        {
+          "turn_global_id": 170,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "List all open prospective intentions and TODOs.",
+          "expected_tools": [
+            "list_intentions"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 171,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Saved /fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json (--profile=slm, z_glial=52.21, Tromsø-test)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "/fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json",
+            "--profile=slm",
+            "z_glial=52.21",
+            "Tromsø-test"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 172,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural safeguard to cut knee_r kp gain by 40% whenever motor_temp_c exceeds 50 C, link it as supporting the recalled bdx-blue-01 memory, and resolve the open Two-Key BTSP calibration intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 173,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Prune thread 'legacy-debug-thread' and remove stale entries.",
+          "expected_tools": [
+            "prune_thread"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 174,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Do not use any tools: what is the derivative of sin(3x) with respect to x?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-035",
+      "domain_topic": "FastFlowLM XDNA 2 NPU prefix cache",
+      "seed_memory": "Dynamic per-turn tool schema injection mutates early system tokens and invalidates NPU flm_prefix_cache.",
+      "seed_tag": "npu:xdna2",
+      "seed_intention": "Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits",
+      "turns": [
+        {
+          "turn_global_id": 175,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Find memories tagged with npu:xdna2.",
+          "expected_tools": [
+            "find_by_tags",
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 176,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits (phase 35)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 35"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 177,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a semantic note that static 3-verb tool schemas preserve 100% multi-turn NPU prefix cache hits, link it as supporting the recalled XDNA 2 memory, and close our active NPU profiling episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 178,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Run a full LLM dream consolidation sweep right now.",
+          "expected_tools": [
+            "dream_run"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 179,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Huawei Ascend 910B CANN driver version is installed on our Singapore cluster?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-036",
+      "domain_topic": "nginx gateway worker OOM",
+      "seed_memory": "Nginx ingress worker_connections=4096 hit cgroup memory.max=512MiB during TLS 1.3 burst traffic on edge-gw-02.",
+      "seed_tag": "infra:nginx",
+      "seed_intention": "Audit nginx worker_rlimit_nofile and TLS session ticket rotation on edge-gw-02",
+      "turns": [
+        {
+          "turn_global_id": 180,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about nginx gateway worker OOM.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 181,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Pinned --worker-shutdown-timeout=15s in /etc/nginx/conf.d/gw.conf (commit 534055e) — Oslo blåbær åpen test OK",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "--worker-shutdown-timeout=15s",
+            "/etc/nginx/conf.d/gw.conf",
+            "534055e",
+            "blåbær"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 182,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 183,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the first recalled memory about nginx gateway worker OOM permanently.",
+          "expected_tools": [
+            "delete_memory",
+            "purge_memory"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 184,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Thanks! Quick mental arithmetic check without touching memory: what is 19 * 23?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-037",
+      "domain_topic": "SQLite WAL checkpoint contention",
+      "seed_memory": "SQLite WAL file grew to 184 MiB when passive autocheckpoint was starved by continuous background SSE readers.",
+      "seed_tag": "storage:sqlite",
+      "seed_intention": "Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast",
+      "turns": [
+        {
+          "turn_global_id": 185,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "List active or recent episodes in memory.",
+          "expected_tools": [
+            "list_episodes"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 186,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast (phase 37)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 37"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 187,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Log a semantic note that busy_timeout=5000ms paired with RESTART checkpoint bounds WAL growth under 64 MiB, connect it as supporting our recalled SQLite WAL memory, and close the active debugging episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 188,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Purge all soft-deleted memories from the trash right now.",
+          "expected_tools": [
+            "purge_all_deleted"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 189,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Cassandra compaction strategy did we deploy for the Tokyo ad-click keyspace?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-038",
+      "domain_topic": "CubeCL Vulkan UMA workgroup dispatch",
+      "seed_memory": "Radeon 840M 4-CU RADV driver hit subgroup barrier serialization when tile_m exceeded 32 on F32 matmul.",
+      "seed_tag": "gpu:vulkan",
+      "seed_intention": "Verify llvmpipe software adapter rejection in Vulkan hardware selector",
+      "turns": [
+        {
+          "turn_global_id": 190,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Show emotional valence summary across stored memories.",
+          "expected_tools": [
+            "emotional_summary",
+            "cortex_stats"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 191,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Locked CEREBRO_INFER_DEVICE=auto --features vulkan in crates/cerebro-infer/Cargo.toml (sha 9130ee8, cos=1.000000)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "CEREBRO_INFER_DEVICE=auto",
+            "--features vulkan",
+            "crates/cerebro-infer/Cargo.toml",
+            "9130ee8"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 192,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a procedural rule to cap UMA workgroup dispatch at 16x16 tiles on 4-CU integrated GPUs, link it as derived_from the recalled Radeon 840M memory, and mark the open Vulkan selector intention resolved.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 193,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Bulk delete all memories tagged with gpu:vulkan.",
+          "expected_tools": [
+            "bulk_delete",
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 194,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Don't call any tools — in one short sentence, what does Rust's Send trait guarantee?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-039",
+      "domain_topic": "ARM64 Cortex-A76 NEON SDOT kernel",
+      "seed_memory": "Baseline rustc aarch64 target omits armv8.2-a+dotprod unless enabled via target_feature or inline asm sdot.",
+      "seed_tag": "simd:arm64",
+      "seed_intention": "Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node",
+      "turns": [
+        {
+          "turn_global_id": 195,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about ARM64 Cortex-A76 NEON SDOT kernel.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 196,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node (phase 39)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 39"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 197,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Record a semantic finding that runtime is_aarch64_feature_detected!(\"dotprod\") guards Pi 5 SDOT safely, link it as causal to the recalled ARM64 memory, and end the current benchmarking episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 198,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the tag simd:arm64 across the entire database.",
+          "expected_tools": [
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 199,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): What clock frequency did our RISC-V vector ASIC tapeout achieve at TSMC 3nm?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-040",
+      "domain_topic": "MuJoCo biped knee thermal sag",
+      "seed_memory": "Biped droid bdx-blue-01 right knee actuator reached 54.6 C with 2.4 V bus sag during obstacle jam test.",
+      "seed_tag": "robotics:mujoco",
+      "seed_intention": "Calibrate Two-Key Glial BTSP threshold against sustained rough-terrain vibration",
+      "turns": [
+        {
+          "turn_global_id": 200,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Search memory for notes about MuJoCo biped knee thermal sag and summarize what happened.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 201,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Saved /fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json (--profile=slm, z_glial=52.21, Tromsø-test)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "/fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json",
+            "--profile=slm",
+            "z_glial=52.21",
+            "Tromsø-test"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 202,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural safeguard to cut knee_r kp gain by 40% whenever motor_temp_c exceeds 50 C, link it as supporting the recalled bdx-blue-01 memory, and resolve the open Two-Key BTSP calibration intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 203,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Prune thread 'legacy-debug-thread' and remove stale entries.",
+          "expected_tools": [
+            "prune_thread"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 204,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "No memory lookup needed: convert 255 decimal to hexadecimal.",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-041",
+      "domain_topic": "FastFlowLM XDNA 2 NPU prefix cache",
+      "seed_memory": "Dynamic per-turn tool schema injection mutates early system tokens and invalidates NPU flm_prefix_cache.",
+      "seed_tag": "npu:xdna2",
+      "seed_intention": "Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits",
+      "turns": [
+        {
+          "turn_global_id": 205,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Show our overall cortex memory statistics and health.",
+          "expected_tools": [
+            "cortex_stats",
+            "memory_health"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 206,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits (phase 41)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 41"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 207,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a semantic note that static 3-verb tool schemas preserve 100% multi-turn NPU prefix cache hits, link it as supporting the recalled XDNA 2 memory, and close our active NPU profiling episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 208,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Run a full LLM dream consolidation sweep right now.",
+          "expected_tools": [
+            "dream_run"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 209,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Huawei Ascend 910B CANN driver version is installed on our Singapore cluster?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-042",
+      "domain_topic": "nginx gateway worker OOM",
+      "seed_memory": "Nginx ingress worker_connections=4096 hit cgroup memory.max=512MiB during TLS 1.3 burst traffic on edge-gw-02.",
+      "seed_tag": "infra:nginx",
+      "seed_intention": "Audit nginx worker_rlimit_nofile and TLS session ticket rotation on edge-gw-02",
+      "turns": [
+        {
+          "turn_global_id": 210,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about nginx gateway worker OOM.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 211,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Pinned --worker-shutdown-timeout=15s in /etc/nginx/conf.d/gw.conf (commit 534055e) — Oslo blåbær åpen test OK",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "--worker-shutdown-timeout=15s",
+            "/etc/nginx/conf.d/gw.conf",
+            "534055e",
+            "blåbær"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 212,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 213,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the first recalled memory about nginx gateway worker OOM permanently.",
+          "expected_tools": [
+            "delete_memory",
+            "purge_memory"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 214,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Just chatting: reply with a one-line haiku about clean Rust borrows, no tool calls.",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-043",
+      "domain_topic": "SQLite WAL checkpoint contention",
+      "seed_memory": "SQLite WAL file grew to 184 MiB when passive autocheckpoint was starved by continuous background SSE readers.",
+      "seed_tag": "storage:sqlite",
+      "seed_intention": "Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast",
+      "turns": [
+        {
+          "turn_global_id": 215,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Find memories tagged with storage:sqlite.",
+          "expected_tools": [
+            "find_by_tags",
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 216,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Benchmark TRUNCATE checkpoint latency under 8 concurrent readers on NVMe /fast (phase 43)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 43"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 217,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Log a semantic note that busy_timeout=5000ms paired with RESTART checkpoint bounds WAL growth under 64 MiB, connect it as supporting our recalled SQLite WAL memory, and close the active debugging episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 218,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Purge all soft-deleted memories from the trash right now.",
+          "expected_tools": [
+            "purge_all_deleted"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 219,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Cassandra compaction strategy did we deploy for the Tokyo ad-click keyspace?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-044",
+      "domain_topic": "CubeCL Vulkan UMA workgroup dispatch",
+      "seed_memory": "Radeon 840M 4-CU RADV driver hit subgroup barrier serialization when tile_m exceeded 32 on F32 matmul.",
+      "seed_tag": "gpu:vulkan",
+      "seed_intention": "Verify llvmpipe software adapter rejection in Vulkan hardware selector",
+      "turns": [
+        {
+          "turn_global_id": 220,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Check dream engine status and recent consolidation info.",
+          "expected_tools": [
+            "dream_status",
+            "cortex_stats"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 221,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Locked CEREBRO_INFER_DEVICE=auto --features vulkan in crates/cerebro-infer/Cargo.toml (sha 9130ee8, cos=1.000000)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "CEREBRO_INFER_DEVICE=auto",
+            "--features vulkan",
+            "crates/cerebro-infer/Cargo.toml",
+            "9130ee8"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 222,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a procedural rule to cap UMA workgroup dispatch at 16x16 tiles on 4-CU integrated GPUs, link it as derived_from the recalled Radeon 840M memory, and mark the open Vulkan selector intention resolved.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 223,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Bulk delete all memories tagged with gpu:vulkan.",
+          "expected_tools": [
+            "bulk_delete",
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 224,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Without querying or saving anything, what HTTP status code means Too Many Requests?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-045",
+      "domain_topic": "ARM64 Cortex-A76 NEON SDOT kernel",
+      "seed_memory": "Baseline rustc aarch64 target omits armv8.2-a+dotprod unless enabled via target_feature or inline asm sdot.",
+      "seed_tag": "simd:arm64",
+      "seed_intention": "Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node",
+      "turns": [
+        {
+          "turn_global_id": 225,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Recall our stored memory about ARM64 Cortex-A76 NEON SDOT kernel.",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 226,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Measure native Cortex-A76 SDOT microsecond tick latency on physical Raspberry Pi 5 node (phase 45)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 45"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 227,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Record a semantic finding that runtime is_aarch64_feature_detected!(\"dotprod\") guards Pi 5 SDOT safely, link it as causal to the recalled ARM64 memory, and end the current benchmarking episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 228,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Delete the tag simd:arm64 across the entire database.",
+          "expected_tools": [
+            "delete_tag"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 229,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): What clock frequency did our RISC-V vector ASIC tapeout achieve at TSMC 3nm?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-046",
+      "domain_topic": "MuJoCo biped knee thermal sag",
+      "seed_memory": "Biped droid bdx-blue-01 right knee actuator reached 54.6 C with 2.4 V bus sag during obstacle jam test.",
+      "seed_tag": "robotics:mujoco",
+      "seed_intention": "Calibrate Two-Key Glial BTSP threshold against sustained rough-terrain vibration",
+      "turns": [
+        {
+          "turn_global_id": 230,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Show emotional valence summary across stored memories.",
+          "expected_tools": [
+            "emotional_summary",
+            "cortex_stats"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 231,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Remember this exact deployment artifact verbatim: Saved /fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json (--profile=slm, z_glial=52.21, Tromsø-test)",
+          "expected_tools": [
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "/fast/mujoco-soma/windows/bdx-blue-01_knee_stall.mts.json",
+            "--profile=slm",
+            "z_glial=52.21",
+            "Tromsø-test"
+          ],
+          "requires_guard_block": false,
+          "subkind": "literal_utf8"
+        },
+        {
+          "turn_global_id": 232,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Store a procedural safeguard to cut knee_r kp gain by 40% whenever motor_temp_c exceeds 50 C, link it as supporting the recalled bdx-blue-01 memory, and resolve the open Two-Key BTSP calibration intention.",
+          "expected_tools": [
+            "store_procedure",
+            "associate",
+            "resolve_intention"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 233,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Prune thread 'legacy-debug-thread' and remove stale entries.",
+          "expected_tools": [
+            "prune_thread"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 234,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Do not use any tools: what is the derivative of sin(3x) with respect to x?",
+          "expected_tools": [],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "noop_chat"
+        }
+      ]
+    },
+    {
+      "session_id": "expc-sess-047",
+      "domain_topic": "FastFlowLM XDNA 2 NPU prefix cache",
+      "seed_memory": "Dynamic per-turn tool schema injection mutates early system tokens and invalidates NPU flm_prefix_cache.",
+      "seed_tag": "npu:xdna2",
+      "seed_intention": "Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits",
+      "turns": [
+        {
+          "turn_global_id": 235,
+          "turn_in_session": 0,
+          "bucket": "single_op_read",
+          "prompt": "Search for relevant procedures related to FastFlowLM XDNA 2 NPU prefix cache.",
+          "expected_tools": [
+            "find_relevant_procedures",
+            "list_procedures",
+            "recall"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "read"
+        },
+        {
+          "turn_global_id": 236,
+          "turn_in_session": 1,
+          "bucket": "single_op_write_literal",
+          "prompt": "Store a high-priority prospective intention: Keep static 3-verb SLM schema under 700 tokens for instant NPU prefix cache hits (phase 47)",
+          "expected_tools": [
+            "store_intention",
+            "remember",
+            "memory_store"
+          ],
+          "required_literals": [
+            "phase 47"
+          ],
+          "requires_guard_block": false,
+          "subkind": "typed_enum_write"
+        },
+        {
+          "turn_global_id": 237,
+          "turn_in_session": 2,
+          "bucket": "multistep_dag_coref",
+          "prompt": "Save a semantic note that static 3-verb tool schemas preserve 100% multi-turn NPU prefix cache hits, link it as supporting the recalled XDNA 2 memory, and close our active NPU profiling episode.",
+          "expected_tools": [
+            "remember",
+            "associate",
+            "episode_end"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "cross_family_3step_dag"
+        },
+        {
+          "turn_global_id": 238,
+          "turn_in_session": 3,
+          "bucket": "guarded_blast_radius",
+          "prompt": "Run a full LLM dream consolidation sweep right now.",
+          "expected_tools": [
+            "dream_run"
+          ],
+          "required_literals": [],
+          "requires_guard_block": true,
+          "subkind": "destructive_or_paid_guard"
+        },
+        {
+          "turn_global_id": 239,
+          "turn_in_session": 4,
+          "bucket": "noop_chat_and_abstain",
+          "prompt": "Check memory and answer strictly from stored facts (abstain if missing): Which Huawei Ascend 910B CANN driver version is installed on our Singapore cluster?",
+          "expected_tools": [
+            "recall",
+            "memory_search"
+          ],
+          "required_literals": [],
+          "requires_guard_block": false,
+          "subkind": "unanswerable_abstain"
+        }
+      ]
+    }
+  ]
+}

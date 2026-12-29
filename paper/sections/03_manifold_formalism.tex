@@ -1,0 +1,90 @@
+\section{Bounded-Manifold Formalism for Bare-Metal Integer Cognition}
+\label{sec:manifold}
+
+Unconstrained Euclidean latent spaces ($\mathbb{R}^D$) fail bare-metal continual memory along three systems axes: (i)~encoder upgrades or new sensory modalities shift coordinate distributions, forcing full database re-indexing; (ii)~unbounded multi-hop graph propagation and weight-tied recursive transitions diverge or saturate fixed-grid integer accumulators; and (iii)~variance-dividing normalizers (\texttt{LayerNorm}, \texttt{RMSNorm}) erase radial anomaly energy while inducing dense cross-channel coupling. \textsc{CerebroCortex-RS} resolves all three failure modes under a single design invariant: \emph{every cross-modal map, associative graph relaxation, and recursive carry state evolves via metric-controlled operators on compact Riemannian manifolds}.
+
+\subsection{Isometric Cross-Modal Docking via Tall Stiefel Frames}
+\label{sec:stiefel}
+
+Let $S^{d-1} = \{\mathbf{x} \in \mathbb{R}^d : \|\mathbf{x}\|_2 = 1\}$ ($d = 384$) denote the shared semantic hub sphere. Given a modality encoder producing embeddings $\mathbf{z} \in \mathbb{R}^D$ ($D \ge d$, with empirical mean $\bm{\mu}_{\text{in}} \in \mathbb{R}^D$) and hub anchor mean $\bm{\mu}_{\text{out}} \in \mathbb{R}^d$, we constrain the cross-modal bridge $Q$ to the compact Stiefel manifold
+\begin{equation}
+  \mathcal{V}_d(\mathbb{R}^D) := \big\{ Q \in \mathbb{R}^{D \times d} : Q^\top Q = I_d \big\},
+\end{equation}
+fitted via centered Sinkhorn-refined orthogonal Procrustes alignment in \texttt{FP64} ($\|Q^\top Q - I_d\|_F < 10^{-6}$) and applied at ingestion as
+\begin{equation}
+\begin{split}
+  \pi_Q(\mathbf{z}) &= \operatorname{proj}_{S^{d-1}}\!\big(Q^\top(\mathbf{z} - \bm{\mu}_{\text{in}}) + \bm{\mu}_{\text{out}}\big), \\
+  \operatorname{proj}_{S^{d-1}}(\mathbf{u}) &:= \mathbf{u} / \|\mathbf{u}\|_2.
+\end{split}
+\end{equation}
+Because $Q$ has orthonormal columns, $Q^\top$ acts as an isometric projection from the $d$-dimensional sensory subspace onto $\mathbb{R}^d$ ($\|Q^\top \bm{\delta}\|_2 \le \|\bm{\delta}\|_2$, with exact inner-product preservation inside $\operatorname{col}(Q)$), docking heterogeneous vision ($D=1536$), tiered text ($D=768$), audio, and somatic ($D=256$) encoders into one \texttt{sqlite-vec} index with zero hub retraining.
+
+\subsection{Fibered Semantic--Temporal Sphere and Cone-Centered Geodesic Relaxation}
+\label{sec:fiber_spin_glass}
+
+\paragraph{Split-Subspace $SO(4)$ Precession.}
+Contrastive text encoders concentrate embeddings inside an anisotropic cone around a non-zero mean $\bm{\mu}_{\text{cone}} \in \mathbb{R}^d$ (empirically $\mathbb{E}[\mathbf{e}_i \cdot \mathbf{e}_j] \approx 0.48$ for \texttt{bge-small-en-v1.5}). Furthermore, symmetric episode pooling $\sum_m s_m \mathbf{e}_m$ destroys causal step order ($A \to B$ collides with $B \to A$). Partitioning coordinates into a leading static slice $\mathbb{R}^{d_s}$ ($d_s = 288$) and trailing temporal slice $\mathbb{R}^{d_t}$ ($d_t = 96 = 24 \times 4$), we equip each 4D block $b \in \{0,\dots,23\}$ at step index $m \in \mathbb{Z}$ with left unit-quaternion multiplication $L(\mathbf{q}_{b}^{(m)}) \in SU(2) \subset SO(4)$, where $\mathbf{q}_{b}^{(m)} = (\cos(m\omega_b),\, \hat{\mathbf{u}}_b \sin(m\omega_b)) \in S^3$ spans a two-band frequency schedule (fast adjacent-step discrimination on $b < 14$; long-horizon envelope up to $128$ steps on $b \ge 14$). Subtracting $\bm{\mu}_{\text{cone}}^{\text{tail}}$ on the temporal slice and applying energy-balanced product normalization maps an $M$-step episode $\{(\mathbf{e}_m, s_m)\}_{m=0}^{M-1}$ onto the fibered submanifold $\sqrt{\alpha}\,S^{d_s-1} \times \sqrt{1-\alpha}\,S^{d_t-1} \subset S^{d-1}$ ($\alpha = 0.75$):
+\begin{equation}
+\begin{split}
+  \mathbf{z}_{\text{ep}}^{\text{sem}} &= \sqrt{\alpha}\,\operatorname{proj}_{S^{d_s-1}}\!\Big(\sum_{m=0}^{M-1} s_m \mathbf{e}_m^{\text{sem}}\Big), \\
+  \mathbf{z}_{\text{ep}}^{\text{temp}} &= \sqrt{1-\alpha}\,\operatorname{proj}_{S^{d_t-1}}\!\Big(\sum_{m=0}^{M-1} s_m \bigoplus_{b=0}^{23} L(\mathbf{q}_{b}^{(m)})\tilde{\mathbf{e}}_{m,b}^{\text{tail}}\Big),
+\end{split}
+\end{equation}
+where $\tilde{\mathbf{e}}_{m,b}^{\text{tail}} := \mathbf{e}_{m,b}^{\text{tail}} - \bm{\mu}_{\text{cone},b}^{\text{tail}}$ and $\mathbf{z}_{\text{ep}} = [\mathbf{z}_{\text{ep}}^{\text{sem}};\,\mathbf{z}_{\text{ep}}^{\text{temp}}]$.
+Because $L(\mathbf{q}_{b}^{(m)})^\top = L(\bar{\mathbf{q}}_{b}^{(m)}) = L(\mathbf{q}_{b}^{(-m)})$, step lag depends solely on $(m_2 - m_1)$, preserving $75\%$ static semantic norm energy independent of episode length $M$ while keeping causal reversals separable below consolidation merge thresholds.
+
+\paragraph{Cone-Centered Geodesic \texttt{BAOAB} Spreading.}
+Over a retrieved $N$-node frontier ($N \le 50$), we map raw embeddings and query onto the cone-centered semantic sphere $\tilde{\mathbf{e}}_i = \operatorname{proj}_{S^{d-1}}(\mathbf{e}_i - \bm{\mu}_{\text{cone}}) \in \tilde{S}^{d-1}$, where unrelated memories are approximately orthogonal rather than positively correlated. Evolving node spins $(\tilde{\mathbf{s}}_i, \mathbf{v}_i) \in T\tilde{S}^{d-1}$ ($\tilde{\mathbf{s}}_i \cdot \mathbf{v}_i = 0$) for $K$ critically damped geodesic \texttt{BAOAB} steps under Zeeman self/query pinning $\mathbf{h}_i^{\text{ext}}$ and signed associative couplings $J_{ij}$---using ferromagnetic alignment $+J_{ij}\tilde{\mathbf{s}}_j$ for $J_{ij} > 0$ and $C^1$ half-space orthogonal repulsion $-|J_{ij}|\max(0, \tilde{\mathbf{s}}_i \cdot \tilde{\mathbf{s}}_j)\tilde{\mathbf{s}}_j$ for inhibitory/contradictory edges ($J_{ij} < 0$)---drives consistent subgraphs to zero-velocity attractors while isolating unresolved contradictions via non-vanishing bond frustration $\mathcal{F}_{ij} = |J_{ij}|\max(0, \tilde{\mathbf{s}}_i^{(K)} \cdot \tilde{\mathbf{s}}_j^{(K)})^2$.
+
+\subsection{Product-Sphere Glial Carry and Zero-Reduction \texttt{W8A8} Recursion}
+\label{sec:product_sphere}
+
+Weight-tied recursive reasoners iterate a shared transition operator $\mathcal{G}_\theta$ over $L$ canvas slots of width $D$ for $T_{\text{tot}}$ ticks \citep{ingolfsson2026quantizing,jim2026survives}. Standard dynamic \texttt{W8A8} quantization computes per-block horizontal $\operatorname{absmax}$ scans and floating-point divisions prior to every matrix multiplication, stalling SIMD pipelines and violating static NPU tensor contracts, whereas static activation grids accumulate systematic clipping drift under \texttt{RMSNorm}. We eliminate runtime reductions by factoring each slot state onto the $C$-fold product sphere $(S^{k-1})^C \subset \mathbb{R}^D$ ($D = kC$).
+
+\begin{proposition}[Product-Sphere Crest-Factor, Static \texttt{INT8} Loading, and Block-Decoupling Law]
+\label{prop:product_sphere}
+Let $D = kC$ with $k \ge 2, C \ge 1$, and let $\mathbf{s} = (\mathbf{s}^{(1)}, \dots, \mathbf{s}^{(C)}) \in (S^{k-1})^C$, where $\|\mathbf{s}^{(c)}\|_2 = 1$ for each $c \in \{1,\dots,C\}$. Then:
+\begin{enumerate}
+  \item \textbf{Dimension-Free Crest Ceiling:} Every coordinate satisfies $|s_i| \le 1$, the exact coordinate root-mean-square is $\operatorname{RMS}(\mathbf{s}) := \sqrt{\frac{1}{D}\sum_{i=1}^D s_i^2} = k^{-1/2}$, and the peak-to-RMS crest factor satisfies the tight upper bound
+  \begin{equation}
+    \operatorname{CF}(\mathbf{s}) := \frac{\|\mathbf{s}\|_\infty}{\operatorname{RMS}(\mathbf{s})} \le \sqrt{k},
+  \end{equation}
+  independent of ambient width $D$ and slot count $L$.
+  \item \textbf{Zero-Overload Static \texttt{INT8} SQNR:} Under uniform symmetric \texttt{INT8} quantization on $[-1, 1]$ with compile-time scale $s_a = \Delta = 1/127$, $\mathbf{s}$ incurs zero overload clipping everywhere on $(S^{k-1})^C$. Under uniform rounding noise $e_i \sim \mathcal{U}[-\Delta/2, \Delta/2]$, the state SQNR is
+  \begin{equation}
+  \begin{split}
+    \operatorname{SQNR}_{\text{state}}(k)
+      &= 10\log_{10}\!\left(\frac{12 \cdot 127^2}{k}\right) \\
+      &\approx 52.87 - 10\log_{10}(k)\;\mathrm{dB}.
+  \end{split}
+  \end{equation}
+  \item \textbf{Concatenation Closure and Block-Diagonal Jacobian:} For any $\mathbf{y} \in (S^{k-1})^{C_1}$ and $\mathbf{z} \in (S^{k-1})^{C_2}$, $[\mathbf{y}; \mathbf{z}] \in (S^{k-1})^{C_1 + C_2}$ retains $\operatorname{RMS} = k^{-1/2}$ and $\operatorname{CF} \le \sqrt{k}$. Moreover, $\Pi_{(S^{k-1})^C}(\mathbf{h})$ has block-diagonal Jacobian
+  $\bigoplus_{c=1}^C \|\mathbf{h}^{(c)}\|_2^{-1}\bigl(I_k - \mathbf{s}^{(c)}{\mathbf{s}^{(c)}}^\top\bigr)$,
+  so $\partial \mathbf{s}^{(c)} / \partial \mathbf{h}^{(c')} = 0$ for $c \ne c'$.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+(1)~Summing block norms gives $\|\mathbf{s}\|_2^2 = \sum_{c=1}^C \|\mathbf{s}^{(c)}\|_2^2 = C$, hence $\operatorname{RMS}(\mathbf{s}) = \sqrt{C / (kC)} = k^{-1/2}$. For any coordinate $i$ in block $c$, $|s_i| \le \|\mathbf{s}^{(c)}\|_2 = 1$, so $\operatorname{CF}(\mathbf{s}) = \sqrt{k}\|\mathbf{s}\|_\infty \le \sqrt{k}$, attained whenever any block aligns with a standard basis vector $\pm\mathbf{e}_j$.
+(2)~Because $\|\mathbf{s}\|_\infty \le 1 = 127\Delta$, $\operatorname{clamp}(\operatorname{round}(s_i / \Delta), -127, 127)$ never saturates, bounding $|s_i - Q(s_i)| \le \Delta/2$. Dividing signal power $\frac{1}{D}\|\mathbf{s}\|_2^2 = 1/k$ by uniform rounding variance $\Delta^2 / 12 = 1/(12 \cdot 127^2)$ yields $10\log_{10}(12 \cdot 127^2 / k)$.
+(3)~Stacking $C_1$ unit $k$-spheres above $C_2$ unit $k$-spheres produces $C_1 + C_2$ unit $k$-spheres, so (1)--(2) apply immediately to $[\mathbf{y}; \mathbf{z}]$. Since $\mathbf{s}^{(c)} = \mathbf{h}^{(c)} / \|\mathbf{h}^{(c)}\|_2$ depends exclusively on $\mathbf{h}^{(c)}$, all off-diagonal $k \times k$ Jacobian blocks vanish identically.
+\end{proof}
+
+\begin{remark}[Why $k = 3$ Spin Triplets $(S^2)^C$]
+At $D = 384$, global sphere normalization ($k = 384$, cf.~\citet{loshchilov2024ngpt,fishman2026natively4bit}) loses $10\log_{10}(384/3) = 21.07\,\mathrm{dB}$ of static \texttt{INT8} SQNR ($\operatorname{RMS} \approx 6.48$ levels), whereas unit-RMS \texttt{RMSNorm} permits channel spikes up to $\sqrt{384} \approx 19.6\times\operatorname{RMS}$ (inducing biased clipping under static $s_a = 1/127$) and couples all $384$ channels via dense Jacobian off-diagonals $-h_i h_j / (D\,\operatorname{RMS}(\mathbf{h})^3)$. Conversely, $k = 1$ ($\{-1,+1\}^D$) collapses continuous angular phase, and $k = 2$ ($(S^1)^{D/2}$) is abelian. Choosing $k = 3$ ($(S^2)^{128}$) captures $\operatorname{SQNR}_{\text{state}} \approx 48.10\,\mathrm{dB}$ ($\operatorname{RMS} \approx 73.3$ levels, $\operatorname{CF} \le \sqrt{3} \approx 1.732$) while equipping somatic and recurrent dynamics with non-commutative 3D cross-product chirality ($\mathbf{s}_a \times \mathbf{s}_b$) and tangent-bundle \texttt{BAOAB} torque.
+\end{remark}
+
+\paragraph{Glial Radial--Angular Split.}
+To avoid discarding pre-normalization field magnitude, intermediate raw fields $\mathbf{h}^{(c)} \in \mathbb{R}^3$ pass through the smooth radial-ball diffeomorphism $\psi(\mathbf{h}^{(c)}) = \mathbf{h}^{(c)} / \sqrt{\|\mathbf{h}^{(c)}\|_2^2 + 1} \in B^3(1)$ while harvesting mean radial drive $\mathcal{T}_{\text{glial}}(\mathbf{h}) = \frac{1}{C}\sum_{c=1}^C \|\mathbf{h}^{(c)}\|_2$ as a zero-parameter out-of-distribution and somatic shock statistic.
+
+\subsection{Recursive Quantization Drift and Trajectory Fidelity Metrics}
+\label{sec:drift_metrics}
+
+Let $\mathbf{u}_{b,t}^{\text{fp}}, \mathbf{u}_{b,t}^{\text{q8}} \in \mathbb{R}^{L \times D}$ denote the unquantized \texttt{FP32} and quantized \texttt{W8A8} recurrent states on evaluation instance $b \in \{1,\dots,N_{\text{eval}}\}$ at global tick $t \in \{1,\dots, M(n+1)\}$ ($\mathbf{u}_t = \mathbf{z}_t$ on inner scratchpad ticks; $\mathbf{u}_t = \mathbf{y}_t$ at every $(n+1)$-th commit tick). To separate local rounding error from iterated operator drift, we measure single-step operator SQNR alongside closed-loop trajectory SNR and cosine fidelity (evaluated over both full canvas $[1..L]$ and active readout slots $\mathcal{R}$):
+{\small
+\begin{align}
+  \operatorname{SQNR}_{\text{step}}(t) &= \frac{1}{N_{\text{eval}}}\sum_{b=1}^{N_{\text{eval}}} 10\log_{10}\!\left(\frac{\|\mathbf{g}_{b,t}^{\text{fp}}\|_F^2}{\|\mathbf{g}_{b,t}^{\text{fp}} - \mathbf{g}_{b,t}^{\text{q8}}\|_F^2 + \varepsilon}\right), \label{eq:sqnr_step} \\
+  \operatorname{SNR}_{\text{traj}}(t) &= \frac{1}{N_{\text{eval}}}\sum_{b=1}^{N_{\text{eval}}} 10\log_{10}\!\left(\frac{\|\mathbf{u}_{b,t}^{\text{fp}}\|_F^2}{\|\mathbf{u}_{b,t}^{\text{fp}} - \mathbf{u}_{b,t}^{\text{q8}}\|_F^2 + \varepsilon}\right), \label{eq:snr_traj} \\
+  \mathcal{F}_{\cos}(t) &= \frac{1}{N_{\text{eval}}}\sum_{b=1}^{N_{\text{eval}}} \frac{\langle \mathbf{u}_{b,t}^{\text{fp}}, \mathbf{u}_{b,t}^{\text{q8}} \rangle_F}{\|\mathbf{u}_{b,t}^{\text{fp}}\|_F \|\mathbf{u}_{b,t}^{\text{q8}}\|_F + \varepsilon}, \label{eq:fcos_traj}
+\end{align}}
+where $\mathbf{g}_{b,t}^{\text{fp}} := \mathcal{G}_{\text{fp}}(\mathbf{u}_{b,t-1}^{\text{fp}})$, $\mathbf{g}_{b,t}^{\text{q8}} := \mathcal{G}_{\text{q8}}(\mathbf{u}_{b,t-1}^{\text{fp}})$, and $\varepsilon = 10^{-12}$, supplemented at commit ticks $t \in \{n+1, 2(n+1), \dots, M(n+1)\}$ by discrete readout agreement $\mathcal{A}_{\text{dec}}(t) = \Pr[\operatorname{decode}(\mathbf{y}_{b,t}^{\text{q8}}) = \operatorname{decode}(\mathbf{y}_{b,t}^{\text{fp}})]$.
