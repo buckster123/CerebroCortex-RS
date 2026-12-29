@@ -41,17 +41,17 @@ pub fn slm_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "cerebro_act",
-            "description": "Run memory actions (link $RECALL_0 to $LAST_SAVED, manage episodes, resolve intentions, $0 dream). Destructive/paid actions preview first unless confirm=true with confirm_id.",
+            "description": "Run 1-4 memory actions (save note/procedure, link $STEP_OUT_0/$LAST_SAVED to $RECALL_0, manage episodes, resolve $INTENT_0, $0 dream). Destructive/paid actions preview first unless confirm=true with confirm_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "instruction": { "type": "string", "description": "Natural-language action instruction" },
+                    "steps":       { "type": "array", "items": { "type": "string" }, "description": "Optional 1-4 ordered atomic steps ($STEP_OUT_0..2)" },
                     "confirm":     { "type": "boolean", "description": "Confirm the previewed guarded plan in this session" },
                     "confirm_id":  { "type": "string", "description": "6-hex confirmation token from dry-run preview" },
                     "session_id":  { "type": "string", "description": "Optional relay session ID" },
                     "agent_id":    { "type": "string", "description": "Caller agent ID" }
-                },
-                "required": ["instruction"]
+                }
             }
         }),
     ]

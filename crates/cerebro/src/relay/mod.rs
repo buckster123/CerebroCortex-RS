@@ -291,6 +291,8 @@ impl LanguageCenterHandle {
 pub struct RelayRequest {
     pub verb: SlmVerb,
     pub input: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<String>>,
     pub hint: Option<String>,
     pub detail: Option<String>,
     pub session_id: Option<String>,
@@ -466,43 +468,106 @@ where
         }
     }
 
-    if trimmed_input.is_empty() {
+    let explicit_steps: Vec<String> = req
+        .steps
+        .as_ref()
+        .map(|v| {
+            v.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .take(4)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if trimmed_input.is_empty() && explicit_steps.is_empty() {
         anyhow::bail!("relay input must not be empty");
     }
 
-    // 2. Snapshot current session registers & compile plan (`Wernicke-1.5M -> Broca-32M -> rule_lite`).
-    let session_snap = brain.relay_sessions.snapshot(&scope, sid);
-    let (raw_plan, turn_cache) = try_plan_neural(
-        brain,
-        &scope,
-        req.verb,
-        trimmed_input,
-        req.hint.as_deref(),
-        req.agent_id.as_deref(),
-        &session_snap,
-        &is_cancelled,
-    )
-    .await
-    .unwrap_or_else(|e| {
-        tracing::warn!("Neural planning fallback ({e}) — using rule_lite");
-        (
-            plan_rule_lite(
-                req.verb,
-                trimmed_input,
-                req.hint.as_deref(),
-                req.agent_id.as_deref(),
-                &session_snap,
-            )
-            .unwrap_or_else(|_| {
-                BytecodePlan::single(
-                    "rule_lite",
-                    "recall",
-                    json!({"query": trimmed_input, "top_k": 5}),
-                )
-            }),
-            NeuralTurnCache::default(),
+    let effective_input_owned;
+    let effective_input: &str = if trimmed_input.is_empty() {
+        effective_input_owned = explicit_steps.join("; then ");
+        effective_input_owned.as_str()
+    } else {
+        trimmed_input
+    };
+
+    // 2. Snapshot current session registers & compile plan:
+    //    - On `SlmVerb::Act`, if explicit `steps` (>= 2) were provided OR `split_compound_act_clauses`
+    //      detects 2..=4 coordinate action clauses outside quotes/parens (`D22` Slice `E3`), run
+    //      Phase 1 (`Compile-All`) across a simulated `RelaySession` with virtual `$STEP_OUT_0..3`
+    //      propagation BEFORE touching SQLite so Phase 2 (`Guard-Check-All`) is 100% atomic!
+    let mut session_snap = brain.relay_sessions.snapshot(&scope, sid);
+    if req.verb == SlmVerb::Act {
+        hydrate_missing_act_registers_from_sqlite(
+            brain,
+            &scope,
+            req.agent_id.as_deref(),
+            &mut session_snap,
         )
-    });
+        .await;
+    }
+    let candidate_multisteps: Option<Vec<String>> = if req.verb == SlmVerb::Act {
+        if explicit_steps.len() >= 2 {
+            Some(explicit_steps.clone())
+        } else if explicit_steps.len() == 1 {
+            split_compound_act_clauses(&explicit_steps[0])
+        } else {
+            split_compound_act_clauses(effective_input)
+        }
+    } else {
+        None
+    };
+
+    let (raw_plan, turn_cache) = if let Some(ref micro_steps) = candidate_multisteps {
+        let plan = compile_multistep_act_plan(
+            brain,
+            &scope,
+            micro_steps,
+            req.hint.as_deref(),
+            req.agent_id.as_deref(),
+            &session_snap,
+            &is_cancelled,
+        )
+        .await?;
+        (plan, NeuralTurnCache::default())
+    } else {
+        let single_in = explicit_steps
+            .first()
+            .map(String::as_str)
+            .unwrap_or(effective_input);
+        try_plan_neural(
+            brain,
+            &scope,
+            req.verb,
+            single_in,
+            req.hint.as_deref(),
+            req.agent_id.as_deref(),
+            &session_snap,
+            &is_cancelled,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("Neural planning fallback ({e}) — using rule_lite");
+            (
+                plan_rule_lite(
+                    req.verb,
+                    single_in,
+                    req.hint.as_deref(),
+                    req.agent_id.as_deref(),
+                    &session_snap,
+                )
+                .unwrap_or_else(|_| {
+                    BytecodePlan::single(
+                        "rule_lite",
+                        "recall",
+                        json!({"query": single_in, "top_k": 5}),
+                    )
+                }),
+                NeuralTurnCache::default(),
+            )
+        })
+    };
     let mut resolved_plan = raw_plan.resolve_registers(&session_snap)?;
     for op in &mut resolved_plan.ops {
         stamp_agent_id(&mut op.args, req.agent_id.as_deref());
@@ -532,7 +597,7 @@ where
                 req.agent_id.as_deref(),
                 SlmVerb::Ask,
                 req.detail.as_deref(),
-                trimmed_input,
+                effective_input,
                 resolved_plan,
                 ExecMode::RelayReadOnly,
                 turn_cache,
@@ -559,7 +624,7 @@ where
                 req.agent_id.as_deref(),
                 SlmVerb::Save,
                 req.detail.as_deref(),
-                trimmed_input,
+                effective_input,
                 resolved_plan,
                 ExecMode::RelayMutate {
                     allow_guarded: false,
@@ -620,7 +685,7 @@ where
                 req.agent_id.as_deref(),
                 SlmVerb::Act,
                 req.detail.as_deref(),
-                trimmed_input,
+                effective_input,
                 resolved_plan,
                 ExecMode::RelayMutate {
                     allow_guarded: false,
@@ -666,7 +731,7 @@ where
     let mut new_active_ep: Option<Option<String>> = None;
     let mut new_intentions: Vec<MemoryId> = Vec::new();
     let mut live_session = brain.relay_sessions.snapshot(scope, session_id);
-    let mut step_outputs: [Option<String>; 4] = Default::default();
+    let mut step_outputs: [Option<String>; 8] = Default::default();
 
     for (step_idx, op) in plan.ops.iter().enumerate() {
         let mut live_args = op.args.clone();
@@ -719,7 +784,7 @@ where
                         step_recalled.push(MemoryId(id.to_string()));
                     }
                 }
-                if step_idx < 4 {
+                if step_idx < step_outputs.len() {
                     step_outputs[step_idx] = step_recalled.first().map(|m| m.0.clone());
                 }
                 if !step_recalled.is_empty() {
@@ -738,7 +803,7 @@ where
                     let mid = MemoryId(id.to_string());
                     new_saved = Some(mid.clone());
                     live_session.record_saved(mid);
-                    if step_idx < 4 {
+                    if step_idx < step_outputs.len() {
                         step_outputs[step_idx] = Some(id.to_string());
                     }
                     let mtype = out["memory_type"].as_str().unwrap_or("episodic");
@@ -768,7 +833,7 @@ where
                     let mid = MemoryId(id.to_string());
                     new_saved = Some(mid.clone());
                     live_session.record_saved(mid.clone());
-                    if step_idx < 4 {
+                    if step_idx < step_outputs.len() {
                         step_outputs[step_idx] = Some(id.to_string());
                     }
                     if op.tool == "store_intention" {
@@ -792,7 +857,7 @@ where
                         }
                     }
                 }
-                if step_idx < 4 {
+                if step_idx < step_outputs.len() {
                     step_outputs[step_idx] = step_intents.first().map(|m| m.0.clone());
                 }
                 if !step_intents.is_empty() {
@@ -2112,54 +2177,94 @@ fn compile_wernicke_prediction(
             }
             _ => "remember",
         },
-        SlmVerb::Act => match pred.opcode {
-            WernickeOpcode::Tool(idx) => {
-                let cand = ALL_67_TOOL_NAMES
-                    .get(idx as usize)
-                    .copied()
-                    .unwrap_or("recall");
-                let explicit_act_cmd = contains_any(
-                    &low_input,
-                    &[
-                        "delete ",
-                        "purge ",
-                        "forget ",
-                        "remove ",
-                        "trash ",
-                        "empty trash",
-                        "rename tag",
-                        "merge tag",
-                        "restore ",
-                        "dream",
-                        "ingest ",
-                        "prune ",
-                    ],
-                );
-                if explicit_act_cmd
-                    && matches!(
-                        cand,
-                        "remember"
-                            | "memory_store"
-                            | "session_save"
-                            | "store_intention"
-                            | "store_procedure"
-                            | "create_schema"
-                            | "recall"
-                            | "memory_search"
-                    )
-                {
-                    let mut fb = plan_rule_lite(verb, raw_input, hint, agent_id, session)?;
-                    fb.engine = "wernicke_1.5m".to_string();
-                    return Ok(fb);
-                }
-                cand
-            }
-            _ => {
+        SlmVerb::Act => {
+            // Check unambiguous clause-head action patterns first so multi-step clauses
+            // ("Store a procedural fix...", "link that new note...", "resolve my open... intention",
+            //  "close the active... episode") never misroute to single-slot `remember`/`recall`:
+            let is_resolve_intent = low_input.starts_with("resolve_intention")
+                || ((low_input.contains("resolve ")
+                    || low_input.contains("complete ")
+                    || (low_input.contains("mark ") && low_input.contains("resolved")))
+                    && low_input.contains("intention"));
+            let is_end_ep = low_input.starts_with("episode_end")
+                || ((low_input.contains("close ")
+                    || low_input.contains("end ")
+                    || low_input.contains("finish "))
+                    && low_input.contains("episode")
+                    && !low_input.starts_with("start ")
+                    && !low_input.starts_with("begin "));
+            let is_assoc = low_input.starts_with("link ")
+                || low_input.starts_with("connect ")
+                || low_input.starts_with("associate ")
+                || low_input.starts_with("associate:");
+            let is_store_proc = low_input.starts_with("store_procedure")
+                || ((low_input.starts_with("store ")
+                    || low_input.starts_with("save ")
+                    || low_input.starts_with("log ")
+                    || low_input.starts_with("record "))
+                    && contains_any(&low_input, &["procedural ", "procedure ", "how-to "]));
+            let is_log_note = low_input.starts_with("remember:")
+                || ((low_input.starts_with("log a ")
+                    || low_input.starts_with("record a ")
+                    || low_input.starts_with("save a ")
+                    || low_input.starts_with("store a "))
+                    && !is_store_proc);
+
+            if is_resolve_intent || is_end_ep || is_assoc || is_store_proc || is_log_note {
                 let mut fb = plan_rule_lite(verb, raw_input, hint, agent_id, session)?;
                 fb.engine = "wernicke_1.5m".to_string();
                 return Ok(fb);
             }
-        },
+
+            match pred.opcode {
+                WernickeOpcode::Tool(idx) => {
+                    let cand = ALL_67_TOOL_NAMES
+                        .get(idx as usize)
+                        .copied()
+                        .unwrap_or("recall");
+                    let explicit_act_cmd = contains_any(
+                        &low_input,
+                        &[
+                            "delete ",
+                            "purge ",
+                            "forget ",
+                            "remove ",
+                            "trash ",
+                            "empty trash",
+                            "rename tag",
+                            "merge tag",
+                            "restore ",
+                            "dream",
+                            "ingest ",
+                            "prune ",
+                        ],
+                    );
+                    if explicit_act_cmd
+                        && matches!(
+                            cand,
+                            "remember"
+                                | "memory_store"
+                                | "session_save"
+                                | "store_intention"
+                                | "store_procedure"
+                                | "create_schema"
+                                | "recall"
+                                | "memory_search"
+                        )
+                    {
+                        let mut fb = plan_rule_lite(verb, raw_input, hint, agent_id, session)?;
+                        fb.engine = "wernicke_1.5m".to_string();
+                        return Ok(fb);
+                    }
+                    cand
+                }
+                _ => {
+                    let mut fb = plan_rule_lite(verb, raw_input, hint, agent_id, session)?;
+                    fb.engine = "wernicke_1.5m".to_string();
+                    return Ok(fb);
+                }
+            }
+        }
     };
 
     let tags_vec: Vec<String> = tag_span
@@ -2378,6 +2483,31 @@ fn compile_wernicke_prediction(
             "query": primary_span.unwrap_or(raw_input),
             "mode": "standard",
         }),
+        "resolve_intention" => {
+            let target = if let Some(exp) = explicit_regs
+                .first()
+                .copied()
+                .filter(|r| session_has_reg(r))
+            {
+                Some(exp.to_string())
+            } else if let Some(sym) = pred
+                .src_reg
+                .symbolic_placeholder()
+                .filter(|s| s.starts_with("$INTENT_") && session_has_reg(s))
+            {
+                Some(sym.to_string())
+            } else if let Some(sp) = primary_span.filter(|s| looks_like_entity_id(s)) {
+                Some(sp.trim().trim_start_matches('#').to_string())
+            } else if !session.last_intentions.is_empty() {
+                Some("$INTENT_0".to_string())
+            } else {
+                resolve_entity(pred.src_reg, primary_span, "$INTENT_0")
+            };
+            let Some(target) = target else {
+                return fallback_for_missing_entity();
+            };
+            json!({ "memory_id": target })
+        }
         "get_memory"
         | "memory_neighbors"
         | "activation_curve"
@@ -2385,7 +2515,6 @@ fn compile_wernicke_prediction(
         | "delete_memory"
         | "restore_memory"
         | "purge_memory"
-        | "resolve_intention"
         | "share_memory" => {
             let Some(target) = resolve_entity(pred.src_reg, primary_span, "$LAST_SAVED") else {
                 return fallback_for_missing_entity();
@@ -2649,9 +2778,38 @@ fn plan_save_rule_lite(
         || hint_low.contains("how-to")
         || hint_low.contains("skill")
         || low.starts_with("procedure:")
-        || low.starts_with("how to ");
+        || low.starts_with("store_procedure")
+        || low.starts_with("how to ")
+        || low.starts_with("a procedural ")
+        || low.starts_with("procedural ")
+        || contains_any(
+            low,
+            &[
+                "store a procedural ",
+                "save a procedural ",
+                "log a procedural ",
+                "record a procedural ",
+            ],
+        );
     if is_procedure {
-        let clean = strip_leading_prefix(input, &["procedure:"]);
+        let clean = strip_leading_prefix(
+            input,
+            &[
+                "store_procedure:",
+                "store_procedure ",
+                "procedure:",
+                "store a procedural fix that ",
+                "save a procedural rule to ",
+                "store a procedural safeguard to ",
+                "save a procedural ",
+                "store a procedural ",
+                "a procedural fix that ",
+                "a procedural rule to ",
+                "a procedural safeguard to ",
+                "a procedural ",
+                "procedural ",
+            ],
+        );
         let mut args = json!({
             "content": ensure_min_content_len(clean),
         });
@@ -2659,7 +2817,11 @@ fn plan_save_rule_lite(
         return Ok(BytecodePlan::single("rule_lite", "store_procedure", args));
     }
 
-    let inferred_type = if hint_low.contains("semantic") || low.starts_with("fact:") {
+    let inferred_type = if hint_low.contains("semantic")
+        || low.starts_with("fact:")
+        || low.starts_with("a semantic ")
+        || low.starts_with("semantic ")
+    {
         Some("semantic")
     } else if hint_low.contains("affective") {
         Some("affective")
@@ -2668,6 +2830,18 @@ fn plan_save_rule_lite(
     } else {
         None
     };
+
+    let clean_note_body = strip_leading_prefix(
+        input,
+        &[
+            "a semantic note that ",
+            "a semantic finding that ",
+            "a semantic fact that ",
+            "a semantic ",
+            "a note that ",
+            "note that ",
+        ],
+    );
 
     let mut tags = Vec::new();
     for word in input.split_whitespace() {
@@ -2681,7 +2855,7 @@ fn plan_save_rule_lite(
     }
 
     let mut args = json!({
-        "content": ensure_min_content_len(input),
+        "content": ensure_min_content_len(clean_note_body),
     });
     if let Some(mt) = inferred_type {
         args["memory_type"] = json!(mt);
@@ -2754,7 +2928,11 @@ fn plan_act_rule_lite(
         stamp_agent_id(&mut args, agent_id);
         return Ok(BytecodePlan::single("rule_lite", "episode_start", args));
     }
-    if contains_any(low, &["end episode", "close episode", "finish episode"]) {
+    if low.starts_with("episode_end")
+        || contains_any(low, &["end episode", "close episode", "finish episode"])
+        || ((low.contains("end ") || low.contains("close ") || low.contains("finish "))
+            && low.contains("episode"))
+    {
         let mut args = json!({ "episode_id": "$ACTIVE_EPISODE" });
         stamp_agent_id(&mut args, agent_id);
         return Ok(BytecodePlan::single("rule_lite", "episode_end", args));
@@ -2774,24 +2952,32 @@ fn plan_act_rule_lite(
     }
 
     // 5. Intention resolution:
-    if contains_any(
-        low,
-        &[
-            "resolve intention",
-            "complete intention",
-            "mark intention done",
-            "finish intention",
-        ],
-    ) {
-        let target =
-            infer_single_entity_ref(input, low, session).unwrap_or_else(|| "$INTENT_0".to_string());
+    if low.starts_with("resolve_intention")
+        || contains_any(
+            low,
+            &[
+                "resolve intention",
+                "complete intention",
+                "mark intention done",
+                "finish intention",
+            ],
+        )
+        || ((low.contains("resolve ")
+            || low.contains("complete ")
+            || (low.contains("mark ") && low.contains("resolved")))
+            && low.contains("intention"))
+    {
+        let explicit_intent = extract_explicit_ids(input)
+            .into_iter()
+            .find(|id| !id.eq_ignore_ascii_case("$LAST_SAVED"));
+        let target = explicit_intent.unwrap_or_else(|| "$INTENT_0".to_string());
         let mut args = json!({ "memory_id": target });
         stamp_agent_id(&mut args, agent_id);
         return Ok(BytecodePlan::single("rule_lite", "resolve_intention", args));
     }
 
     // 6. Associative linking (`link X to Y` / coreference registers):
-    if contains_any(low, &["link ", "associate ", "connect "]) {
+    if contains_any(low, &["link ", "associate ", "associate:", "connect "]) {
         let (src, dst) = infer_pair_entity_refs(input, low, session)?;
         let link_type = infer_link_type(low);
         let mut args = json!({
@@ -2804,16 +2990,35 @@ fn plan_act_rule_lite(
         return Ok(BytecodePlan::single("rule_lite", "associate", args));
     }
 
-    // 7. Fallback to additive save if prefixed with `remember`/`save`, else read-only recall:
-    if contains_any(low, &["remember ", "save ", "store "]) {
+    // 7. Fallback to additive save if prefixed with `remember`/`save`/`store`/`log`/`record`, else read-only recall:
+    if contains_any(
+        low,
+        &[
+            "remember:",
+            "remember ",
+            "store_procedure",
+            "save ",
+            "store ",
+            "log a ",
+            "log ",
+            "record a ",
+            "record ",
+        ],
+    ) {
+        if low.starts_with("store_procedure") {
+            return plan_save_rule_lite(input, low, Some("procedure"), agent_id);
+        }
         let body = strip_leading_prefix(
             input,
             &[
+                "remember:",
                 "remember that ",
                 "remember ",
                 "save note ",
                 "save ",
                 "store ",
+                "log ",
+                "record ",
             ],
         );
         return plan_save_rule_lite(body, &body.to_ascii_lowercase(), None, agent_id);
@@ -2948,13 +3153,38 @@ fn infer_pair_entity_refs(
     // Preserve left-to-right mention order across common coreference phrases:
     let patterns: &[(&[&str], &str)] = &[
         (
-            &["first result", "first hit", "top result", "top hit"],
+            &[
+                "first result",
+                "first hit",
+                "top result",
+                "top hit",
+                "first recalled",
+                "our recalled",
+                "the recalled",
+                "recalled ",
+            ],
             "$RECALL_0",
         ),
-        (&["second result", "second hit"], "$RECALL_1"),
-        (&["third result", "third hit"], "$RECALL_2"),
         (
-            &["what i just saved", "last saved", "just saved"],
+            &["second result", "second hit", "second recalled"],
+            "$RECALL_1",
+        ),
+        (
+            &["third result", "third hit", "third recalled"],
+            "$RECALL_2",
+        ),
+        (
+            &[
+                "what i just saved",
+                "last saved",
+                "just saved",
+                "that new note",
+                "that new ",
+                "new note",
+                "link it ",
+                "connect it ",
+                "associate it ",
+            ],
             "$LAST_SAVED",
         ),
     ];
@@ -2986,6 +3216,289 @@ fn infer_pair_entity_refs(
         return Ok((refs[0].clone(), fallback));
     }
     Ok(("$RECALL_0".to_string(), "$LAST_SAVED".to_string()))
+}
+
+/// Quote/backtick/paren-depth-safe coordinate action clause decomposer for `SlmVerb::Act` (`D22` Slice `E3`).
+///
+/// Splits a single multi-clause compound command into `2..=4` atomic action strings **iff**
+/// top-level clause delimiters (`, and `, `, then `, `; `, `, `) are followed immediately by an
+/// unambiguous action verb phrase (`link `, `connect `, `resolve `, `close `, `delete `, etc.).
+/// Never splits inside `"..."`, `` `...` ``, or `(...)`, and never splits ordinary technical
+/// comma lists (`"fastembed, ort, and sqlite-vec"`).
+pub fn split_compound_act_clauses(input: &str) -> Option<Vec<String>> {
+    const ACTION_CLAUSE_HEADS: &[&str] = &[
+        "link ",
+        "connect ",
+        "associate ",
+        "resolve ",
+        "complete ",
+        "mark ",
+        "close ",
+        "end ",
+        "finish ",
+        "delete ",
+        "purge ",
+        "forget ",
+        "remove ",
+        "prune ",
+        "rename tag ",
+        "merge tag ",
+        "share ",
+        "start episode ",
+        "begin episode ",
+        "add step ",
+        "run dream",
+        "dream ",
+        "store a ",
+        "save a ",
+        "remember ",
+        "log a ",
+        "record a ",
+    ];
+    const DELIMS: &[&str] = &[
+        ", and then ",
+        "; and then ",
+        ", then ",
+        "; then ",
+        "; and ",
+        ", and ",
+        "; ",
+        ", ",
+    ];
+
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let bytes = trimmed.as_bytes();
+    let mut in_dquote = false;
+    let mut in_backtick = false;
+    let mut paren_depth = 0usize;
+    let mut parts: Vec<String> = Vec::new();
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b'"' && !in_backtick {
+            in_dquote = !in_dquote;
+            i += 1;
+            continue;
+        }
+        if b == b'`' && !in_dquote {
+            in_backtick = !in_backtick;
+            i += 1;
+            continue;
+        }
+        if !in_dquote && !in_backtick {
+            if b == b'(' || b == b'[' || b == b'{' {
+                paren_depth += 1;
+                i += 1;
+                continue;
+            }
+            if b == b')' || b == b']' || b == b'}' {
+                paren_depth = paren_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if paren_depth == 0 && parts.len() < 3 {
+                let rem_low = &low[i..];
+                if let Some(&delim) = DELIMS.iter().find(|&&d| rem_low.starts_with(d)) {
+                    let rhs_start = i + delim.len();
+                    let rhs_low = low[rhs_start..].trim_start();
+                    if ACTION_CLAUSE_HEADS.iter().any(|&h| rhs_low.starts_with(h)) {
+                        let lhs = trimmed[seg_start..i].trim();
+                        if lhs.len() >= 6 {
+                            parts.push(lhs.to_string());
+                            seg_start = rhs_start;
+                            i = rhs_start;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+    let tail = trimmed[seg_start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail.to_string());
+    }
+    (parts.len() >= 2).then_some(parts)
+}
+
+fn rewrite_intra_plan_register_in_value(val: &mut Value, from_reg: &str, to_step_wire: &str) {
+    match val {
+        Value::String(s) => {
+            if s.trim().eq_ignore_ascii_case(from_reg) {
+                *s = to_step_wire.to_string();
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                rewrite_intra_plan_register_in_value(item, from_reg, to_step_wire);
+            }
+        }
+        Value::Object(map) => {
+            for (_, v) in map.iter_mut() {
+                rewrite_intra_plan_register_in_value(v, from_reg, to_step_wire);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Hydrate empty `$ACTIVE_EPISODE` and `$INTENT_0..3` registers from SQLite when an agent resumes
+/// or enters `cerebro_act` in a fresh `RelaySession` while open episodes / intentions already exist in SQLite.
+async fn hydrate_missing_act_registers_from_sqlite(
+    brain: &Arc<CerebroCortex>,
+    scope: &VisibilityScope,
+    agent_id: Option<&str>,
+    session_snap: &mut RelaySession,
+) {
+    if session_snap.active_episode.is_none() {
+        if let Ok(eps) = brain
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_episodes(agent_id, 8)
+            .await
+        {
+            if let Some(open_id) = eps.iter().find_map(|ep| {
+                let ended = ep.get("ended_at").is_some_and(|v| !v.is_null());
+                if !ended {
+                    ep.get("id").and_then(Value::as_str).map(str::to_string)
+                } else {
+                    None
+                }
+            }) {
+                session_snap.active_episode = Some(open_id);
+            }
+        }
+    }
+    if session_snap.last_intentions.is_empty() {
+        if let Ok(nodes) = brain.prefrontal.list_intentions(brain, 0.0, 4, scope).await {
+            if !nodes.is_empty() {
+                session_snap.record_intentions(nodes.into_iter().map(|n| n.id).collect());
+            }
+        }
+    }
+}
+
+/// Phase 1 of Two-Phase Atomic Multi-Step `cerebro_act` Compilation (`D22` Slice `E3`, `PAPER-MSG-010` §3 Lock #1):
+///
+/// Compiles `2..=4` micro-steps sequentially against a simulated [`RelaySession`] (`0` SQLite writes!),
+/// binding intra-batch `$LAST_SAVED` / `$ACTIVE_EPISODE` references directly to `$STEP_OUT_0..3`
+/// so Phase 2 (`Guard-Check-All`) inspects every compiled opcode before Step 0 executes.
+async fn compile_multistep_act_plan(
+    brain: &Arc<CerebroCortex>,
+    scope: &VisibilityScope,
+    steps: &[String],
+    hint: Option<&str>,
+    agent_id: Option<&str>,
+    initial_session: &RelaySession,
+    is_cancelled: &Arc<dyn Fn() -> bool + Send + Sync>,
+) -> anyhow::Result<BytecodePlan> {
+    let mut sim_session = initial_session.clone();
+    let mut combined_ops: Vec<PlannedOp> = Vec::with_capacity(steps.len().min(4));
+    let mut latest_mem_step: Option<usize> = None;
+    let mut latest_ep_step: Option<usize> = None;
+    let mut dominant_engine = "rule_lite".to_string();
+
+    for step_raw in steps.iter().take(4) {
+        let step_txt = step_raw.trim();
+        if step_txt.is_empty() || combined_ops.len() >= 4 {
+            continue;
+        }
+        let (sub_plan, _) = try_plan_neural(
+            brain,
+            scope,
+            SlmVerb::Act,
+            step_txt,
+            hint,
+            agent_id,
+            &sim_session,
+            is_cancelled,
+        )
+        .await
+        .unwrap_or_else(|_| {
+            (
+                plan_rule_lite(SlmVerb::Act, step_txt, hint, agent_id, &sim_session)
+                    .unwrap_or_else(|_| {
+                        BytecodePlan::single(
+                            "rule_lite",
+                            "recall",
+                            json!({"query": step_txt, "top_k": 5}),
+                        )
+                    }),
+                NeuralTurnCache::default(),
+            )
+        });
+
+        if sub_plan.engine == "striatum_trm"
+            || (sub_plan.engine == "broca_32m" && dominant_engine != "striatum_trm")
+            || (sub_plan.engine == "wernicke_1.5m" && dominant_engine == "rule_lite")
+        {
+            dominant_engine = sub_plan.engine.clone();
+        }
+
+        for mut op in sub_plan.ops {
+            if combined_ops.len() >= 4 {
+                break;
+            }
+            if let Some(prev_m) = latest_mem_step {
+                let wire = format!("$STEP_OUT_{prev_m}");
+                rewrite_intra_plan_register_in_value(&mut op.args, "$LAST_SAVED", &wire);
+            }
+            if let Some(prev_ep) = latest_ep_step {
+                let wire = format!("$STEP_OUT_{prev_ep}");
+                rewrite_intra_plan_register_in_value(&mut op.args, "$ACTIVE_EPISODE", &wire);
+            }
+
+            let cur_idx = combined_ops.len();
+            match op.tool.as_str() {
+                "remember" | "memory_store" | "session_save" | "store_intention"
+                | "store_procedure" | "create_schema" => {
+                    latest_mem_step = Some(cur_idx);
+                    sim_session.last_saved = Some(MemoryId(format!("$STEP_OUT_{cur_idx}")));
+                    if op.tool == "store_intention" && sim_session.last_intentions.is_empty() {
+                        sim_session
+                            .last_intentions
+                            .push(MemoryId(format!("$STEP_OUT_{cur_idx}")));
+                    }
+                }
+                "episode_start" => {
+                    latest_ep_step = Some(cur_idx);
+                    sim_session.active_episode = Some(format!("$STEP_OUT_{cur_idx}"));
+                }
+                "episode_end" => {
+                    latest_ep_step = None;
+                    sim_session.active_episode = None;
+                }
+                _ => {}
+            }
+            combined_ops.push(op);
+        }
+    }
+
+    if combined_ops.is_empty() {
+        anyhow::bail!("multi-step cerebro_act produced zero executable operations");
+    }
+
+    Ok(BytecodePlan {
+        engine: dominant_engine,
+        ops: combined_ops,
+    })
 }
 
 #[cfg(all(test, feature = "embeddings"))]
@@ -3221,6 +3734,7 @@ mod b1_wernicke_relay_tests {
             RelayRequest {
                 verb: SlmVerb::Ask,
                 input: "status overview please".into(),
+                steps: None,
                 hint: None,
                 detail: None,
                 session_id: Some("w1".into()),
@@ -3361,6 +3875,7 @@ mod b1_wernicke_relay_tests {
             RelayRequest {
                 verb: SlmVerb::Ask,
                 input: "please summarize status".into(),
+                steps: None,
                 hint: None,
                 detail: None,
                 session_id: Some("b2_s1".into()),
@@ -3474,6 +3989,7 @@ mod b1_wernicke_relay_tests {
             RelayRequest {
                 verb: SlmVerb::Ask,
                 input: "Vagsbygd cluster status".into(),
+                steps: None,
                 hint: None,
                 detail: None,
                 session_id: Some("b2_s1".into()),
@@ -3521,6 +4037,7 @@ mod b1_wernicke_relay_tests {
             RelayRequest {
                 verb: SlmVerb::Ask,
                 input: "Vagsbygd cluster status".into(),
+                steps: None,
                 hint: None,
                 detail: None,
                 session_id: Some("b2_s1".into()),
@@ -3600,6 +4117,7 @@ mod b1_wernicke_relay_tests {
             RelayRequest {
                 verb: SlmVerb::Ask,
                 input: "What have we worked on recently in Imaginarium?".into(),
+                steps: None,
                 hint: None,
                 detail: None,
                 session_id: Some("temp_s1".into()),
@@ -3625,6 +4143,7 @@ mod b1_wernicke_relay_tests {
             RelayRequest {
                 verb: SlmVerb::Ask,
                 input: "What did we work on tonight?".into(),
+                steps: None,
                 hint: None,
                 detail: None,
                 session_id: Some("temp_s1".into()),
@@ -3735,5 +4254,203 @@ mod b1_wernicke_relay_tests {
                 && storage.sqlite.has_any_live_link(&id1).await.unwrap(),
             "expected causal link between $STEP_OUT_0 and $STEP_OUT_1 in SQLite"
         );
+    }
+
+    #[tokio::test]
+    async fn d22_e3_two_phase_atomic_multistep_act_prevents_partial_mutation_and_splits_clauses() {
+        // 1. Quote/comma safety on `split_compound_act_clauses`:
+        assert!(
+            split_compound_act_clauses(
+                "Save a note that fastembed, ort, and sqlite-vec are omitted on Nano nodes"
+            )
+            .is_none(),
+            "technical prose comma lists must never split into multi-step plans"
+        );
+        assert!(
+            split_compound_act_clauses(
+                "Remember \"if broken, delete old cache, and close socket\" verbatim"
+            )
+            .is_none(),
+            "quoted payloads containing action verbs must never split"
+        );
+        let parts = split_compound_act_clauses(
+            "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.",
+        )
+        .expect("3-clause compound DAG must decompose cleanly");
+        assert_eq!(parts.len(), 3);
+
+        // 2. Two-Phase Atomic Guard-Check-All:
+        //    Step 0 (`store_procedure`) + Step 1 (`associate`) + Step 2 (`delete_memory`, Guarded!).
+        //    Preview (`confirm=false`) MUST halt before Step 0 mutates SQLite (`0` new rows!),
+        //    and `confirm=true` with `confirm_id` executes all 3 steps atomically once!
+        let dir = TempDir::new().unwrap();
+        let brain = Arc::new(
+            CerebroCortex::new(Config {
+                db_path: dir.path().join("d22_e3_atomic.db"),
+                anthropic_key: None,
+                embed_model: "".into(),
+            })
+            .await
+            .unwrap(),
+        );
+        let scope = VisibilityScope::for_agent(AgentId("AXON".into()));
+        let rec_mem = brain
+            .remember(
+                "Legacy nginx ssl_buffer_size 16k setting triggered cgroup memory spike",
+                Some(crate::MemoryType::Episodic),
+                Some(vec!["nginx".into()]),
+                Some(0.75),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let intent_mem = brain
+            .remember(
+                "Audit nginx ssl_buffer_size memory overhead across edge nodes",
+                Some(crate::MemoryType::Prospective),
+                Some(vec!["intention".into(), "status:pending".into()]),
+                Some(0.80),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let victim_mem = brain
+            .remember(
+                "Obsolete temporary debug scratchpad row slated for removal",
+                Some(crate::MemoryType::Episodic),
+                None,
+                Some(0.30),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+
+        brain
+            .relay_sessions
+            .with_session_mut(&scope, Some("e3_sess"), |s| {
+                s.record_recalled(vec![rec_mem.id.clone(), victim_mem.id.clone()]);
+                s.record_intentions(vec![intent_mem.id.clone()]);
+            });
+
+        let count_live = |b: Arc<CerebroCortex>, sc: VisibilityScope| async move {
+            let filt = crate::storage::sqlite::ListFilter {
+                memory_type: None,
+                limit: 100,
+                offset: 0,
+                include_deleted: false,
+                since: None,
+            };
+            b.storage
+                .read()
+                .await
+                .sqlite
+                .list_memories_scoped(&sc, &filt)
+                .await
+                .unwrap()
+                .len()
+        };
+
+        let count_before = count_live(Arc::clone(&brain), scope.clone()).await;
+        assert_eq!(count_before, 3);
+
+        // A. Benign 3-step compound DAG via single-string coordinate-clause decomposition:
+        let dag_resp = execute_relay(
+            &brain,
+            RelayRequest {
+                verb: SlmVerb::Act,
+                input: "Store a procedural fix that lowering ssl_buffer_size to 4k prevents the cgroup spike, link that new note as contradicting the first recalled nginx memory, and resolve my open nginx audit intention.".into(),
+                steps: None,
+                hint: None,
+                detail: None,
+                session_id: Some("e3_sess".into()),
+                agent_id: Some("AXON".into()),
+                confirm: false,
+                confirm_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(dag_resp.status, "ok");
+        let executed_tools: Vec<&str> = dag_resp
+            .ops_executed
+            .iter()
+            .map(|o| o.tool.as_str())
+            .collect();
+        assert_eq!(
+            executed_tools,
+            vec!["store_procedure", "associate", "resolve_intention"]
+        );
+
+        let count_after_dag = count_live(Arc::clone(&brain), scope.clone()).await;
+        assert_eq!(count_after_dag, 4);
+
+        // B. Mixed Write + Guarded batch (`steps: [remember, associate, delete_memory]`):
+        //    MUST NOT insert Step 0 during unconfirmed preview!
+        let guarded_preview = execute_relay(
+            &brain,
+            RelayRequest {
+                verb: SlmVerb::Act,
+                input: String::new(),
+                steps: Some(vec![
+                    "Save a semantic note that temporary scratchpad cleanup was requested".into(),
+                    "Link $STEP_OUT_0 as supporting $RECALL_0".into(),
+                    "Delete memory $RECALL_1".into(),
+                ]),
+                hint: None,
+                detail: None,
+                session_id: Some("e3_sess".into()),
+                agent_id: Some("AXON".into()),
+                confirm: false,
+                confirm_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(guarded_preview.status, "confirm_required");
+        assert!(guarded_preview.ops_executed.is_empty());
+
+        let count_after_preview = count_live(Arc::clone(&brain), scope.clone()).await;
+        assert_eq!(
+            count_after_preview, 4,
+            "Two-Phase Atomic Guard-Check-All must prevent Step 0 from mutating SQLite before confirmation!"
+        );
+
+        let cid = guarded_preview
+            .pending_confirmation
+            .as_ref()
+            .unwrap()
+            .confirm_id
+            .clone();
+        let confirmed = execute_relay(
+            &brain,
+            RelayRequest {
+                verb: SlmVerb::Act,
+                input: "confirm".into(),
+                steps: None,
+                hint: None,
+                detail: None,
+                session_id: Some("e3_sess".into()),
+                agent_id: Some("AXON".into()),
+                confirm: true,
+                confirm_id: Some(cid),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(confirmed.status, "ok");
+        let conf_tools: Vec<&str> = confirmed
+            .ops_executed
+            .iter()
+            .map(|o| o.tool.as_str())
+            .collect();
+        assert_eq!(conf_tools, vec!["remember", "associate", "delete_memory"]);
+        // +1 remembered (`5`), -1 soft-deleted (`victim_mem`) -> `4` live memories, `victim_mem` gone!
+        let s = brain.storage.read().await;
+        assert!(s
+            .sqlite
+            .get_memory(&victim_mem.id, &scope)
+            .await
+            .unwrap()
+            .is_none());
     }
 }

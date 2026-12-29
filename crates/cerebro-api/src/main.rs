@@ -1822,6 +1822,8 @@ struct ApiRelayHttpReq {
     verb: Option<String>,
     input: Option<String>,
     message: Option<String>,
+    #[serde(default)]
+    steps: Option<Vec<String>>,
     hint: Option<String>,
     detail: Option<String>,
     session_id: Option<String>,
@@ -1853,15 +1855,29 @@ impl ApiRelayHttpReq {
                 )));
             }
         };
-        let input = self
+        let steps = self
+            .steps
+            .map(|v| {
+                v.into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
+        let mut input = self
             .input
             .or(self.message)
             .unwrap_or_default()
             .trim()
             .to_string();
+        if input.is_empty() {
+            if let Some(ref st) = steps {
+                input = st.join("; then ");
+            }
+        }
         if input.is_empty() && !self.confirm {
             return Err(ApiError::bad_request(
-                "input (or message) must not be empty",
+                "input (or message/steps) must not be empty",
             ));
         }
         let effective_input = if input.is_empty() && self.confirm {
@@ -1877,6 +1893,7 @@ impl ApiRelayHttpReq {
         Ok(cerebro::relay::RelayRequest {
             verb,
             input: effective_input,
+            steps,
             hint: self.hint,
             detail: self.detail,
             session_id: self.session_id,
