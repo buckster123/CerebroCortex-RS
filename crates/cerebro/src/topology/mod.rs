@@ -16,10 +16,10 @@ pub use cavities::{
     DetectedCavity,
 };
 pub use complex::{
-    analyze_active_subgraph, effective_conductance, is_structural_link_type,
-    simplicial_coherence_multiplier, ActiveSubgraphAnalysis, ActiveTopologySummary,
-    GlobalTopologyReport, StructuralDigraph, ACTIVE_MAX_VERTICES, ACTIVE_OPS_BUDGET,
-    GLOBAL_OPS_BUDGET,
+    analyze_active_subgraph, analyze_active_subgraph_with_mode, effective_conductance,
+    is_structural_link_type, simplicial_coherence_multiplier, ActiveSubgraphAnalysis,
+    ActiveTopologySummary, GlobalTopologyReport, NodeContextHint, StructuralDigraph,
+    ACTIVE_MAX_VERTICES, ACTIVE_OPS_BUDGET, GLOBAL_OPS_BUDGET,
 };
 
 /// Lightweight memory metadata header loaded in a single SQLite scan (`T0.2`, `MSG-011` #1).
@@ -309,5 +309,180 @@ mod tests {
             analyze_active_subgraph(&g2.graph, &[(a2, 0.9), (b2, 0.5), (c2, 0.5)], now, 0.15);
         assert_eq!(strong.summary.simplex_counts[2], 1);
         assert!(strong.multipliers[&MemoryId("c".into())] > 1.005);
+    }
+
+    #[test]
+    fn auto_density_neutralizes_forests_and_single_session_cliques_while_boosting_cyclic_cross_context(
+    ) {
+        use crate::config::TopologyMode;
+
+        let now = Utc::now();
+
+        // 1. Forest fast-path (`|E| + betti_0 <= |V|`): 4 nodes, 3 edges -> exact 1.0, betti_1 = 0.
+        let mut g_tree = GraphStore::new();
+        let t0 = g_tree.add_node(MemoryId("t0".into()));
+        let t1 = g_tree.add_node(MemoryId("t1".into()));
+        let t2 = g_tree.add_node(MemoryId("t2".into()));
+        let t3 = g_tree.add_node(MemoryId("t3".into()));
+        for (u, v) in [("t0", "t1"), ("t0", "t2"), ("t2", "t3")] {
+            g_tree
+                .add_edge(AssociativeLink::new(
+                    MemoryId(u.into()),
+                    MemoryId(v.into()),
+                    LinkType::Causal,
+                    0.85,
+                ))
+                .unwrap();
+        }
+        let res_tree = analyze_active_subgraph_with_mode(
+            &g_tree.graph,
+            &[(t0, 0.9), (t1, 0.7), (t2, 0.7), (t3, 0.6)],
+            None,
+            now,
+            0.15,
+            TopologyMode::AutoDensity,
+        );
+        assert_eq!(res_tree.summary.betti_0, 1);
+        assert_eq!(res_tree.summary.betti_1, 0);
+        assert_eq!(res_tree.summary.simplex_counts, [4, 3, 0, 0, 0, 0]);
+        assert!(res_tree
+            .multipliers
+            .values()
+            .all(|&m| (m - 1.0).abs() < 1e-6));
+
+        // 2. Verbose single-session filler clique (`betti_1 == 0`, same explicit session):
+        //    even with 4 triangles + 1 3-simplex, `AutoDensity` returns exact 1.0 multipliers!
+        let mut g_filler = GraphStore::new();
+        let f0 = g_filler.add_node(MemoryId("f0".into()));
+        let f1 = g_filler.add_node(MemoryId("f1".into()));
+        let f2 = g_filler.add_node(MemoryId("f2".into()));
+        let f3 = g_filler.add_node(MemoryId("f3".into()));
+        for (u, v) in [
+            ("f0", "f1"),
+            ("f0", "f2"),
+            ("f0", "f3"),
+            ("f1", "f2"),
+            ("f1", "f3"),
+            ("f2", "f3"),
+        ] {
+            g_filler
+                .add_edge(AssociativeLink::new(
+                    MemoryId(u.into()),
+                    MemoryId(v.into()),
+                    LinkType::Temporal,
+                    0.75,
+                ))
+                .unwrap();
+        }
+        let mut filler_hints = HashMap::new();
+        for id in ["f0", "f1", "f2", "f3"] {
+            filler_hints.insert(
+                MemoryId(id.into()),
+                NodeContextHint::from_explicit_index(99),
+            );
+        }
+        let res_filler = analyze_active_subgraph_with_mode(
+            &g_filler.graph,
+            &[(f0, 0.9), (f1, 0.8), (f2, 0.7), (f3, 0.7)],
+            Some(&filler_hints),
+            now,
+            0.15,
+            TopologyMode::AutoDensity,
+        );
+        assert_eq!(res_filler.summary.betti_1, 0);
+        assert_eq!(res_filler.summary.alpha_topo, 0.0);
+        assert_eq!(res_filler.summary.simplex_counts[2], 4);
+        assert!(res_filler
+            .multipliers
+            .values()
+            .all(|&m| (m - 1.0).abs() < 1e-6));
+
+        // 3. Multi-session cyclic (`betti_1 = 2`) + simplicial synthesis PLUS a coexisting intra-session filler triangle:
+        //    Cross-session bipartite K_{2,3} `{a1 (s1), a2 (s2)} -> {b1 (s3), b2 (s4), b3 (s6)}` (`betti_1 = 2`)
+        //    plus cross-session synthesis triangle `a1 (s1) -> b1 (s3) -> sink (s5), a1 -> sink`,
+        //    AND an isolated intra-session filler triangle `{x0, x1, x2}` all in `session 99`.
+        let mut g_mix = GraphStore::new();
+        let a1 = g_mix.add_node(MemoryId("a1".into()));
+        let a2 = g_mix.add_node(MemoryId("a2".into()));
+        let b1 = g_mix.add_node(MemoryId("b1".into()));
+        let b2 = g_mix.add_node(MemoryId("b2".into()));
+        let b3 = g_mix.add_node(MemoryId("b3".into()));
+        let sink = g_mix.add_node(MemoryId("sink".into()));
+        let x0 = g_mix.add_node(MemoryId("x0".into()));
+        let x1 = g_mix.add_node(MemoryId("x1".into()));
+        let x2 = g_mix.add_node(MemoryId("x2".into()));
+
+        for (u, v) in [
+            ("a1", "b1"),
+            ("a1", "b2"),
+            ("a1", "b3"),
+            ("a2", "b1"),
+            ("a2", "b2"),
+            ("a2", "b3"),
+            ("a1", "sink"),
+            ("b1", "sink"),
+            ("x0", "x1"),
+            ("x1", "x2"),
+            ("x0", "x2"),
+        ] {
+            g_mix
+                .add_edge(AssociativeLink::new(
+                    MemoryId(u.into()),
+                    MemoryId(v.into()),
+                    LinkType::Semantic,
+                    0.80,
+                ))
+                .unwrap();
+        }
+
+        let mut mix_hints = HashMap::new();
+        for (id, sess) in [
+            ("a1", 1),
+            ("a2", 2),
+            ("b1", 3),
+            ("b2", 4),
+            ("sink", 5),
+            ("b3", 6),
+            ("x0", 99),
+            ("x1", 99),
+            ("x2", 99),
+        ] {
+            mix_hints.insert(
+                MemoryId(id.into()),
+                NodeContextHint::from_explicit_index(sess),
+            );
+        }
+
+        let res_mix = analyze_active_subgraph_with_mode(
+            &g_mix.graph,
+            &[
+                (a1, 0.9),
+                (a2, 0.85),
+                (b1, 0.8),
+                (b2, 0.75),
+                (b3, 0.75),
+                (sink, 0.8),
+                (x0, 0.7),
+                (x1, 0.7),
+                (x2, 0.7),
+            ],
+            Some(&mix_hints),
+            now,
+            0.15,
+            TopologyMode::AutoDensity,
+        );
+        assert_eq!(res_mix.summary.betti_1, 2);
+        assert!(res_mix.summary.cross_context_ratio >= 0.25);
+        assert!((res_mix.summary.alpha_topo - 0.50).abs() < 1e-6);
+        let g_sink = res_mix.multipliers[&MemoryId("sink".into())];
+        let g_a1 = res_mix.multipliers[&MemoryId("a1".into())];
+        let g_b1 = res_mix.multipliers[&MemoryId("b1".into())];
+        let g_x2 = res_mix.multipliers[&MemoryId("x2".into())];
+        assert!(
+            g_sink > g_a1 && g_a1 > g_b1 && g_b1 > 1.002,
+            "cross-session simplex hierarchy must strictly dominate neutral single-session filler: {:?}",
+            res_mix.multipliers
+        );
+        assert!((g_x2 - 1.0).abs() < 1e-6);
     }
 }

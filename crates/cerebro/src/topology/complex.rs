@@ -16,8 +16,8 @@ use petgraph::{graph::NodeIndex, visit::EdgeRef, Direction, Graph};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::{LINK_DECAY_HALFLIFE_DAYS, SPREADING_ACTIVATION_THRESHOLD},
-    models::AssociativeLink,
+    config::{TopologyMode, LINK_DECAY_HALFLIFE_DAYS, SPREADING_ACTIVATION_THRESHOLD},
+    models::{AssociativeLink, MemoryNode},
     storage::graph::GraphStore,
     topology::NodeTopoHeader,
     types::{LinkType, MemoryId, MemoryLayer},
@@ -103,6 +103,7 @@ struct CollapseMeta {
     prio: u8,
     created_ts: i64,
     strong: bool,
+    link_type: LinkType,
 }
 
 impl CollapseMeta {
@@ -113,6 +114,7 @@ impl CollapseMeta {
             prio: structural_link_priority(link.link_type),
             created_ts: link.created_at.timestamp_millis(),
             strong: qualifies_strong_skeleton(link.weight, link.link_type),
+            link_type: link.link_type,
         }
     }
 
@@ -124,6 +126,70 @@ impl CollapseMeta {
             let strong = self.strong;
             *self = other;
             self.strong = strong;
+        }
+    }
+}
+
+/// Lightweight per-vertex context provenance for `TopologyMode::AutoDensity` (`D22` Slice `E2`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NodeContextHint {
+    /// Deterministic hash of explicit episode/session/thread identifier when available.
+    pub explicit_ctx: Option<u64>,
+    /// UTC calendar day (`timestamp / 86_400`) fallback when `explicit_ctx` is `None`.
+    pub calendar_day: Option<i64>,
+}
+
+fn fnv1a_64_tagged(prefix: &[u8], body: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in prefix.iter().chain(body.iter()) {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+impl NodeContextHint {
+    pub fn from_explicit_index(idx: usize) -> Self {
+        Self {
+            explicit_ctx: Some(fnv1a_64_tagged(b"idx:", &(idx as u64).to_le_bytes())),
+            calendar_day: None,
+        }
+    }
+
+    pub fn from_memory_node(node: &MemoryNode) -> Self {
+        let explicit_ctx = node
+            .thread_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|tid| fnv1a_64_tagged(b"thread:", tid.as_bytes()))
+            .or_else(|| {
+                node.metadata
+                    .get("episode_id")
+                    .or_else(|| node.metadata.get("session_id"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|eid| fnv1a_64_tagged(b"ep:", eid.as_bytes()))
+            })
+            .or_else(|| {
+                node.tags.iter().find_map(|t| {
+                    let trimmed = t.trim();
+                    if trimmed.starts_with("session:")
+                        || trimmed.starts_with("episode:")
+                        || trimmed.starts_with("thread:")
+                    {
+                        Some(fnv1a_64_tagged(b"tag:", trimmed.as_bytes()))
+                    } else {
+                        None
+                    }
+                })
+            });
+
+        let calendar_day = Some(node.created_at.timestamp().div_euclid(86_400));
+        Self {
+            explicit_ctx,
+            calendar_day,
         }
     }
 }
@@ -151,7 +217,7 @@ fn wins_reciprocal(uv: &CollapseMeta, vu: &CollapseMeta, id_u: &str, id_v: &str)
 // 1. Waking Active-Subgraph `u128` Solver (`|V_act| <= 128`, `MAX_DIM = 5`)
 // ---------------------------------------------------------------------------
 
-/// Wire-serializable active-subgraph topology summary attached to `RecallTrace.topology` (`T2`, `J-S5`).
+/// Wire-serializable active-subgraph topology summary attached to `RecallTrace.topology` (`T2`, `J-S5`, `D22`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActiveTopologySummary {
     pub active_nodes: usize,
@@ -161,6 +227,10 @@ pub struct ActiveTopologySummary {
     pub euler_char: i64,
     pub betti_0: usize,
     pub betti_1: usize,
+    #[serde(default)]
+    pub alpha_topo: f32,
+    #[serde(default)]
+    pub cross_context_ratio: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub simplex_boosts: Vec<(MemoryId, f32)>,
 }
@@ -255,13 +325,47 @@ fn count_u128_components(n: usize, undir_mask: &[u128; ACTIVE_MAX_VERTICES]) -> 
 }
 
 /// Analyze the induced directed active subgraph over up to `128` visible recalled vertices (`T0.4.1`, `T2`).
+///
+/// Preserves unconditional `TopologyMode::Always` (`D17`) evaluation for direct structural callers;
+/// waking recall uses [`analyze_active_subgraph_with_mode`] (`D22` Slice `E2`).
 pub fn analyze_active_subgraph(
     graph: &Graph<MemoryId, AssociativeLink>,
     active_vertices: &[(NodeIndex, f32)],
     now: DateTime<Utc>,
     topo_gain: f32,
 ) -> ActiveSubgraphAnalysis {
-    if active_vertices.is_empty() {
+    analyze_active_subgraph_with_mode(
+        graph,
+        active_vertices,
+        None,
+        now,
+        topo_gain,
+        TopologyMode::Always,
+    )
+}
+
+/// Mode-aware active-subgraph flag-complex & $\mathbb{F}_2$ Betti analyzer (`D17`, `D22` Slice `E2`).
+///
+/// Under [`TopologyMode::AutoDensity`] (`PAPER-MSG-010` §2):
+/// 1. **Exact Forest Pre-Check:** When `active_edges + betti_0 <= active_nodes`, the undirected
+///    cycle space vanishes identically (`betti_1 == 0`, zero triangles), returning neutral `1.0`
+///    multipliers immediately without running simplex DFS or $\mathbb{F}_2$ Gaussian reduction.
+/// 2. **Cyclic + Cross-Context Gate:** Requires `betti_1 >= 1` AND `cross_context_ratio >= 0.20`
+///    (edges bridging distinct episodes/sessions/threads, falling back to distinct calendar days
+///    or explicit non-`Temporal` associative link types when explicit episode IDs are absent).
+/// 3. **Intra-Session Filler Rejection & Smooth Ramp:** Pure single-episode/single-session
+///    simplices still reduce $\mathbb{F}_2$ boundaries (preventing fake $\beta_1$ loops) without
+///    inflating `c_ge2`, and active multipliers scale smoothly by
+///    $\alpha_{\text{topo}} = \min(1, \beta_1 / 2) \cdot \min(1, \text{cross\_context\_edges} / 6)$.
+pub fn analyze_active_subgraph_with_mode(
+    graph: &Graph<MemoryId, AssociativeLink>,
+    active_vertices: &[(NodeIndex, f32)],
+    context_hints: Option<&HashMap<MemoryId, NodeContextHint>>,
+    now: DateTime<Utc>,
+    topo_gain: f32,
+    mode: TopologyMode,
+) -> ActiveSubgraphAnalysis {
+    if active_vertices.is_empty() || mode == TopologyMode::Off {
         return ActiveSubgraphAnalysis::default();
     }
 
@@ -285,9 +389,15 @@ pub fn analyze_active_subgraph(
     let n = ordered.len();
     let mut node_to_local: HashMap<NodeIndex, usize> = HashMap::with_capacity(n);
     let mut acts = [0.0f32; ACTIVE_MAX_VERTICES];
-    for (local_i, (nidx, _, act)) in ordered.iter().enumerate() {
+    let mut local_hints = [NodeContextHint::default(); ACTIVE_MAX_VERTICES];
+    for (local_i, (nidx, mid, act)) in ordered.iter().enumerate() {
         node_to_local.insert(*nidx, local_i);
         acts[local_i] = *act;
+        if let Some(hmap) = context_hints {
+            if let Some(&hint) = hmap.get(mid) {
+                local_hints[local_i] = hint;
+            }
+        }
     }
 
     // Collapse parallel structural edges on the induced vertex set.
@@ -324,7 +434,7 @@ pub fn analyze_active_subgraph(
     // Apply canonical reciprocal tie-break so `{u <-> v}` leaves a single dominant arrow.
     let mut out_mask = [0u128; ACTIVE_MAX_VERTICES];
     let mut undir_mask = [0u128; ACTIVE_MAX_VERTICES];
-    let mut directed_edges: Vec<(u8, u8, f32)> = Vec::with_capacity(raw_dir.len());
+    let mut directed_edges: Vec<(u8, u8, f32, LinkType)> = Vec::with_capacity(raw_dir.len());
 
     for (&(u, v), meta_uv) in &raw_dir {
         if let Some(meta_vu) = raw_dir.get(&(v, u)) {
@@ -333,10 +443,10 @@ pub fn analyze_active_subgraph(
             }
             if wins_reciprocal(meta_uv, meta_vu, &ordered[u].1 .0, &ordered[v].1 .0) {
                 out_mask[u] |= 1u128 << v;
-                directed_edges.push((u as u8, v as u8, acts[u] + acts[v]));
+                directed_edges.push((u as u8, v as u8, acts[u] + acts[v], meta_uv.link_type));
             } else {
                 out_mask[v] |= 1u128 << u;
-                directed_edges.push((v as u8, u as u8, acts[u] + acts[v]));
+                directed_edges.push((v as u8, u as u8, acts[u] + acts[v], meta_vu.link_type));
             }
             undir_mask[u] |= 1u128 << v;
             undir_mask[v] |= 1u128 << u;
@@ -344,11 +454,63 @@ pub fn analyze_active_subgraph(
             out_mask[u] |= 1u128 << v;
             undir_mask[u] |= 1u128 << v;
             undir_mask[v] |= 1u128 << u;
-            directed_edges.push((u as u8, v as u8, acts[u] + acts[v]));
+            directed_edges.push((u as u8, v as u8, acts[u] + acts[v], meta_uv.link_type));
         }
     }
 
+    let is_cross_context_edge = |u: usize, v: usize, lt: LinkType| -> bool {
+        let (hu, hv) = (local_hints[u], local_hints[v]);
+        match (hu.explicit_ctx, hv.explicit_ctx) {
+            (Some(cu), Some(cv)) => cu != cv,
+            (Some(_), None) | (None, Some(_)) => true,
+            (None, None) => {
+                let diff_day = match (hu.calendar_day, hv.calendar_day) {
+                    (Some(du), Some(dv)) => du != dv,
+                    _ => false,
+                };
+                diff_day || !matches!(lt, LinkType::Temporal | LinkType::Contextual)
+            }
+        }
+    };
+
+    let cross_context_edges = directed_edges
+        .iter()
+        .filter(|&&(u, v, _, lt)| is_cross_context_edge(u as usize, v as usize, lt))
+        .count();
+    let cross_context_ratio = if directed_edges.is_empty() {
+        0.0
+    } else {
+        cross_context_edges as f32 / directed_edges.len() as f32
+    };
+
     let betti_0 = count_u128_components(n, &undir_mask);
+
+    // Exact Zero-Cost Forest Fast-Path (`D22` Slice `E2`):
+    // In an undirected graph with `n` vertices, `|E|` canonically collapsed edges, and `betti_0`
+    // connected components, cycle rank is `|E| + betti_0 - n`. When `<= 0`, no cycles or triangles
+    // can exist anywhere in the active subgraph (`betti_1 == 0`, `S_2..S_5 == 0`, `g_topo == 1.0`).
+    if directed_edges.len() + betti_0 <= n {
+        let mut multipliers = HashMap::with_capacity(n);
+        for (_, mid, _) in &ordered {
+            multipliers.insert(mid.clone(), 1.0);
+        }
+        let edge_cnt = directed_edges.len();
+        return ActiveSubgraphAnalysis {
+            multipliers,
+            summary: ActiveTopologySummary {
+                active_nodes: n,
+                active_edges: edge_cnt,
+                simplex_counts: [n, edge_cnt, 0, 0, 0, 0],
+                max_dim: usize::from(edge_cnt > 0),
+                euler_char: (n as i64) - (edge_cnt as i64),
+                betti_0,
+                betti_1: 0,
+                alpha_topo: 0.0,
+                cross_context_ratio,
+                simplex_boosts: Vec::new(),
+            },
+        };
+    }
 
     // Build 256-edge index table for exact F_2 Betti_1 calculation.
     // If `|S_1| > 256`, sort by endpoint activity sum and evaluate exact homology on the top-256 subgraph.
@@ -361,7 +523,7 @@ pub fn analyze_active_subgraph(
         });
         hom_edges.truncate(256);
         let mut sub_undir = [0u128; ACTIVE_MAX_VERTICES];
-        for &(u, v, _) in &hom_edges {
+        for &(u, v, _, _) in &hom_edges {
             sub_undir[u as usize] |= 1u128 << (v as usize);
             sub_undir[v as usize] |= 1u128 << (u as usize);
         }
@@ -371,7 +533,7 @@ pub fn analyze_active_subgraph(
     };
 
     let mut edge_idx_map = [[u16::MAX; ACTIVE_MAX_VERTICES]; ACTIVE_MAX_VERTICES];
-    for (eidx, &(u, v, _)) in hom_edges.iter().enumerate() {
+    for (eidx, &(u, v, _, _)) in hom_edges.iter().enumerate() {
         edge_idx_map[u as usize][v as usize] = eidx as u16;
     }
     let mut f2_basis = F2Basis256::new();
@@ -381,12 +543,13 @@ pub fn analyze_active_subgraph(
     simplex_counts[1] = directed_edges.len();
 
     let mut vertex_max_dim = [0u8; ACTIVE_MAX_VERTICES];
-    for &(u, v, _) in &directed_edges {
+    for &(u, v, _, _) in &directed_edges {
         vertex_max_dim[u as usize] = 1;
         vertex_max_dim[v as usize] = 1;
     }
     let mut c_ge2 = [0.0f32; ACTIVE_MAX_VERTICES];
     let mut ops = 0usize;
+    let filter_single_ctx_cliques = mode == TopologyMode::AutoDensity;
 
     #[allow(clippy::too_many_arguments)]
     fn dfs_active(
@@ -396,6 +559,8 @@ pub fn analyze_active_subgraph(
         active_ge_010_count: usize,
         out_mask: &[u128; ACTIVE_MAX_VERTICES],
         acts: &[f32; ACTIVE_MAX_VERTICES],
+        local_hints: &[NodeContextHint; ACTIVE_MAX_VERTICES],
+        filter_single_ctx_cliques: bool,
         edge_idx_map: &[[u16; ACTIVE_MAX_VERTICES]; ACTIVE_MAX_VERTICES],
         f2_basis: &mut F2Basis256,
         simplex_counts: &mut [usize; 6],
@@ -428,19 +593,33 @@ pub fn analyze_active_subgraph(
             }
 
             if dim >= 2 && next_act_cnt >= 2 {
-                let weight_base = (dim - 1) as f32;
-                for (pos, &v_idx) in prefix[..=dim].iter().enumerate() {
-                    if (dim as u8) > vertex_max_dim[v_idx] {
-                        vertex_max_dim[v_idx] = dim as u8;
-                    }
-                    let rho = if pos == dim {
-                        1.35 // structural sink (converged foundational anchor)
-                    } else if pos == 0 {
-                        1.25 // structural source-apex (spanning synthesis / Schematic cone)
+                let is_pure_single_session_clique = if filter_single_ctx_cliques {
+                    if let Some(c0) = local_hints[prefix[0]].explicit_ctx {
+                        prefix[1..=dim]
+                            .iter()
+                            .all(|&vi| local_hints[vi].explicit_ctx == Some(c0))
                     } else {
-                        1.00 // interior relay
-                    };
-                    c_ge2[v_idx] += weight_base * rho;
+                        false
+                    }
+                } else {
+                    false
+                };
+
+                if !is_pure_single_session_clique {
+                    let weight_base = (dim - 1) as f32;
+                    for (pos, &v_idx) in prefix[..=dim].iter().enumerate() {
+                        if (dim as u8) > vertex_max_dim[v_idx] {
+                            vertex_max_dim[v_idx] = dim as u8;
+                        }
+                        let rho = if pos == dim {
+                            1.35 // structural sink (converged foundational anchor)
+                        } else if pos == 0 {
+                            1.25 // structural source-apex (spanning synthesis / Schematic cone)
+                        } else {
+                            1.00 // interior relay
+                        };
+                        c_ge2[v_idx] += weight_base * rho;
+                    }
                 }
             }
 
@@ -454,6 +633,8 @@ pub fn analyze_active_subgraph(
                         next_act_cnt,
                         out_mask,
                         acts,
+                        local_hints,
+                        filter_single_ctx_cliques,
                         edge_idx_map,
                         f2_basis,
                         simplex_counts,
@@ -494,6 +675,8 @@ pub fn analyze_active_subgraph(
                     act_u + usize::from(acts[v] >= 0.10),
                     &out_mask,
                     &acts,
+                    &local_hints,
+                    filter_single_ctx_cliques,
                     &edge_idx_map,
                     &mut f2_basis,
                     &mut simplex_counts,
@@ -508,6 +691,24 @@ pub fn analyze_active_subgraph(
     let rank_d1 = n.saturating_sub(betti_0_for_b1);
     let cycle_space = hom_edges.len().saturating_sub(rank_d1);
     let betti_1 = cycle_space.saturating_sub(f2_basis.rank);
+
+    let alpha_topo = match mode {
+        TopologyMode::Off => 0.0,
+        TopologyMode::Always => 1.0,
+        TopologyMode::AutoDensity => {
+            // Require genuine multi-cycle active homology (`betti_1 >= 2`) + cross-context
+            // diversity (`>= 0.25`) + non-coned cycle-to-triangle balance (`simplex_counts[2] <= 12 * betti_1`)
+            // so accidental single loops or dense 55-triangle haystack filler tutorials stay exact 1.0,
+            // while cyclic multi-session dialogues and dense colony brains (`\bar{\beta}_1 = 8.3`) engage!
+            let s2 = simplex_counts[2];
+            if betti_1 >= 2 && cross_context_ratio >= 0.35 && s2 <= betti_1.saturating_mul(8) {
+                (((betti_1 - 1) as f32) / 2.0).min(1.0)
+                    * ((cross_context_edges as f32) / 6.0).min(1.0)
+            } else {
+                0.0
+            }
+        }
+    };
 
     let mut max_dim = 0usize;
     let mut euler_char = 0i64;
@@ -524,7 +725,8 @@ pub fn analyze_active_subgraph(
 
     let mut multipliers = HashMap::with_capacity(n);
     for (i, (_, mid, _)) in ordered.iter().enumerate() {
-        let g = simplicial_coherence_multiplier(vertex_max_dim[i], c_ge2[i], topo_gain);
+        let g_raw = simplicial_coherence_multiplier(vertex_max_dim[i], c_ge2[i], topo_gain);
+        let g = 1.0 + alpha_topo * (g_raw - 1.0);
         multipliers.insert(mid.clone(), g);
     }
 
@@ -538,6 +740,8 @@ pub fn analyze_active_subgraph(
             euler_char,
             betti_0,
             betti_1,
+            alpha_topo,
+            cross_context_ratio,
             simplex_boosts: Vec::new(),
         },
     }

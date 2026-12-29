@@ -6595,7 +6595,10 @@ mod topo_t2_waking_simplicial_recall {
             mk_cfg(),
             jepa_off.clone(),
             l5_off.clone(),
-            TopoConfig::default(),
+            TopoConfig {
+                mode: cerebro::config::TopologyMode::Always,
+                ..TopoConfig::default()
+            },
         )
         .await
         .unwrap();
@@ -7738,5 +7741,115 @@ mod platonic_p3_audio_and_soma_columns {
         let x_back = bridge_tier.project_from_hub(&y_768);
         assert_eq!(y_768.len(), 128);
         assert_eq!(x_back.len(), 64);
+    }
+
+    #[tokio::test]
+    async fn d22_e1_e2_conversational_nano_recall_and_auto_density_topology_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let cortex = CerebroCortex::new_with_jepa_l5_and_topo(
+            Config {
+                db_path: dir.path().join("d22_e1_e2.db"),
+                embed_model: String::new(),
+                anthropic_key: None,
+            },
+            cerebro::config::JepaConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            cerebro::config::L5Config {
+                enabled: false,
+                ..Default::default()
+            },
+            cerebro::config::TopoConfig::default(), // `AutoDensity` default!
+        )
+        .await
+        .unwrap();
+        let scope = VisibilityScope::for_agent(AgentId("FORGE".into()));
+
+        // 1. Slice E1: Conversational multi-word Nano recall where not all query tokens exist in target memory,
+        //    plus an intra-session filler triangle (`session:99`) that has slightly lower salience (`0.68`)
+        //    than the concise answer (`0.72`) and must NOT be over-boosted in `AutoDensity` mode (`betti_1 == 0`)!
+        let ans = cortex
+            .remember(
+                "Melanie painted a glowing alpine sunrise over Lake Tahoe in October",
+                Some(MemoryType::Episodic),
+                Some(vec!["session:1".into()]),
+                Some(0.72),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let f0 = cortex
+            .remember(
+                "Filler turn zero mentioning Lake views and trail maps",
+                Some(MemoryType::Episodic),
+                Some(vec!["session:99".into()]),
+                Some(0.68),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let f1 = cortex
+            .remember(
+                "Filler turn one continuing trail chat inside verbose dump",
+                Some(MemoryType::Episodic),
+                Some(vec!["session:99".into()]),
+                Some(0.68),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+        let f2 = cortex
+            .remember(
+                "Filler turn two concluding single session triangle sink",
+                Some(MemoryType::Episodic),
+                Some(vec!["session:99".into()]),
+                Some(0.71),
+                scope.clone(),
+            )
+            .await
+            .unwrap();
+
+        for (u, v) in [(&f0.id, &f1.id), (&f1.id, &f2.id), (&f0.id, &f2.id)] {
+            cortex
+                .associate(
+                    u.clone(),
+                    v.clone(),
+                    cerebro::models::AssociativeLink::new(
+                        u.clone(),
+                        v.clone(),
+                        cerebro::types::LinkType::Temporal,
+                        0.78,
+                    ),
+                )
+                .await
+                .unwrap();
+        }
+
+        let (hits, trace) = cortex
+            .recall_traced(
+                "What did Melanie say she painted during her trip to Lake Tahoe?",
+                4,
+                scope,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !hits.is_empty(),
+            "Nano disjunction FTS5 recall must find answer"
+        );
+        assert_eq!(
+            hits[0].0.id, ans.id,
+            "exact phrase + entity answer must rank #1"
+        );
+        let topo = trace
+            .topology
+            .expect("AutoDensity still populates Lucida RecallTrace.topology telemetry");
+        assert_eq!(topo.betti_1, 0);
+        assert_eq!(topo.alpha_topo, 0.0);
+        assert!(
+            topo.simplex_boosts.is_empty(),
+            "contractible single-session filler triangle must receive zero g_topo boost in AutoDensity: {topo:?}"
+        );
     }
 }

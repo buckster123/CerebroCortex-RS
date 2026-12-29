@@ -36,7 +36,8 @@ use cerebro::activation::{
     retrievability, spread_events, spread_spin_glass_events, ApicalTuftContext, SpinGlassParams,
 };
 use cerebro::config::{
-    Config, JepaConfig, L5Config, TopoConfig, ACTR_NOISE, ACTR_RETRIEVAL_THRESHOLD, EMBEDDING_DIM,
+    Config, JepaConfig, L5Config, TopoConfig, TopologyMode, ACTR_NOISE, ACTR_RETRIEVAL_THRESHOLD,
+    EMBEDDING_DIM,
 };
 use cerebro::jepa::{
     bundle_episode, l2_normalize_checked, train_epochs, AssociativeJepaState, MicroJepaPredictor,
@@ -44,8 +45,10 @@ use cerebro::jepa::{
 };
 use cerebro::models::{AssociativeLink, MemoryNode};
 use cerebro::storage::graph::GraphStore;
-use cerebro::storage::vector::cosine;
-use cerebro::topology::analyze_active_subgraph;
+use cerebro::storage::vector::{build_fts5_disjunction_query, cosine};
+use cerebro::topology::{
+    analyze_active_subgraph, analyze_active_subgraph_with_mode, NodeContextHint,
+};
 use cerebro::types::{AgentId, LinkType, MemoryId, MemoryLayer, MemoryType, VisibilityScope};
 use cerebro::CerebroCortex;
 use cerebro_infer::BgeSmallEncoder;
@@ -782,12 +785,12 @@ fn build_fts5_or_query(raw_query: &str) -> Option<String> {
     )
 }
 
-fn query_sqlite_fts5_bm25(
+fn query_sqlite_fts5_with_expr(
     conn: &rusqlite::Connection,
-    raw_query: &str,
+    match_expr: Option<String>,
     limit: usize,
 ) -> Vec<(MemoryId, f32)> {
-    let Some(match_expr) = build_fts5_or_query(raw_query) else {
+    let Some(match_expr) = match_expr else {
         return Vec::new();
     };
     let mut stmt = match conn.prepare(
@@ -813,6 +816,30 @@ fn query_sqlite_fts5_bm25(
         out.push((MemoryId(r.0), norm_score));
     }
     out
+}
+
+fn build_legacy_fts5_and_query(raw_query: &str) -> Option<String> {
+    let q: String = raw_query
+        .split_whitespace()
+        .filter_map(|w| {
+            let clean = w.replace('\0', "");
+            if clean.is_empty() {
+                None
+            } else {
+                Some(format!("\"{}\"", clean.replace('"', "\"\"")))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!q.is_empty()).then_some(q)
+}
+
+fn query_sqlite_fts5_bm25(
+    conn: &rusqlite::Connection,
+    raw_query: &str,
+    limit: usize,
+) -> Vec<(MemoryId, f32)> {
+    query_sqlite_fts5_with_expr(conn, build_fts5_or_query(raw_query), limit)
 }
 
 // ---------------------------------------------------------------------------
@@ -1213,6 +1240,24 @@ impl IndexedHistorySnapshot {
         traj_ctx: Option<&[f32]>,
         top_k: usize,
     ) -> (Vec<(MemoryId, f32)>, Option<(usize, usize, usize, usize)>) {
+        let mode = if spec.use_flag_topology {
+            TopologyMode::Always
+        } else {
+            TopologyMode::Off
+        };
+        self.rank_ablation_with_topo_mode(spec, mode, qv, bm25_hits, traj_ctx, top_k)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn rank_ablation_with_topo_mode(
+        &self,
+        spec: AblationSpec,
+        topo_mode: TopologyMode,
+        qv: &[f32],
+        bm25_hits: &[(MemoryId, f32)],
+        traj_ctx: Option<&[f32]>,
+        top_k: usize,
+    ) -> (Vec<(MemoryId, f32)>, Option<(usize, usize, usize, usize)>) {
         // Pure BM25 Nano arm
         if !spec.use_vec && spec.use_bm25 {
             let mut res = bm25_hits.to_vec();
@@ -1367,28 +1412,43 @@ impl IndexedHistorySnapshot {
         }
 
         // 4. Topology analysis (`g_topo` + Betti summary)
-        let (topo_mults, topo_stats) = if spec.use_flag_topology
-            && !active_nodes_for_topo.is_empty()
-        {
-            let mut dedup_v: HashMap<NodeIndex, f32> = HashMap::new();
-            for (idx, sc) in active_nodes_for_topo {
-                let e = dedup_v.entry(idx).or_insert(0.0);
-                if sc > *e {
-                    *e = sc;
+        let (topo_mults, topo_stats) =
+            if topo_mode != TopologyMode::Off && !active_nodes_for_topo.is_empty() {
+                let mut dedup_v: HashMap<NodeIndex, f32> = HashMap::new();
+                for (idx, sc) in active_nodes_for_topo {
+                    let e = dedup_v.entry(idx).or_insert(0.0);
+                    if sc > *e {
+                        *e = sc;
+                    }
                 }
-            }
-            let verts: Vec<(NodeIndex, f32)> = dedup_v.into_iter().collect();
-            let analysis = analyze_active_subgraph(&self.graph.graph, &verts, self.eval_now, 0.15);
-            let st = (
-                analysis.summary.betti_0,
-                analysis.summary.betti_1,
-                analysis.summary.simplex_counts[2],
-                analysis.summary.simplex_counts[3],
-            );
-            (Some(analysis.multipliers), Some(st))
-        } else {
-            (None, None)
-        };
+                let verts: Vec<(NodeIndex, f32)> = dedup_v.into_iter().collect();
+                let analysis = if topo_mode == TopologyMode::Always {
+                    analyze_active_subgraph(&self.graph.graph, &verts, self.eval_now, 0.15)
+                } else {
+                    let hints: HashMap<MemoryId, NodeContextHint> = self
+                        .episode_of_mem
+                        .iter()
+                        .map(|(mid, &ep)| (mid.clone(), NodeContextHint::from_explicit_index(ep)))
+                        .collect();
+                    analyze_active_subgraph_with_mode(
+                        &self.graph.graph,
+                        &verts,
+                        Some(&hints),
+                        self.eval_now,
+                        0.15,
+                        topo_mode,
+                    )
+                };
+                let st = (
+                    analysis.summary.betti_0,
+                    analysis.summary.betti_1,
+                    analysis.summary.simplex_counts[2],
+                    analysis.summary.simplex_counts[3],
+                );
+                (Some(analysis.multipliers), Some(st))
+            } else {
+                (None, None)
+            };
 
         // 5. Layer-5 Apical Tuft context (`traj_ctx` + `TemporalNext` JEPA lookahead)
         let apical_tuft = if spec.use_l5_apical {
@@ -2267,6 +2327,7 @@ fn rss_mib() -> f64 {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let d22_verify_only = std::env::args().any(|a| a == "--d22-verify");
     let t_global = Instant::now();
     println!("=== STUDY-S2: Exp A & Exp B Public Memory Benchmarks (LoCoMo + LongMemEval-S) ===");
     verify_self_tests();
@@ -2423,6 +2484,19 @@ async fn main() -> Result<()> {
         "  [LoCoMo] BGE cache ready (newly_encoded={}, elapsed={:.2}s)",
         locomo_newly_encoded, locomo_embed_sec
     );
+
+    if d22_verify_only {
+        return run_d22_e1_e2_verification(
+            &locomo,
+            &locomo_prepared_turns,
+            &locomo_max_dates,
+            &locomo_cache,
+            &lme,
+            &bge,
+            &cache_dir,
+            t_global,
+        );
+    }
 
     // Measure honest NVMe WAL production `CerebroCortex` index construction cost across all 10 LoCoMo conversations
     // AND evaluate `cerebro_waking_default_api` (`cortex.recall_readonly_with_embedding`) directly!
@@ -3260,4 +3334,413 @@ fn format_lme_exchange(session_date: &str, slice: &[LmeTurn]) -> String {
         }
     }
     out
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn run_d22_e1_e2_verification(
+    locomo: &[LoCoMoConv],
+    locomo_prepared_turns: &[Vec<(RawTurnInput, (u32, u32), usize)>],
+    locomo_max_dates: &[DateTime<Utc>],
+    locomo_cache: &DiskEmbedCache,
+    lme: &[LmeItem],
+    bge: &BgeSmallEncoder,
+    cache_dir: &Path,
+    t_global: Instant,
+) -> Result<()> {
+    println!("\n=== D22 Slices E1 & E2 Before/After Verification (LoCoMo + LongMemEval-S) ===");
+    let eval_now = Utc::now();
+    let full_spec = EXP_AB_ARMS
+        .iter()
+        .copied()
+        .find(|s| s.name == "A8_cerebro_full_manifold")
+        .unwrap();
+    let nano_spec = EXP_AB_ARMS
+        .iter()
+        .copied()
+        .find(|s| s.name == "bm25_fts5_nano")
+        .unwrap();
+
+    let mut loc_arms: BTreeMap<String, Vec<QueryIRScore>> = BTreeMap::new();
+    for (c_idx, conv) in locomo.iter().enumerate() {
+        let turns_meta = &locomo_prepared_turns[c_idx];
+        let raw_turns: Vec<RawTurnInput> = turns_meta
+            .iter()
+            .map(|(rt, _, _)| RawTurnInput {
+                ext_key: rt.ext_key.clone(),
+                session_idx: rt.session_idx,
+                timestamp: rt.timestamp,
+                content: rt.content.clone(),
+                speaker_or_role: rt.speaker_or_role.clone(),
+            })
+            .collect();
+        let mut dia_by_id = HashMap::new();
+        let mut tok_by_id = HashMap::new();
+        let mut valid_dia_set = HashSet::new();
+        for (rt, pair, toks) in turns_meta {
+            dia_by_id.insert(MemoryId(rt.ext_key.clone()), *pair);
+            tok_by_id.insert(MemoryId(rt.ext_key.clone()), *toks);
+            valid_dia_set.insert(*pair);
+        }
+
+        let mem_conn = rusqlite::Connection::open_in_memory()?;
+        let snap = build_snapshot_with_fts_and_jepa(
+            &mem_conn,
+            &raw_turns,
+            locomo_cache,
+            eval_now,
+            locomo_max_dates[c_idx],
+        )?;
+        let mut prev_q_vecs: Vec<Vec<f32>> = Vec::new();
+
+        for qa in &conv.qa {
+            let qv = locomo_cache.get(&qa.question);
+            let traj_ctx: Option<Vec<f32>> = if prev_q_vecs.is_empty() {
+                None
+            } else {
+                let mut mean = vec![0.0f32; EMBEDDING_DIM];
+                let start = prev_q_vecs.len().saturating_sub(3);
+                for pv in &prev_q_vecs[start..] {
+                    for d in 0..EMBEDDING_DIM {
+                        mean[d] += pv[d];
+                    }
+                }
+                l2_normalize_checked(&mean)
+            };
+            prev_q_vecs.push(qv.to_vec());
+            if qa.category > 4 {
+                continue;
+            }
+            let gold_pairs: HashSet<(u32, u32)> = qa
+                .evidence
+                .iter()
+                .flat_map(|e| extract_canonical_dia_pairs(e))
+                .filter(|p| valid_dia_set.contains(p))
+                .collect();
+
+            let t0 = Instant::now();
+            let hits_and = query_sqlite_fts5_with_expr(
+                &mem_conn,
+                build_legacy_fts5_and_query(&qa.question),
+                60,
+            );
+            let us_and = t0.elapsed().as_secs_f64() * 1e6;
+
+            let t0 = Instant::now();
+            let hits_v12_or = query_sqlite_fts5_bm25(&mem_conn, &qa.question, 60);
+            let us_or = t0.elapsed().as_secs_f64() * 1e6;
+
+            let t0 = Instant::now();
+            let hits_d22 = query_sqlite_fts5_with_expr(
+                &mem_conn,
+                build_fts5_disjunction_query(&qa.question),
+                60,
+            );
+            let us_d22 = t0.elapsed().as_secs_f64() * 1e6;
+
+            for (name, hits, us) in [
+                ("E1_nano_fts5_v1_2_legacy_and", &hits_and, us_and),
+                ("E1_nano_fts5_study_unigram_or", &hits_v12_or, us_or),
+                ("E1_nano_fts5_v1_3_d22_disjunction", &hits_d22, us_d22),
+            ] {
+                let (ranked, _) = snap.rank_ablation_with_topo_mode(
+                    nano_spec,
+                    TopologyMode::Off,
+                    qv,
+                    hits,
+                    None,
+                    25,
+                );
+                loc_arms
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(score_locomo_ir(
+                        &ranked,
+                        &dia_by_id,
+                        &tok_by_id,
+                        &gold_pairs,
+                        2000,
+                        us,
+                    ));
+            }
+
+            for (name, mode, hits, b_us) in [
+                (
+                    "E2_manifold_v1_2_topo_always",
+                    TopologyMode::Always,
+                    &hits_v12_or,
+                    us_or,
+                ),
+                (
+                    "E2_manifold_topo_off",
+                    TopologyMode::Off,
+                    &hits_v12_or,
+                    us_or,
+                ),
+                (
+                    "E2_manifold_topo_auto_density_only",
+                    TopologyMode::AutoDensity,
+                    &hits_v12_or,
+                    us_or,
+                ),
+                (
+                    "D22_manifold_v1_3_e1_plus_e2",
+                    TopologyMode::AutoDensity,
+                    &hits_d22,
+                    us_d22,
+                ),
+            ] {
+                let t1 = Instant::now();
+                let (ranked, _) = snap.rank_ablation_with_topo_mode(
+                    full_spec,
+                    mode,
+                    qv,
+                    hits,
+                    traj_ctx.as_deref(),
+                    25,
+                );
+                let tot_us = b_us + t1.elapsed().as_secs_f64() * 1e6;
+                loc_arms
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(score_locomo_ir(
+                        &ranked,
+                        &dia_by_id,
+                        &tok_by_id,
+                        &gold_pairs,
+                        2000,
+                        tot_us,
+                    ));
+            }
+        }
+    }
+
+    // Load LongMemEval-S BGE cache
+    let mut lme_all_texts: Vec<String> = Vec::with_capacity(110_000);
+    for item in lme {
+        lme_all_texts.push(item.question.clone());
+        for (dt, sess) in item.haystack_dates.iter().zip(&item.haystack_sessions) {
+            for r_idx in (0..sess.len()).step_by(2) {
+                let end = (r_idx + 2).min(sess.len());
+                lme_all_texts.push(format_lme_exchange(dt, &sess[r_idx..end]));
+            }
+        }
+    }
+    let (lme_cache, _, _) = DiskEmbedCache::load_or_compute(
+        &cache_dir.join("lme_exchanges_bge384.bin"),
+        bge,
+        &lme_all_texts,
+        "LongMemEval-BGE",
+    )?;
+    drop(lme_all_texts);
+
+    let mut lme_arms: BTreeMap<String, Vec<QueryIRScore>> = BTreeMap::new();
+    for item in lme {
+        if item.question_id.ends_with("_abs") {
+            continue;
+        }
+        let q_dt = parse_lme_datetime(&item.question_date)?;
+        let mut raw_turns = Vec::new();
+        let mut session_by_id = HashMap::new();
+        let mut has_ans_by_id = HashMap::new();
+        let mut tok_by_id = HashMap::new();
+        let mut total_gold_exchanges = 0usize;
+
+        for (s_i, ((dt_str, sid), sess)) in item
+            .haystack_dates
+            .iter()
+            .zip(&item.haystack_session_ids)
+            .zip(&item.haystack_sessions)
+            .enumerate()
+        {
+            let s_dt = parse_lme_datetime(dt_str)?;
+            for (ex_k, r_idx) in (0..sess.len()).step_by(2).enumerate() {
+                let end = (r_idx + 2).min(sess.len());
+                let slice = &sess[r_idx..end];
+                let body = format_lme_exchange(dt_str, slice);
+                let has_ans = slice.iter().any(|t| t.has_answer.unwrap_or(false));
+                if has_ans {
+                    total_gold_exchanges += 1;
+                }
+                let ext_key = format!("ex_{s_i}_{ex_k}");
+                let mid = MemoryId(ext_key.clone());
+                let est_tok = (body.len() / 4).clamp(16, 1200);
+                session_by_id.insert(mid.clone(), sid.clone());
+                has_ans_by_id.insert(mid.clone(), has_ans);
+                tok_by_id.insert(mid, est_tok);
+                raw_turns.push(RawTurnInput {
+                    ext_key,
+                    session_idx: s_i,
+                    timestamp: s_dt + Duration::seconds((ex_k as i64) * 45),
+                    content: body,
+                    speaker_or_role: "exchange".to_string(),
+                });
+            }
+        }
+
+        let mem_conn = rusqlite::Connection::open_in_memory()?;
+        let snap =
+            build_snapshot_with_fts_and_jepa(&mem_conn, &raw_turns, &lme_cache, eval_now, q_dt)?;
+        let qv = lme_cache.get(&item.question);
+        let traj_ctx = if raw_turns.len() >= 3 {
+            let mut m = vec![0.0f32; EMBEDDING_DIM];
+            for rt in &raw_turns[raw_turns.len() - 3..] {
+                let e = &snap.embs[&MemoryId(rt.ext_key.clone())];
+                for d in 0..EMBEDDING_DIM {
+                    m[d] += e[d];
+                }
+            }
+            l2_normalize_checked(&m)
+        } else {
+            None
+        };
+        let gold_sessions: HashSet<String> = item.answer_session_ids.iter().cloned().collect();
+
+        let t0 = Instant::now();
+        let hits_and =
+            query_sqlite_fts5_with_expr(&mem_conn, build_legacy_fts5_and_query(&item.question), 60);
+        let us_and = t0.elapsed().as_secs_f64() * 1e6;
+
+        let t0 = Instant::now();
+        let hits_v12_or = query_sqlite_fts5_bm25(&mem_conn, &item.question, 60);
+        let us_or = t0.elapsed().as_secs_f64() * 1e6;
+
+        let t0 = Instant::now();
+        let hits_d22 = query_sqlite_fts5_with_expr(
+            &mem_conn,
+            build_fts5_disjunction_query(&item.question),
+            60,
+        );
+        let us_d22 = t0.elapsed().as_secs_f64() * 1e6;
+
+        for (name, hits, us) in [
+            ("E1_nano_fts5_v1_2_legacy_and", &hits_and, us_and),
+            ("E1_nano_fts5_study_unigram_or", &hits_v12_or, us_or),
+            ("E1_nano_fts5_v1_3_d22_disjunction", &hits_d22, us_d22),
+        ] {
+            let (ranked, _) =
+                snap.rank_ablation_with_topo_mode(nano_spec, TopologyMode::Off, qv, hits, None, 25);
+            lme_arms
+                .entry(name.to_string())
+                .or_default()
+                .push(score_lme_ir(
+                    &ranked,
+                    &session_by_id,
+                    &has_ans_by_id,
+                    &tok_by_id,
+                    total_gold_exchanges,
+                    &gold_sessions,
+                    2500,
+                    us,
+                ));
+        }
+
+        for (name, mode, hits, b_us) in [
+            (
+                "E2_manifold_v1_2_topo_always",
+                TopologyMode::Always,
+                &hits_v12_or,
+                us_or,
+            ),
+            (
+                "E2_manifold_topo_off",
+                TopologyMode::Off,
+                &hits_v12_or,
+                us_or,
+            ),
+            (
+                "E2_manifold_topo_auto_density_only",
+                TopologyMode::AutoDensity,
+                &hits_v12_or,
+                us_or,
+            ),
+            (
+                "D22_manifold_v1_3_e1_plus_e2",
+                TopologyMode::AutoDensity,
+                &hits_d22,
+                us_d22,
+            ),
+        ] {
+            let t1 = Instant::now();
+            let (ranked, _) = snap.rank_ablation_with_topo_mode(
+                full_spec,
+                mode,
+                qv,
+                hits,
+                traj_ctx.as_deref(),
+                25,
+            );
+            let tot_us = b_us + t1.elapsed().as_secs_f64() * 1e6;
+            lme_arms
+                .entry(name.to_string())
+                .or_default()
+                .push(score_lme_ir(
+                    &ranked,
+                    &session_by_id,
+                    &has_ans_by_id,
+                    &tok_by_id,
+                    total_gold_exchanges,
+                    &gold_sessions,
+                    2500,
+                    tot_us,
+                ));
+        }
+    }
+
+    let summarize = |v: &[QueryIRScore]| -> Value {
+        let n = v.len().max(1) as f64;
+        json!({
+            "n": v.len(),
+            "recall_at_5": v.iter().map(|x| x.recall_at_5).sum::<f64>() / n,
+            "recall_at_10": v.iter().map(|x| x.recall_at_10).sum::<f64>() / n,
+            "ndcg_at_5": v.iter().map(|x| x.ndcg_at_5).sum::<f64>() / n,
+            "session_recall_at_5": v.iter().map(|x| x.session_recall_at_5).sum::<f64>() / n,
+            "budget_recall": v.iter().map(|x| x.budget_recall).sum::<f64>() / n,
+            "mean_latency_us": v.iter().map(|x| x.latency_us).sum::<f64>() / n,
+        })
+    };
+
+    let mut loc_json = serde_json::Map::new();
+    println!("\n--- D22 LoCoMo (N=1,540) Before/After ---");
+    for (k, v) in &loc_arms {
+        let s = summarize(v);
+        println!(
+            "  {:36} | R@5={:6.2}% | nDCG@5={:6.2}% | SessR@5={:6.2}% | {:6.1} us",
+            k,
+            s["recall_at_5"].as_f64().unwrap() * 100.0,
+            s["ndcg_at_5"].as_f64().unwrap() * 100.0,
+            s["session_recall_at_5"].as_f64().unwrap() * 100.0,
+            s["mean_latency_us"].as_f64().unwrap(),
+        );
+        loc_json.insert(k.clone(), s);
+    }
+
+    let mut lme_json = serde_json::Map::new();
+    println!("\n--- D22 LongMemEval-S (N=470 Answerable) Before/After ---");
+    for (k, v) in &lme_arms {
+        let s = summarize(v);
+        println!(
+            "  {:36} | TurnR@5={:6.2}% | nDCG@5={:6.2}% | SessR@5={:6.2}% | {:6.1} us",
+            k,
+            s["recall_at_5"].as_f64().unwrap() * 100.0,
+            s["ndcg_at_5"].as_f64().unwrap() * 100.0,
+            s["session_recall_at_5"].as_f64().unwrap() * 100.0,
+            s["mean_latency_us"].as_f64().unwrap(),
+        );
+        lme_json.insert(k.clone(), s);
+    }
+
+    let payload = json!({
+        "experiment": "D22 Slices E1 & E2 Closure Verification (FTS5 Phrase+Unigram Disjunction & AutoDensity Homology Gate)",
+        "locomo_1540": loc_json,
+        "longmemeval_s_470": lme_json,
+        "wall_sec": t_global.elapsed().as_secs_f64(),
+    });
+    let out_p = PathBuf::from("/fast/study-datasets/exp_d22_e1_e2_closure.json");
+    std::fs::write(&out_p, serde_json::to_string_pretty(&payload)? + "\n")?;
+    println!(
+        "\n  -> Saved {} ({:.1}s)",
+        out_p.display(),
+        t_global.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
