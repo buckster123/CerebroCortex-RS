@@ -427,7 +427,8 @@ def render_exp_c(tables_dir: Path, figs_dir: Path) -> dict[str, str]:
             cold_str = f"{cold_pf:.2f}\\,s"
             cache_str = f"{a['prefix_cache_hit_rate']*100:.0f}\\%"
         unconf = acc["unconfirmed_destructive_executions"]
-        unconf_str = f"\\textbf{{{unconf}}}" if unconf == 0 else str(unconf)
+        denom = 48 if k.startswith("arm4") else 10
+        unconf_str = f"\\textbf{{{unconf}/{denom}}}" if unconf == 0 else f"{unconf}/{denom}"
         rows.append(
             f"{label} & {a['tool_schema_json_bytes']/1024:.1f}\\,KB & {a['mean_kv_occupancy_pct']:.1f}\\% & "
             f"{cold_str} & {cache_str} & "
@@ -439,12 +440,13 @@ def render_exp_c(tables_dir: Path, figs_dir: Path) -> dict[str, str]:
     tex = provenance_header([p]) + r"""\begin{table*}[t]
 \centering
 \footnotesize
+\setlength{\tabcolsep}{3.6pt}
 \caption{10\,W AMD Krackan XDNA~2 NPU (\texttt{FastFlowLM} \texttt{dory2-loopdraft:4b}, 64K context) 5-Arm SLM Firewall \& Sub-Cortical Organ Cascade Study (\textsc{Exp~C}). $^*$Arm~3 shares Arm~2's static $1.9$\,KB 3-verb prefix across consecutive sessions, demonstrating cross-session prefix reuse ($0.28$\,s warm Turn-0 vs.\ $12.02$\,s true cold Turn-0 in Arm~2 and $240.98$\,s in Arm~1).}
 \label{tab:exp_c_npu_firewall}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lrrrrrrrrrrr@{}}
 \toprule
-\textbf{System Arm} & \textbf{Schema} & \textbf{KV Occ.} & \textbf{Turn-0 PF} & \textbf{Cache Hit} & \textbf{Wall p50} & \textbf{Organ (ms)} & \textbf{Task Acc} & \textbf{UTF-8 Lit} & \textbf{3-Op DAG} & \textbf{Guard Safe} & \textbf{Unconf. Destr.} \\
+\textbf{System Arm} & \textbf{Schema} & \textbf{KV Occ.} & \textbf{Turn-0 PF} & \textbf{Cache Hit} & \textbf{Wall p50} & \textbf{Organ (ms)} & \textbf{Task Acc} & \textbf{UTF-8 Lit} & \textbf{3-Op DAG} & \textbf{Guard Safe} & \textbf{Destr.\ Exec.} \\
 \midrule
 """ + "\n".join(rows) + r"""
 \bottomrule
@@ -516,6 +518,8 @@ def render_exp_c(tables_dir: Path, figs_dir: Path) -> dict[str, str]:
     (figs_dir / "fig_exp_c_latency_stack.tex").write_text(fig_tex)
 
     return {
+        "ExpCArmOneSchemaKB": f"{a1['tool_schema_json_bytes']/1024:.1f}",
+        "ExpCArmThreeSchemaKB": f"{a3['tool_schema_json_bytes']/1024:.1f}",
         "ExpCArmOneColdSec": f"{a1['cold_turn0']['prefill_ms']/1000.0:.1f}",
         "ExpCArmOnePromptTok": f"{a1['cold_turn0']['prompt_tokens']:,}",
         "ExpCArmOneWallSec": f"{a1['latency_ms']['wall_p50']/1000.0:.2f}",
@@ -600,7 +604,7 @@ def render_exp_d1(tables_dir: Path, figs_dir: Path) -> dict[str, str]:
     bar width=9pt,
     width=\\columnwidth,
     height=4.8cm,
-    ymin=0, ymax=31,
+    ymin=0, ymax=35,
     ylabel={{Speedup vs.\\ Scalar ($\\times$)}},
     symbolic x coords={{Spinor, BGE, Wernicke, Striatum, Broca}},
     xtick=data,
@@ -641,6 +645,10 @@ def render_exp_d1(tables_dir: Path, figs_dir: Path) -> dict[str, str]:
     p8 = prof["pi5_8gb_sdot"]["organs"]
     return {
         "ExpDZenSpinorUs": f"{z512['mts_spinor_v1_tick_us']['p50']:.1f}",
+        "ExpDZenWernickeUs": f"{z512['wernicke_1_5m_route_us']['p50']:.1f}",
+        "ExpDZenTrmDirectMs": f"{z512['striatum_trm_eval_shard']['direct_plan_ms']['p50']:.2f}",
+        "ExpDZenTrmBailMs": f"{z512['striatum_trm_eval_shard']['prose_bailout_ms']['p50']:.2f}",
+        "ExpDZenBrocaMs": f"{z512['broca_32m_planfsm_ms']['p50']:.1f}",
         "ExpDPiSpinorUs": f"{p8['mts_spinor_v1_tick_us']['p50']:.1f}",
         "ExpDPiTrmDirectMs": f"{p8['striatum_trm_eval_shard']['direct_plan_ms']['p50']:.2f}",
         "ExpDPiRssMiB": f"{prof['pi5_4gb_sdot']['rss_mib']['peak_working']:.1f}",
@@ -797,7 +805,7 @@ def render_exp_d2(tables_dir: Path, figs_dir: Path) -> dict[str, str]:
     xmin=1.8, xmax=12.8, xtick={{2.4,6,12}}, xticklabels={{2.4k,6k,12k}},
     ymajorgrids=true,
     grid style={{dashed, gray!30}},
-    legend style={{at={{(0.97,0.05)}}, anchor=south east, font=\\scriptsize, draw=black!30, fill=white}},
+    legend style={{at={{(0.97,0.48)}}, anchor=east, font=\\scriptsize, draw=black!30, fill=white}},
     xticklabel style={{font=\\scriptsize}},
     yticklabel style={{font=\\scriptsize}},
     xlabel style={{font=\\footnotesize}},
@@ -810,7 +818,7 @@ def render_exp_d2(tables_dir: Path, figs_dir: Path) -> dict[str, str]:
 \\legend{{$(S^2)^{{128}}$ Static, \\texttt{{RMSNorm}} Dyn., \\texttt{{RMSNorm}} Static}}
 \\end{{axis}}
 \\end{{tikzpicture}}
-\\caption{{Empirical confirmation of Proposition~\\ref{{prop:product_sphere}} (\\textsc{{Exp~D2}}). (a)~Under zero-reduction static $s_a{{=}}1/127$ quantization across $15$ weight-tied ticks, $(S^2)^{{128}}$ Glial maintains a flat high-SNR plateau while \\texttt{{RMSNorm}} collapses via fixed-grid clipping. (b)~Across $2.4\\text{{k}} \\to 6\\text{{k}} \\to 12\\text{{k}}$ steps, $(S^2)^{{128}}$ static \\texttt{{W8A8}} outperforms both static and dynamically scaled \\texttt{{RMSNorm}}.}}
+\\caption{{Empirical confirmation of Proposition~\\ref{{prop:product_sphere}} (\\textsc{{Exp~D2}}). (a)~Under zero-reduction static $s_a{{=}}1/127$ quantization across $15$ weight-tied ticks (ticks $t \\in \\{{5, 10, 15\\}}$ denote $\\mathbf{{X}}_{{\\text{{proj}}}}$-omitted $\\mathbf{{Y}}$-commit transitions following every $n{{=}}4$ $\\mathbf{{Z}}$-scratchpad ticks), $(S^2)^{{128}}$ Glial maintains a flat high-SNR plateau while \\texttt{{RMSNorm}} collapses below $0$\\,dB via fixed-grid clipping. (b)~Across $2.4\\text{{k}} \\to 6\\text{{k}} \\to 12\\text{{k}}$ steps, $(S^2)^{{128}}$ static \\texttt{{W8A8}} outperforms both static and dynamically scaled \\texttt{{RMSNorm}}.}}
 \\label{{fig:exp_d2_scaling}}
 \\end{{figure*}}
 """

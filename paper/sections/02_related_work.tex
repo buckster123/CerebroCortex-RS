@@ -8,7 +8,7 @@ Table~\ref{tab:systems_compare} contrasts \textsc{CerebroCortex-RS} against repr
 \small
 \caption{Architectural comparison of persistent agentic memory systems and edge recursive reasoners. \textsc{CerebroCortex-RS} eliminates waking ingestion LLM calls and external database daemons while bounding recursive \texttt{W8A8} states on $(S^2)^C$ without runtime activation reductions.}
 \label{tab:systems_compare}
-\setlength{\tabcolsep}{4.5pt}
+\setlength{\tabcolsep}{5.6pt}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lcccccc@{}}
 \toprule
@@ -22,7 +22,7 @@ Table~\ref{tab:systems_compare} contrasts \textsc{CerebroCortex-RS} against repr
 \textsc{HippoRAG~2}~\cite{gutierrez2025hipporag2} & OpenIE LLM pass & RAG pipeline & Python + KG/GPU & Text & Synonym KG + PPR & None ($\sim 9.9$\,GB index VRAM) \\
 \textsc{Edge-TRM}~\cite{jolicoeur2025trm,ingolfsson2026quantizing,jim2026survives} & N/A (solver) & Fixed grid & PyTorch / MCU C & Grid tokens & Iterative latent edit & Dynamic \texttt{MX} / per-ch \texttt{INT4/8} \\
 \midrule
-\textbf{\textsc{CerebroCortex-RS} (Ours)} & \textbf{$\mathbf{0}$ (waking)} & \textbf{$\mathbf{1.8}$\,KB ($3$-verb)} & \textbf{$13$\,MiB Rust + SQLite} & \textbf{Text, Vis, Aud, Soma} & \textbf{$\tilde{S}^{383}$ spin-glass + $SO(4)$} & \textbf{Static $s_a{=}\frac{1}{127}$ $(S^2)^C$ \texttt{W8A8} SIMD} \\
+\textbf{\textsc{CerebroCortex-RS} (Ours)} & \textbf{$\mathbf{0}$ (waking)} & \textbf{\ExpCArmThreeSchemaKB{}\,KB ($3$-verb)} & \textbf{$13$\,MiB Rust + SQLite} & \textbf{Text, Vis, Aud, Soma} & \textbf{$\tilde{S}^{383}$ spin-glass + $SO(4)$} & \textbf{Static $s_a{=}\frac{1}{127}$ $(S^2)^C$ \texttt{W8A8} SIMD} \\
 \bottomrule
 \end{tabular}%
 }
