@@ -7,7 +7,7 @@
 //! `256d` `mts-jepa-v1` teacher embeddings aligned directly to `Q_soma_jepa_256_to_bge_small_384.cjep`.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -16,6 +16,22 @@ use cerebro_infer::{
     MTS_SPINOR_F_MAX, MTS_SPINOR_OUT_DIM, MTS_WINDOW_LEN,
 };
 use safetensors::{serialize, tensor::TensorView, Dtype};
+use serde::Deserialize;
+
+/// Strict 24-episode unseen holdout (`6` per regime out of `120` in `/fast/study-datasets/mujoco_exp_e_120`),
+/// containing ALL 16 `selected_indices` evaluated in `study_exp_e_omnimodal_somatic.rs` (`D22` Slice `E4`).
+const EXP_E_HOLDOUT_24: [usize; 24] = [
+    0, 7, 12, 15, 22, 27, // 6 nominal
+    30, 38, 42, 45, 52, 57, // 6 asymmetric_shove
+    60, 68, 72, 75, 82, 87, // 6 knee_stall
+    90, 98, 102, 105, 112, 117, // 6 sustained_overload
+];
+
+#[derive(Debug, Deserialize)]
+struct MujocoManifestEntry {
+    file: String,
+    is_anomaly: bool,
+}
 
 const CANONICAL_SYSMON: [&str; 12] = [
     "cpu_load",
@@ -43,7 +59,7 @@ impl Lcg {
     }
 }
 
-fn generate_synthetic_window(rng: &mut Lcg, idx: usize) -> MtsWindow {
+fn generate_synthetic_window(rng: &mut Lcg, idx: usize) -> (MtsWindow, bool) {
     let regime = idx % 4;
     match regime {
         0 => {
@@ -51,6 +67,7 @@ fn generate_synthetic_window(rng: &mut Lcg, idx: usize) -> MtsWindow {
             let n_ch = 6 + (idx % 7);
             let freq = rng.uniform(0.08, 0.35);
             let burst_t = if idx % 3 == 0 { 42 } else { 999 };
+            let is_nom = burst_t > MTS_WINDOW_LEN;
             let burst_amp = rng.uniform(1.8, 4.5);
             let mut channels = Vec::with_capacity(n_ch);
             for (c, &cname) in CANONICAL_SYSMON.iter().take(n_ch).enumerate() {
@@ -69,7 +86,10 @@ fn generate_synthetic_window(rng: &mut Lcg, idx: usize) -> MtsWindow {
                 }
                 channels.push((cname.to_string(), s));
             }
-            MtsWindow::from_channels(Some("synth-sysmon".into()), channels).unwrap()
+            (
+                MtsWindow::from_channels(Some("synth-sysmon".into()), channels).unwrap(),
+                is_nom,
+            )
         }
         1 => {
             // Coupled 8D Lorenz-96 chaotic somatic dynamics (`dx_i/dt = (x_{i+1} - x_{i-2})*x_{i-1} - x_i + F`)
@@ -114,13 +134,17 @@ fn generate_synthetic_window(rng: &mut Lcg, idx: usize) -> MtsWindow {
                 .enumerate()
                 .map(|(i, s)| (format!("lorenz96_state_{i}"), s))
                 .collect();
-            MtsWindow::from_channels(Some("synth-lorenz".into()), channels).unwrap()
+            (
+                MtsWindow::from_channels(Some("synth-lorenz".into()), channels).unwrap(),
+                false,
+            )
         }
         2 => {
             // Robotics / MuJoCo-style 16..28 joint IMU & torque telemetry
             let n_ch = 14 + (idx % 14);
             let gait_w = rng.uniform(0.18, 0.45);
             let stumble_t = if idx % 2 == 0 { 46 } else { 999 };
+            let is_nom = stumble_t > MTS_WINDOW_LEN;
             let mut channels = Vec::with_capacity(n_ch);
             for j in 0..n_ch {
                 let phase = (j as f32) * 0.55 + rng.uniform(-0.2, 0.2);
@@ -138,7 +162,10 @@ fn generate_synthetic_window(rng: &mut Lcg, idx: usize) -> MtsWindow {
                 }
                 channels.push((format!("bdx_joint_{j:02}_vel"), s));
             }
-            MtsWindow::from_channels(Some("synth-bdx".into()), channels).unwrap()
+            (
+                MtsWindow::from_channels(Some("synth-bdx".into()), channels).unwrap(),
+                is_nom,
+            )
         }
         _ => {
             // Gradual thermal / memory leak ramp + multi-harmonic oscillation (`10` channels)
@@ -162,9 +189,37 @@ fn generate_synthetic_window(rng: &mut Lcg, idx: usize) -> MtsWindow {
                 };
                 channels.push((name, s));
             }
-            MtsWindow::from_channels(Some("synth-drift".into()), channels).unwrap()
+            (
+                MtsWindow::from_channels(Some("synth-drift".into()), channels).unwrap(),
+                true,
+            )
         }
     }
+}
+
+fn perturb_training_window(win: &MtsWindow, rng: &mut Lcg, rep_idx: usize) -> MtsWindow {
+    if rep_idx == 0 {
+        return win.clone();
+    }
+    let shift = ((rep_idx * 3 + (rng.uniform(0.0, 7.0) as usize)) % 9) as isize - 4;
+    let global_gain = rng.uniform(0.88, 1.12);
+    let mut new_channels = Vec::with_capacity(win.channels.len());
+    for (name, series) in &win.channels {
+        let len = series.len().max(1);
+        let mean = series.iter().sum::<f32>() / (len as f32);
+        let var = series.iter().map(|&x| (x - mean) * (x - mean)).sum::<f32>() / (len as f32);
+        let std = var.sqrt().max(1e-4);
+        let ch_gain = global_gain * rng.uniform(0.92, 1.08);
+        let ch_offset = rng.next_f32() * 0.05 * std;
+        let mut out = Vec::with_capacity(len);
+        for t in 0..len {
+            let src_t = (t as isize + shift).clamp(0, (len - 1) as isize) as usize;
+            let dither = rng.next_f32() * 0.035 * std;
+            out.push(mean + (series[src_t] - mean) * ch_gain + ch_offset + dither);
+        }
+        new_channels.push((name.clone(), out));
+    }
+    MtsWindow::from_channels(win.node_id.clone(), new_channels).unwrap()
 }
 
 fn window_to_f64_frames(
@@ -194,18 +249,25 @@ fn window_to_f64_frames(
 }
 
 fn main() {
+    let fault_aug = std::env::args().any(|a| a == "--fault-augmented");
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let teacher_path =
         PathBuf::from(&home).join(".cache/cerebro-models/mts-jepa-v1/model.q8.safetensors");
     let mujoco_dir = PathBuf::from("/fast/mujoco-soma/windows");
-    let out_path = PathBuf::from("/fast/striatum-foundry/mts_teacher_windows.safetensors");
+    let exp_e_dir = PathBuf::from("/fast/study-datasets/mujoco_exp_e_120");
+    let out_path = if fault_aug {
+        PathBuf::from("/fast/striatum-foundry/mts_teacher_windows_v1_1.safetensors")
+    } else {
+        PathBuf::from("/fast/striatum-foundry/mts_teacher_windows.safetensors")
+    };
 
     let mmap = MmapWeights::open(&teacher_path)
         .unwrap_or_else(|e| panic!("failed to open {}: {e}", teacher_path.display()));
     let cfg = MtsJepaConfig::from_weights_metadata(&mmap).unwrap_or_default();
     let teacher = MtsJepaEncoder::new(mmap, cfg).expect("valid MtsJepaEncoder");
 
-    let mut windows: Vec<MtsWindow> = Vec::new();
+    // Tuple: `(window, is_nominal, is_holdout)`
+    let mut windows: Vec<(MtsWindow, bool, bool)> = Vec::new();
     if mujoco_dir.is_dir() {
         let mut paths: Vec<PathBuf> = std::fs::read_dir(&mujoco_dir)
             .unwrap()
@@ -217,32 +279,62 @@ fn main() {
         for p in paths {
             if let Ok(txt) = std::fs::read_to_string(&p) {
                 if let Ok(w) = MtsWindow::parse_str(&txt) {
-                    // Up-weight real MuJoCo bdx-blue-01 trajectories 8x in training mix
-                    for _ in 0..8 {
-                        windows.push(w.clone());
+                    let reps = if fault_aug { 6 } else { 8 };
+                    for _ in 0..reps {
+                        windows.push((w.clone(), true, false));
                     }
+                }
+            }
+        }
+    }
+
+    let mut rng = Lcg(0x5040_D21C_7EA0);
+    let mut fault_train_count = 0usize;
+    let mut holdout_count = 0usize;
+    if fault_aug && exp_e_dir.join("manifest.json").is_file() {
+        let holdout_set: HashSet<usize> = EXP_E_HOLDOUT_24.into_iter().collect();
+        let manifest: Vec<MujocoManifestEntry> = serde_json::from_str(
+            &std::fs::read_to_string(exp_e_dir.join("manifest.json")).unwrap(),
+        )
+        .expect("valid manifest.json");
+        assert_eq!(manifest.len(), 120);
+        for (ep_idx, row) in manifest.iter().enumerate() {
+            let txt = std::fs::read_to_string(exp_e_dir.join(&row.file)).unwrap();
+            let w = MtsWindow::parse_str(&txt).unwrap();
+            let is_nom = !row.is_anomaly;
+            if holdout_set.contains(&ep_idx) {
+                windows.push((w, is_nom, true));
+                holdout_count += 1;
+            } else {
+                // 96 non-holdout MuJoCo physics episodes (`24` per regime) perturbed across 18 phase/gain/noise views
+                for rep in 0..18 {
+                    let aug_w = perturb_training_window(&w, &mut rng, rep);
+                    windows.push((aug_w, is_nom, false));
+                    fault_train_count += 1;
                 }
             }
         }
     }
     let real_count = windows.len();
 
-    let mut rng = Lcg(0x5040_D21C_7EA0);
-    for idx in 0..1_536 {
-        windows.push(generate_synthetic_window(&mut rng, idx));
+    let n_synth = if fault_aug { 384 } else { 1_536 };
+    for idx in 0..n_synth {
+        let (w, is_nom) = generate_synthetic_window(&mut rng, idx);
+        windows.push((w, is_nom, false));
     }
 
     let n = windows.len();
     println!(
-        "[MTS Teacher Export] encoding {n} windows ({real_count} MuJoCo bdx-blue-01 + {} synthetic) with frozen mts-jepa-v1...",
-        n - real_count
+        "[MTS Teacher Export] encoding {n} windows (real={real_count}, exp_e_train_reps={fault_train_count}, holdout_24={holdout_count}, synth={n_synth}) with frozen mts-jepa-v1..."
     );
 
     let mut all_frames = Vec::with_capacity(n * MTS_WINDOW_LEN * MTS_SPINOR_F_MAX * 4);
     let mut all_masks = Vec::with_capacity(n * MTS_SPINOR_F_MAX);
     let mut all_targets = Vec::with_capacity(n * MTS_SPINOR_OUT_DIM * 4);
+    let mut all_nominal = Vec::with_capacity(n);
+    let mut all_holdout = Vec::with_capacity(n);
 
-    for win in &windows {
+    for (win, is_nom, is_hold) in &windows {
         let (frames, mask) = window_to_f64_frames(win);
         let out = teacher.encode_window(win).expect("teacher encode_window");
         for &f in &frames {
@@ -252,6 +344,8 @@ fn main() {
         for &y in &out.cls_256 {
             all_targets.extend_from_slice(&y.to_le_bytes());
         }
+        all_nominal.push(u8::from(*is_nom));
+        all_holdout.push(u8::from(*is_hold));
     }
 
     let mut map = HashMap::new();
@@ -271,6 +365,14 @@ fn main() {
     map.insert(
         "teacher_cls_256".to_string(),
         TensorView::new(Dtype::F32, vec![n, MTS_SPINOR_OUT_DIM], &all_targets).unwrap(),
+    );
+    map.insert(
+        "is_nominal".to_string(),
+        TensorView::new(Dtype::U8, vec![n], &all_nominal).unwrap(),
+    );
+    map.insert(
+        "is_holdout".to_string(),
+        TensorView::new(Dtype::U8, vec![n], &all_holdout).unwrap(),
     );
 
     if let Some(parent) = Path::new(&out_path).parent() {
