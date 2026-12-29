@@ -1,3 +1,8 @@
+\makeatletter
+\setlength{\@fptop}{0pt}
+\setlength{\@dblfptop}{0pt}
+\makeatother
+
 \section{Complete 67-Tool Blast-Radius Partition}
 \label{app:tools}
 
@@ -76,3 +81,38 @@ Table~\ref{tab:app_organs} summarizes the on-disk quantized footprints and archi
 \end{tabular}%
 }
 \end{table}
+
+\section{Post-Study Architectural Closure (v1.3.0)}
+\label{app:d22}
+
+To preserve strict experimental provenance, all tables and figures in Section~\ref{sec:eval} reflect the frozen \texttt{v1.2.0} baseline (\texttt{CHARTER.md} \texttt{D21}) under which \textsc{Exp~A}--\textsc{E} were executed. Using the empirical failure regimes diagnosed in Section~\ref{sec:conclusion} (\S 6.2) as a closed-loop engineering specification, we subsequently shipped four targeted \texttt{v1.3.0} upgrades (\texttt{CHARTER.md} \texttt{D22}, artifact \texttt{paper/results/exp\_d22\_closure.json}):
+
+\begin{enumerate}
+  \item \textbf{Phrase-Boosted FTS5 BM25 Disjunction \& Hybrid RRF (\texttt{E1}):} Replaced SQLite FTS5's implicit whitespace boolean-\texttt{AND} query sanitizer with source-contiguous quoted bigrams plus stopword-filtered quoted unigrams joined via \texttt{OR} and ranked by \texttt{bm25(memories\_fts, 0.0, 1.0, 0.1)} ($10{:}1$ \texttt{content:tags}), alongside $k{=}60$ Reciprocal Rank Fusion (\texttt{vec0 + FTS5}) in dense retrieval.
+  \item \textbf{Auto-Density Cyclic Homology Gate (\texttt{E2}):} Changed default waking topology from unconditional reranking to \texttt{TopologyMode::AutoDensity}, introducing an $O(1)$ zero-cost forest check ($\lvert E\rvert + \beta_0 \le \lvert V\rvert$), requiring multi-cycle cross-context structure ($\beta_1 \ge 2$ and cross-session edge ratio $\ge 0.35$), and suppressing intra-session filler cliques.
+  \item \textbf{Two-Phase Atomic Multi-Op \texttt{cerebro\_act} \& \texttt{Striatum-TRM v1.1} (\texttt{E3}):} Promoted the $12{,}000$-step $(S^2)^{128}$ \texttt{striatum-trm-v1.1} checkpoint ($\tau_{C,0.25}{=}0.90$, $98.13\%$ \texttt{DirectPlan} precision), added an optional \texttt{steps?: Vec<String>} ($+117$\,B static schema) to \texttt{cerebro\_act} compiled via two-phase atomic \texttt{Compile-All $\to$ Guard-Check-All $\to$ Execute-All} semantics (binding a single \texttt{confirm\_id} across the full multi-step DAG with zero partial side-effects), and hydrated \texttt{\$ACTIVE\_EPISODE} and \texttt{\$INTENT\_0..3} directly from SQLite across stateless turns.
+  \item \textbf{Physics-Guarded Fault-Augmented \texttt{mts-spinor-v1.1} (\texttt{E4}):} Distilled \texttt{mts-spinor-v1.1} ($518.9$\,KiB, frozen \texttt{Q\_soma} Stiefel bridge, zero database re-embedding) on a strict $96 / 24$ episode holdout of the $120$-episode MuJoCo benchmark while calibrating \texttt{sigma\_inv} exclusively on nominal patrol windows and weighting D'Alembert equilibrium regularization by $w_{\text{eq},t} = \exp(-\max(0, \text{rms}(\tilde{\mathbf{x}}_t) - 2))$ so fault shocks never attenuate radial Glial Tension.
+\end{enumerate}
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{Post-study \texttt{v1.3.0} (\texttt{D22}) architectural closure verification across the four empirical regime boundaries diagnosed in Section~\ref{sec:conclusion} (\texttt{paper/results/exp\_d22\_closure.json}). All hardware platforms, holdout splits, and safety invariants match Section~\ref{sec:eval}.}
+\label{tab:app_d22}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrl@{}}
+\toprule
+\textbf{Slice} & \textbf{Benchmark \& Metric} & \textbf{v1.2 Baseline} & \textbf{v1.3 Closure} & \textbf{Delta} & \textbf{Preserved Invariant / Latency} \\
+\midrule
+\texttt{E1} & \textsc{LongMemEval-S} \texttt{Nano} FTS5 TurnR@5 ($470$ q) & $1.89\%$ & $\mathbf{75.53\%}$ & $+73.64$\,pp & $192.5\,\mu\text{s}$ mean query, $23$\,MB zero-ML RSS \\
+\texttt{E1} & \textsc{LoCoMo} \texttt{Nano} FTS5 Recall@5 / SessR@5 ($1{,}540$ q) & $1.78\% / 5.13\%$ & $\mathbf{51.93\% / 81.27\%}$ & $+50.15$\,pp & Beats \textsc{Exp~B} unigram-\texttt{OR} at lower latency \\
+\texttt{E2} & \textsc{LongMemEval-S} Dense + \texttt{AutoDensity} TurnR@5 & $66.12\%$ & $\mathbf{69.92\%}$ & $+3.80$\,pp & $-504.7\,\mu\text{s}$/query; \textsc{LoCoMo} SessR@5 $82.99\%$ \\
+\texttt{E3} & Live $10$\,W XDNA~2 NPU Arm~3 Bucket-3 $3$-Step DAG Exact & $0.0\%$ & $\mathbf{70.0\%}$ & $+70.0$\,pp & Beats raw $67$-tool MCP ($60.0\%$); $0/10$ unsafe ops \\
+\texttt{E3} & Live $10$\,W XDNA~2 NPU Arm~3 Overall Task Success ($50$ turns) & $64.0\%$ & $\mathbf{80.0\%}$ & $+16.0$\,pp & $100\%$ prefix cache ($2{,}065$\,B schema), $8.09$\,s p50 \\
+\texttt{E3} & Zero-LLM Sub-Cortical Arm~4 Overall / Bucket-3 DAG ($240$ turns) & $45.8\% / 0.0\%$ & $\mathbf{65.0\% / 100.0\%}$ & $+19.2$\,pp & $26.2$\,ms p50 CPU latency, $0/48$ unsafe ops \\
+\texttt{E4} & Unseen $24$-Ep MuJoCo Holdout $384\text{d}$ Hub Cos (All / $18$ Faults) & $0.5222 / 0.5117$ & $\mathbf{0.7239 / 0.7551}$ & $+0.2017 / +0.2434$ & Zero DB re-embedding (\texttt{Q\_soma} frozen, $518.9$\,KiB) \\
+\texttt{E4} & $120$-Ep Zero-Reembed $384\text{d}$ Hub Regime $1$-NN Accuracy (\texttt{R@1}) & $26.67\%$ & $\mathbf{90.83\%}$ & $+64.16$\,pp & $\text{AUROC} = \mathbf{1.0000}$ preserved across all $4$ fault classes \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}

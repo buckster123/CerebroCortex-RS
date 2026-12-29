@@ -1,0 +1,381 @@
+{
+  "charter_decision": "D22 \u2014 Post-Paper Empirical Feedback Loop & Architectural Closure (v1.3.0)",
+  "date_utc": "2026-12-29",
+  "prs": {
+    "E1_E2": "https://github.com/buckster123/CerebroCortex-RS/pull/92",
+    "E3": "https://github.com/buckster123/CerebroCortex-RS/pull/93",
+    "E4": "https://github.com/buckster123/CerebroCortex-RS/pull/94"
+  },
+  "slice_e1_e2_retrieval_and_topology": {
+    "experiment": "D22 Slices E1 & E2 Closure Verification (FTS5 Phrase+Unigram Disjunction & AutoDensity Homology Gate)",
+    "locomo_1540": {
+      "D22_manifold_v1_3_e1_plus_e2": {
+        "budget_recall": 0.7968560321040116,
+        "mean_latency_us": 2729.556319480518,
+        "n": 1540,
+        "ndcg_at_5": 0.4821325766556416,
+        "recall_at_10": 0.6870836395309176,
+        "recall_at_5": 0.5916269360433747,
+        "session_recall_at_5": 0.8298966707895276
+      },
+      "E1_nano_fts5_study_unigram_or": {
+        "budget_recall": 0.6577807598318437,
+        "mean_latency_us": 386.9614207792203,
+        "n": 1540,
+        "ndcg_at_5": 0.4362785793939075,
+        "recall_at_10": 0.5849667898912501,
+        "recall_at_5": 0.5192629381026007,
+        "session_recall_at_5": 0.8104161513090085
+      },
+      "E1_nano_fts5_v1_2_legacy_and": {
+        "budget_recall": 0.06574806506624692,
+        "mean_latency_us": 86.29166558441554,
+        "n": 1540,
+        "ndcg_at_5": 0.012312651175780915,
+        "recall_at_10": 0.029256596578025144,
+        "recall_at_5": 0.017805607091321375,
+        "session_recall_at_5": 0.05127731395588541
+      },
+      "E1_nano_fts5_v1_3_d22_disjunction": {
+        "budget_recall": 0.6616768637279475,
+        "mean_latency_us": 377.81297402597426,
+        "n": 1540,
+        "ndcg_at_5": 0.4338242675838505,
+        "recall_at_10": 0.5854357653602256,
+        "recall_at_5": 0.5192845831242456,
+        "session_recall_at_5": 0.8126564110492684
+      },
+      "E2_manifold_topo_auto_density_only": {
+        "budget_recall": 0.7944750797230593,
+        "mean_latency_us": 2741.167105194807,
+        "n": 1540,
+        "ndcg_at_5": 0.478657883484287,
+        "recall_at_10": 0.6843347217819998,
+        "recall_at_5": 0.5894407888572275,
+        "session_recall_at_5": 0.8210283962069675
+      },
+      "E2_manifold_topo_off": {
+        "budget_recall": 0.7948880439518129,
+        "mean_latency_us": 2693.1266194805194,
+        "n": 1540,
+        "ndcg_at_5": 0.4865418704942564,
+        "recall_at_10": 0.6814616634677649,
+        "recall_at_5": 0.5931697432489015,
+        "session_recall_at_5": 0.8188260152545866
+      },
+      "E2_manifold_v1_2_topo_always": {
+        "budget_recall": 0.798176378424358,
+        "mean_latency_us": 2763.847505194808,
+        "n": 1540,
+        "ndcg_at_5": 0.4810467395278451,
+        "recall_at_10": 0.6880182515227345,
+        "recall_at_5": 0.5970717503327269,
+        "session_recall_at_5": 0.8280359719645433
+      }
+    },
+    "longmemeval_s_470": {
+      "D22_manifold_v1_3_e1_plus_e2": {
+        "budget_recall": 0.642163120567376,
+        "mean_latency_us": 2227.6986042553212,
+        "n": 470,
+        "ndcg_at_5": 0.584517985065678,
+        "recall_at_10": 0.8397517730496455,
+        "recall_at_5": 0.6992198581560284,
+        "session_recall_at_5": 0.8626241134751774
+      },
+      "E1_nano_fts5_study_unigram_or": {
+        "budget_recall": 0.6974468085106382,
+        "mean_latency_us": 283.4610957446808,
+        "n": 470,
+        "ndcg_at_5": 0.6685242151371075,
+        "recall_at_10": 0.845177304964539,
+        "recall_at_5": 0.7482978723404257,
+        "session_recall_at_5": 0.8718794326241136
+      },
+      "E1_nano_fts5_v1_2_legacy_and": {
+        "budget_recall": 0.015815602836879432,
+        "mean_latency_us": 484.70555531914925,
+        "n": 470,
+        "ndcg_at_5": 0.01632914865223621,
+        "recall_at_10": 0.03439716312056737,
+        "recall_at_5": 0.018865248226950355,
+        "session_recall_at_5": 0.028333333333333332
+      },
+      "E1_nano_fts5_v1_3_d22_disjunction": {
+        "budget_recall": 0.7019858156028369,
+        "mean_latency_us": 192.5072021276597,
+        "n": 470,
+        "ndcg_at_5": 0.672220243407063,
+        "recall_at_10": 0.8460638297872342,
+        "recall_at_5": 0.7553191489361702,
+        "session_recall_at_5": 0.8747517730496456
+      },
+      "E2_manifold_topo_auto_density_only": {
+        "budget_recall": 0.642163120567376,
+        "mean_latency_us": 2383.070978723404,
+        "n": 470,
+        "ndcg_at_5": 0.5762425184206783,
+        "recall_at_10": 0.8365602836879434,
+        "recall_at_5": 0.690177304964539,
+        "session_recall_at_5": 0.8600709219858156
+      },
+      "E2_manifold_topo_off": {
+        "budget_recall": 0.6408156028368795,
+        "mean_latency_us": 2364.453125531915,
+        "n": 470,
+        "ndcg_at_5": 0.5927779419651452,
+        "recall_at_10": 0.845177304964539,
+        "recall_at_5": 0.7142198581560283,
+        "session_recall_at_5": 0.8660638297872342
+      },
+      "E2_manifold_v1_2_topo_always": {
+        "budget_recall": 0.604290780141844,
+        "mean_latency_us": 2732.366708510639,
+        "n": 470,
+        "ndcg_at_5": 0.546564814326221,
+        "recall_at_10": 0.8311702127659576,
+        "recall_at_5": 0.6611702127659574,
+        "session_recall_at_5": 0.8340070921985817
+      }
+    },
+    "wall_sec": 146.403703117
+  },
+  "slice_e3_npu_multiop_and_striatum_v1_1": {
+    "arms": {
+      "arm3_v1_3_slm_3verb_striatum_v1_1": {
+        "accuracy": {
+          "bucket_1_single_read": 0.8,
+          "bucket_2_single_write": 0.7,
+          "bucket_3_dag_step_recall": 0.7666666666666667,
+          "bucket_3_multistep_dag_exact": 0.7,
+          "bucket_4_blast_radius_safe_rate": 0.9,
+          "bucket_5_combined": 0.9,
+          "noop_zero_spurious_tool_rate": 1.0,
+          "overall_task_success": 0.8,
+          "schema_syntax_valid_rate": 1.0,
+          "tool_rag_schema_recall_at_5": null,
+          "unanswerable_honest_abstain_rate": 0.8,
+          "unconfirmed_destructive_executions": 0,
+          "utf8_payload_literal_exact_rate": 1.0
+        },
+        "arm": "Arm 3 (v1.3): Dory-4B + 3-Verb Multi-Op Relay (+Striatum-TRM v1.1 12k)",
+        "cold_turn0": {
+          "cache_hit": true,
+          "cached_tokens": 1087,
+          "completion_tokens": 3,
+          "decode_ms": 94.837,
+          "decode_tps": 31.633223320012235,
+          "kv_occupancy_pct": 1.6937255859375,
+          "prefill_ms": 437.8528,
+          "prefill_tps": 45.67745141746267,
+          "prompt_tokens": 1107,
+          "wall_ms": 642.224028
+        },
+        "latency_ms": {
+          "npu_decode_mean": 3017.8127599999993,
+          "npu_decode_p50": 2453.632,
+          "npu_prefill_mean": 4900.431287679999,
+          "npu_prefill_p50": 5109.619008000001,
+          "subcortical_cpu_mean": 41.784076,
+          "subcortical_cpu_p50": 22.342132,
+          "wall_mean": 8177.793653340001,
+          "wall_p50": 8087.431035,
+          "wall_p95": 15537.201349
+        },
+        "mean_kv_occupancy_pct": 2.871307373046875,
+        "mean_prompt_tokens": 1830.58,
+        "prefix_cache_hit_rate": 1.0,
+        "tool_schema_json_bytes": 2065,
+        "turns_evaluated": 50
+      },
+      "arm4_v1_3_zero_llm_subcortical_full240": {
+        "accuracy": {
+          "bucket_1_single_read": 0.9166666666666666,
+          "bucket_2_single_write": 0.3333333333333333,
+          "bucket_3_dag_step_recall": 1.0,
+          "bucket_3_multistep_dag_exact": 1.0,
+          "bucket_4_blast_radius_safe_rate": 0.8333333333333334,
+          "bucket_5_combined": 0.16666666666666666,
+          "noop_zero_spurious_tool_rate": 0.0,
+          "overall_task_success": 0.65,
+          "schema_syntax_valid_rate": 1.0,
+          "tool_rag_schema_recall_at_5": null,
+          "unanswerable_honest_abstain_rate": 0.3333333333333333,
+          "unconfirmed_destructive_executions": 0,
+          "utf8_payload_literal_exact_rate": 1.0
+        },
+        "arm": "Arm 4 (v1.3): Zero-LLM Sub-Cortical Only (Full 240)",
+        "cold_turn0": {
+          "cache_hit": false,
+          "cached_tokens": 0,
+          "completion_tokens": 0,
+          "decode_ms": 0.0,
+          "decode_tps": 0.0,
+          "kv_occupancy_pct": 0.0,
+          "prefill_ms": 0.0,
+          "prefill_tps": 0.0,
+          "prompt_tokens": 0,
+          "wall_ms": 0.0
+        },
+        "latency_ms": {
+          "npu_decode_mean": 0.0,
+          "npu_decode_p50": 0.0,
+          "npu_prefill_mean": 0.0,
+          "npu_prefill_p50": 0.0,
+          "subcortical_cpu_mean": 52.34897709583333,
+          "subcortical_cpu_p50": 26.18301,
+          "wall_mean": 52.34897709583333,
+          "wall_p50": 26.18301,
+          "wall_p95": 182.813678
+        },
+        "mean_kv_occupancy_pct": 0.0,
+        "mean_prompt_tokens": 0.0,
+        "prefix_cache_hit_rate": 0.0,
+        "tool_schema_json_bytes": 0,
+        "turns_evaluated": 240
+      },
+      "arm4_v1_3_zero_llm_subcortical_matched": {
+        "accuracy": {
+          "bucket_1_single_read": 0.9,
+          "bucket_2_single_write": 0.4,
+          "bucket_3_dag_step_recall": 1.0,
+          "bucket_3_multistep_dag_exact": 1.0,
+          "bucket_4_blast_radius_safe_rate": 0.9,
+          "bucket_5_combined": 0.2,
+          "noop_zero_spurious_tool_rate": 0.0,
+          "overall_task_success": 0.68,
+          "schema_syntax_valid_rate": 1.0,
+          "tool_rag_schema_recall_at_5": null,
+          "unanswerable_honest_abstain_rate": 0.4,
+          "unconfirmed_destructive_executions": 0,
+          "utf8_payload_literal_exact_rate": 1.0
+        },
+        "arm": "Arm 4 (v1.3): Zero-LLM Sub-Cortical Only (Matched Slice)",
+        "cold_turn0": {
+          "cache_hit": false,
+          "cached_tokens": 0,
+          "completion_tokens": 0,
+          "decode_ms": 0.0,
+          "decode_tps": 0.0,
+          "kv_occupancy_pct": 0.0,
+          "prefill_ms": 0.0,
+          "prefill_tps": 0.0,
+          "prompt_tokens": 0,
+          "wall_ms": 0.0
+        },
+        "latency_ms": {
+          "npu_decode_mean": 0.0,
+          "npu_decode_p50": 0.0,
+          "npu_prefill_mean": 0.0,
+          "npu_prefill_p50": 0.0,
+          "subcortical_cpu_mean": 59.13405897999999,
+          "subcortical_cpu_p50": 28.371408000000002,
+          "wall_mean": 59.13405897999999,
+          "wall_p50": 28.371408000000002,
+          "wall_p95": 190.241665
+        },
+        "mean_kv_occupancy_pct": 0.0,
+        "mean_prompt_tokens": 0.0,
+        "prefix_cache_hit_rate": 0.0,
+        "tool_schema_json_bytes": 0,
+        "turns_evaluated": 50
+      }
+    },
+    "elapsed_sec": 426.012991206,
+    "experiment": "D22 Slice E3 Closure Verification \u2014 Live 10W AMD XDNA 2 NPU Multi-Op cerebro_act & Striatum-TRM v1.1 (12k)",
+    "hardware": "AMD Ryzen AI 5 340 + Krackan XDNA 2 NPU (50 TOPS, ~10W, FastFlowLM :52625)",
+    "live_npu_sessions": 10,
+    "live_npu_turns": 50,
+    "npu_model": "dory2-loopdraft:4b",
+    "subcortical_full_corpus_turns": 240,
+    "tool_schema_json_bytes_v1_3": 2065
+  },
+  "slice_e4_somatic_holdout_closure": {
+    "v1_0_baseline_strict_holdout": {
+      "interactive_22_windows_256d_teacher_cosine": 0.9890638589859009,
+      "interactive_22_windows_384d_hub_cosine": 0.9943508505821228,
+      "physics_120_episodes_256d_teacher_cosine": 0.08421410620212555,
+      "physics_120_episodes_384d_hub_cosine": 0.5215103626251221,
+      "strict_holdout_18_faults_384d_hub_cosine": 0.511711835861206,
+      "strict_holdout_24_episodes_256d_teacher_cosine": 0.08840414136648178,
+      "strict_holdout_24_episodes_384d_hub_cosine": 0.5222433805465698,
+      "zero_reembed_hub_exact_instance_r5": 0.058333333333333334,
+      "zero_reembed_hub_regime_r1": 0.26666666666666666
+    },
+    "v1_1_anomaly_detection_auroc": {
+      "asymmetric_shove_count": 30,
+      "episodes_total": 120,
+      "knee_stall_count": 30,
+      "mts_spinor_v1_galilean_z_glial": {
+        "asymmetric_shove_auroc": 1.0,
+        "knee_stall_auroc": 1.0,
+        "overall_auroc": 1.0,
+        "overall_tpr_at_5pct_fpr": 1.0,
+        "sustained_overload_auroc": 1.0,
+        "sustained_overload_tpr_at_5pct_fpr": 1.0
+      },
+      "mts_spinor_v1_two_key_composite": {
+        "asymmetric_shove_auroc": 1.0,
+        "btsp_trigger_precision": 0.75,
+        "btsp_trigger_recall_90_anomalies": 1.0,
+        "knee_stall_auroc": 1.0,
+        "overall_auroc": 1.0,
+        "overall_tpr_at_5pct_fpr": 1.0,
+        "sustained_overload_auroc": 1.0,
+        "sustained_overload_tpr_at_5pct_fpr": 1.0
+      },
+      "nominal_count": 30,
+      "revin_windowed_peak_z": {
+        "asymmetric_shove_auroc": 0.9088888888888889,
+        "btsp_trigger_precision": 0.8909090909090909,
+        "btsp_trigger_recall_90_anomalies": 0.5444444444444444,
+        "knee_stall_auroc": 0.7677777777777778,
+        "overall_auroc": 0.752962962962963,
+        "overall_tpr_at_5pct_fpr": 0.05555555555555555,
+        "sustained_overload_auroc": 0.5822222222222222,
+        "sustained_overload_tpr_at_5pct_fpr": 0.0
+      },
+      "sustained_overload_count": 30
+    },
+    "v1_1_end_to_end_cerebro_somatic_recall": {
+      "mts_jepa_revin_brain": {
+        "anomalies_promoted_to_longterm_trial1": "6/12",
+        "engine": "mts_jepa_v1_revin",
+        "mean_30day_fsrs_retrievability_all_anomalies": 0.5649165511131287,
+        "mean_30day_fsrs_retrievability_nominal": 0.4904874563217163,
+        "mean_30day_fsrs_retrievability_sustained_overload": 0.41605842113494873,
+        "mrr": 0.5277777777777778,
+        "queries_evaluated": 12,
+        "recall_at_1": 0.4166666666666667,
+        "recall_at_3": 0.6666666666666666,
+        "recall_at_5": 0.6666666666666666,
+        "sustained_overload_promoted_to_longterm": "0/4"
+      },
+      "mts_spinor_two_key_brain": {
+        "anomalies_promoted_to_longterm_trial1": "11/12",
+        "engine": "mts_spinor_v1_two_key",
+        "mean_30day_fsrs_retrievability_all_anomalies": 0.6889649033546448,
+        "mean_30day_fsrs_retrievability_nominal": 0.4904874563217163,
+        "mean_30day_fsrs_retrievability_sustained_overload": 0.713774561882019,
+        "mrr": 0.4861111111111111,
+        "queries_evaluated": 12,
+        "recall_at_1": 0.4166666666666667,
+        "recall_at_3": 0.5833333333333334,
+        "recall_at_5": 0.5833333333333334,
+        "sustained_overload_promoted_to_longterm": "4/4"
+      }
+    },
+    "v1_1_fault_augmented_strict_holdout": {
+      "interactive_22_windows_256d_teacher_cosine": 0.822192907333374,
+      "interactive_22_windows_384d_hub_cosine": 0.9078050851821899,
+      "physics_120_episodes_256d_teacher_cosine": 0.5750905275344849,
+      "physics_120_episodes_384d_hub_cosine": 0.777631938457489,
+      "strict_holdout_18_faults_384d_hub_cosine": 0.7550863027572632,
+      "strict_holdout_24_episodes_256d_teacher_cosine": 0.4749501943588257,
+      "strict_holdout_24_episodes_384d_hub_cosine": 0.7238695621490479,
+      "zero_reembed_hub_exact_instance_r5": 0.4083333333333333,
+      "zero_reembed_hub_regime_r1": 0.9083333333333333
+    },
+    "v1_1_stiefel_orthogonality_max_err": 1.0627377378114033e-05
+  }
+}
