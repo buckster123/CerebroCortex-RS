@@ -1,0 +1,252 @@
+{
+  "elapsed_sec": 15.48449618,
+  "end_to_end_cerebro_somatic_recall": {
+    "mts_jepa_revin_brain": {
+      "anomalies_promoted_to_longterm_trial1": "6/12",
+      "engine": "mts_jepa_v1_revin",
+      "mean_30day_fsrs_retrievability_all_anomalies": 0.5649165511131287,
+      "mean_30day_fsrs_retrievability_nominal": 0.4904874563217163,
+      "mean_30day_fsrs_retrievability_sustained_overload": 0.41605842113494873,
+      "mrr": 0.37083333333333335,
+      "queries_evaluated": 12,
+      "recall_at_1": 0.25,
+      "recall_at_3": 0.4166666666666667,
+      "recall_at_5": 0.5833333333333334,
+      "sustained_overload_promoted_to_longterm": "0/4"
+    },
+    "mts_spinor_two_key_brain": {
+      "anomalies_promoted_to_longterm_trial1": "12/12",
+      "engine": "mts_spinor_v1_two_key",
+      "mean_30day_fsrs_retrievability_all_anomalies": 0.7137746214866638,
+      "mean_30day_fsrs_retrievability_nominal": 0.4904874563217163,
+      "mean_30day_fsrs_retrievability_sustained_overload": 0.713774561882019,
+      "mrr": 0.35000000000000003,
+      "queries_evaluated": 12,
+      "recall_at_1": 0.25,
+      "recall_at_3": 0.4166666666666667,
+      "recall_at_5": 0.5,
+      "sustained_overload_promoted_to_longterm": "4/4"
+    }
+  },
+  "experiment": "Exp E — Omni-Modal Stiefel Orthogonality, Real 200Hz MuJoCo Somatic Anomaly AUROC & Cross-Modal Recall",
+  "mujoco_120_anomaly_detection": {
+    "asymmetric_shove_count": 30,
+    "episodes_total": 120,
+    "knee_stall_count": 30,
+    "mts_spinor_v1_galilean_z_glial": {
+      "asymmetric_shove_auroc": 1.0,
+      "knee_stall_auroc": 1.0,
+      "overall_auroc": 1.0,
+      "overall_tpr_at_5pct_fpr": 1.0,
+      "sustained_overload_auroc": 1.0,
+      "sustained_overload_tpr_at_5pct_fpr": 1.0
+    },
+    "mts_spinor_v1_two_key_composite": {
+      "asymmetric_shove_auroc": 1.0,
+      "btsp_trigger_precision": 0.75,
+      "btsp_trigger_recall_90_anomalies": 1.0,
+      "knee_stall_auroc": 1.0,
+      "overall_auroc": 1.0,
+      "overall_tpr_at_5pct_fpr": 1.0,
+      "sustained_overload_auroc": 1.0,
+      "sustained_overload_tpr_at_5pct_fpr": 1.0
+    },
+    "nominal_count": 30,
+    "revin_windowed_peak_z": {
+      "asymmetric_shove_auroc": 0.9088888888888889,
+      "btsp_trigger_precision": 0.8909090909090909,
+      "btsp_trigger_recall_90_anomalies": 0.5444444444444444,
+      "knee_stall_auroc": 0.7677777777777778,
+      "overall_auroc": 0.752962962962963,
+      "overall_tpr_at_5pct_fpr": 0.05555555555555555,
+      "sustained_overload_auroc": 0.5822222222222222,
+      "sustained_overload_tpr_at_5pct_fpr": 0.0
+    },
+    "sustained_overload_count": 30
+  },
+  "mujoco_parity": {
+    "interactive_22_windows_256d_teacher_cosine": 0.9890638589859009,
+    "interactive_22_windows_384d_hub_cosine": 0.9943508505821228,
+    "physics_120_episodes_256d_teacher_cosine": 0.08421410620212555,
+    "physics_120_episodes_384d_hub_cosine": 0.5215103626251221,
+    "zero_reembed_hub_exact_instance_r5": 0.058333333333333334,
+    "zero_reembed_hub_regime_r1": 0.26666666666666666
+  },
+  "stiefel_bridges_audit": {
+    "all_below_1_1e_5": true,
+    "bridges": [
+      {
+        "centered": true,
+        "file": "Q_aud_jepa_512_to_bge_small_384.cjep",
+        "heldout_cosine": 0.6893200874328613,
+        "in_dim": 512,
+        "matched_decoder_sigma": 1.0509731769561768,
+        "orthogonality_frobenius_err": 6.896462991790031e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_aud_jepa_512_to_matryoshka_109m_384.cjep",
+        "heldout_cosine": 0.7092002630233765,
+        "in_dim": 512,
+        "matched_decoder_sigma": 0.9940874576568604,
+        "orthogonality_frobenius_err": 0.000010627377378114033,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_aud_jepa_512_to_platonic_109m_768.cjep",
+        "heldout_cosine": 0.7092002630233765,
+        "in_dim": 512,
+        "matched_decoder_sigma": 0.9940874576568604,
+        "orthogonality_frobenius_err": 8.136211704368179e-7,
+        "out_dim": 768,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_aud_jepa_512_to_platonic_33m_384.cjep",
+        "heldout_cosine": 0.7152974009513855,
+        "in_dim": 512,
+        "matched_decoder_sigma": 0.9769644737243652,
+        "orthogonality_frobenius_err": 6.78309277191147e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_bge_small_384_to_matryoshka_109m_384.cjep",
+        "heldout_cosine": 0.8270717859268188,
+        "in_dim": 384,
+        "matched_decoder_sigma": 0.6796221733093262,
+        "orthogonality_frobenius_err": 7.060674533931888e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_bge_small_384_to_platonic_109m_768.cjep",
+        "heldout_cosine": 0.8146322965621948,
+        "in_dim": 384,
+        "matched_decoder_sigma": 0.711950421333313,
+        "orthogonality_frobenius_err": 6.375851171469549e-7,
+        "out_dim": 768,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_bge_small_384_to_platonic_33m_384.cjep",
+        "heldout_cosine": 0.8175943493843079,
+        "in_dim": 384,
+        "matched_decoder_sigma": 0.7042546272277832,
+        "orthogonality_frobenius_err": 7.041030016807781e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_soma_jepa_256_to_bge_small_384.cjep",
+        "heldout_cosine": 0.7174462676048279,
+        "in_dim": 256,
+        "matched_decoder_sigma": 0.9709630608558655,
+        "orthogonality_frobenius_err": 5.402579290603171e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_soma_jepa_256_to_matryoshka_109m_384.cjep",
+        "heldout_cosine": 0.7098686695098877,
+        "in_dim": 256,
+        "matched_decoder_sigma": 0.9922033548355103,
+        "orthogonality_frobenius_err": 6.962269253563136e-6,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_soma_jepa_256_to_platonic_109m_768.cjep",
+        "heldout_cosine": 0.7098686695098877,
+        "in_dim": 256,
+        "matched_decoder_sigma": 0.9922033548355103,
+        "orthogonality_frobenius_err": 5.408600145528908e-7,
+        "out_dim": 768,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_soma_jepa_256_to_platonic_33m_384.cjep",
+        "heldout_cosine": 0.7100791931152344,
+        "in_dim": 256,
+        "matched_decoder_sigma": 0.9916103482246399,
+        "orthogonality_frobenius_err": 5.486801342158287e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_tier_384_to_768.cjep",
+        "heldout_cosine": 0.9999547004699707,
+        "in_dim": 384,
+        "matched_decoder_sigma": 0.009518354199826717,
+        "orthogonality_frobenius_err": 6.814984203629137e-7,
+        "out_dim": 768,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_vis_clip_1536_to_bge_small_384.cjep",
+        "heldout_cosine": 0.8307825922966003,
+        "in_dim": 1536,
+        "matched_decoder_sigma": 0.6699671745300293,
+        "orthogonality_frobenius_err": 4.423845609835553e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_vis_clip_1536_to_matryoshka_109m_384.cjep",
+        "heldout_cosine": 0.8559004664421082,
+        "in_dim": 1536,
+        "matched_decoder_sigma": 0.6042064428329468,
+        "orthogonality_frobenius_err": 5.362904289540893e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_vis_clip_1536_to_platonic_109m_768.cjep",
+        "heldout_cosine": 0.8559004664421082,
+        "in_dim": 1536,
+        "matched_decoder_sigma": 0.6042064428329468,
+        "orthogonality_frobenius_err": 9.485582950219396e-7,
+        "out_dim": 768,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_vis_clip_1536_to_platonic_33m_384.cjep",
+        "heldout_cosine": 0.874968409538269,
+        "in_dim": 1536,
+        "matched_decoder_sigma": 0.5533685088157654,
+        "orthogonality_frobenius_err": 5.207096478443418e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      },
+      {
+        "centered": true,
+        "file": "Q_vis_clip_512_to_bge_small_384.cjep",
+        "heldout_cosine": 0.7992148995399475,
+        "in_dim": 512,
+        "matched_decoder_sigma": 0.7520447373390198,
+        "orthogonality_frobenius_err": 6.06629328103736e-7,
+        "out_dim": 384,
+        "sinkhorn_refined": false
+      }
+    ],
+    "count": 17,
+    "max_orthogonality_frobenius_err": 0.000010627377378114033
+  }
+}

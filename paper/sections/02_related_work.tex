@@ -1,0 +1,42 @@
+\section{Related Work}
+\label{sec:related}
+
+Table~\ref{tab:systems_compare} contrasts \textsc{CerebroCortex-RS} against representative agentic memory architectures and recursive reasoning runtimes across ingestion cost, schema footprint, manifold geometry, and hardware execution.
+
+\begin{table*}[t]
+\centering
+\small
+\caption{Architectural comparison of persistent agentic memory systems and edge recursive reasoners. \textsc{CerebroCortex-RS} eliminates waking ingestion LLM calls and external database daemons while bounding recursive \texttt{W8A8} states on $(S^2)^C$ without runtime activation reductions.}
+\label{tab:systems_compare}
+\setlength{\tabcolsep}{5.6pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{System / Framework} & \textbf{Waking Ingest} & \textbf{Tool Schema} & \textbf{Storage \&} & \textbf{Modalities} & \textbf{Contradiction \&} & \textbf{Embedded Sub-Cortical} \\
+ & \textbf{LLM Calls} & \textbf{Footprint} & \textbf{Runtime} & \textbf{Indexed} & \textbf{Temporal Order} & \textbf{Quantized Execution} \\
+\midrule
+\textsc{MemGPT} / \textsc{Letta}~\cite{packer2023memgpt} & $1+$ per turn & Multi-tool JSON & Python + DB & Text & LLM self-edit & None (host LLM hot path) \\
+\textsc{Mem0} / \textsc{Mem0$^g$}~\cite{chhikara2025mem0} & $1$--$2$ per turn & Service API & Python + Vec/Graph & Text & LLM update prompt & None (cloud/host LLM) \\
+\textsc{Zep} / \textsc{Graphiti}~\cite{rasmussen2025zep} & $1+$ per episode & Service API & Python + Graph DB & Text / JSON & Bi-temporal KG edges & None (cloud/host LLM) \\
+\textsc{A-MEM}~\cite{xu2025amem} & $1+$ ($\sim 1.2\text{k}$ tok) & Agentic notes & Python + ChromaDB & Text & LLM note evolution & None (host LLM hot path) \\
+\textsc{HippoRAG~2}~\cite{gutierrez2025hipporag2} & OpenIE LLM pass & RAG pipeline & Python + KG/GPU & Text & Synonym KG + PPR & None ($\sim 9.9$\,GB index VRAM) \\
+\textsc{Edge-TRM}~\cite{jolicoeur2025trm,ingolfsson2026quantizing,jim2026survives} & N/A (solver) & Fixed grid & PyTorch / MCU C & Grid tokens & Iterative latent edit & Dynamic \texttt{MX} / per-ch \texttt{INT4/8} \\
+\midrule
+\textbf{\textsc{CerebroCortex-RS} (Ours)} & \textbf{$\mathbf{0}$ (waking)} & \textbf{\ExpCArmThreeSchemaKB{}\,KB ($3$-verb)} & \textbf{$13$\,MiB Rust + SQLite} & \textbf{Text, Vis, Aud, Soma} & \textbf{$\tilde{S}^{383}$ spin-glass + $SO(4)$} & \textbf{Static $s_a{=}\frac{1}{127}$ $(S^2)^C$ \texttt{W8A8} SIMD} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\subsection{LLM-Orchestrated Agentic and Graph Memory}
+Virtual-context controllers such as \textsc{MemGPT}~\cite{packer2023memgpt} expose paging tools directly to an agentic LLM, requiring the primary reasoning model to issue explicit read/write calls while carrying tool definitions in active context. Subsequent memory layers automate organization via hot-path LLM extraction: \textsc{Mem0}~\cite{chhikara2025mem0} prompts an LLM to extract and mutate candidate facts (plus entity triplets in \textsc{Mem0$^g$}); \textsc{A-MEM}~\cite{xu2025amem} constructs Zettelkasten notes with LLM-generated keywords and link evolution at roughly $1.1\text{k}$--$1.2\text{k}$ tokens per write; \textsc{Zep}'s \textsc{Graphiti} engine~\cite{rasmussen2025zep} extracts bi-temporal entity-relation subgraphs into an external graph store; and \textsc{HippoRAG~2}~\cite{gutierrez2025hipporag2} pairs LLM OpenIE triple extraction with Personalized PageRank (PPR) and recognition-memory filtering.
+
+Recent standardized evaluations---including \textsc{LoCoMo}~\cite{maharana2024locomo}, \textsc{LongMemEval}~\cite{wu2024longmemeval}, and \textsc{AgentMemBench}~\cite{cherif2026agentmembench}---highlight severe trade-offs between ingestion token cost, judge sensitivity, and update/abstention fidelity across these pipelines. Rather than invoking an LLM during waking ingestion or burdening small local models with $67$ raw schemas, \textsc{CerebroCortex-RS} performs deterministic sub-millisecond waking ingestion onto a shared hypersphere, isolates tool compilation behind a $3$-verb sub-cortical cascade, and defers optional higher-order synthesis to asynchronous offline consolidation cycles (which degrade gracefully to zero-LLM algorithmic graph passes).
+
+\subsection{Hyperspherical Networks and Quantized Recursive Reasoners}
+Tiny Recursive Models (\textsc{TRM}s)~\cite{jolicoeur2025trm} demonstrated that a weight-shared 2-layer network refining decoupled draft ($\mathbf{y}$) and scratchpad ($\mathbf{z}$) streams under detached deep supervision outperforms substantially larger single-pass models on constraint-satisfaction tasks, particularly when replacing self-attention with fixed-canvas MLP mixing (\textsc{TRM-MLP}). However, deploying weight-tied recursive operators on integer edge hardware exposes an acute depth--precision vulnerability. Ingolfsson et al.~\cite{ingolfsson2026quantizing} model quantized recursive reasoners as perturbed transition operators, showing that fixed activation grids accumulate systematic drift across iterations and motivating dynamic blockwise microscaling (\texttt{MXFP8}/\texttt{MXINT8}). Concurrently, Jim et al.~\cite{jim2026survives} show that carry-trajectory fidelity governs collapse under edge compression and observe that \textsc{TRM-MLP} token mixers are markedly more fragile to coarse static quantization scales than sparse attention backbones.
+
+Separately, normalized Transformer architectures (\textsc{nGPT})~\cite{loshchilov2024ngpt} constrain representations to a single global hypersphere $S^{D-1}$, and Fishman et al.~\cite{fishman2026natively4bit} prove that global unit-norm constraints eliminate heavy-tailed activation outliers and improve low-bit dot-product SQNR without Hadamard rotations. Similarly, Artificial Kuramoto Oscillatory Neurons (\textsc{AKOrN})~\cite{miyato2025akorn} synchronize low-dimensional unit vectors via tangent-space projections to improve out-of-distribution binding in floating-point networks. Our $(S^2)^C$ Glial formulation bridges these two lines of work: by factoring each \textsc{TRM-MLP} slot into $C$ local 3D spheres rather than one global $D$-sphere, we simultaneously eliminate runtime \texttt{absmax} scaling ($s_a = 1/127$), preserve $48.1\,\mathrm{dB}$ of static \texttt{INT8} state SQNR (Proposition~\ref{prop:product_sphere}), decouple competing citation slots from global RMS denominator wash-out, and retain radial field magnitude as an uncertainty sensor.
+
+\subsection{Cross-Modal Alignment and Topological Memory Models}
+The Platonic Representation Hypothesis~\cite{huh2024platonic} observes that capable encoders across vision and language converge toward compatible relational kernels. We operationalize this geometrically for resource-constrained continual storage: instead of fine-tuning multimodal backbones end-to-end, we fit tall orthogonal Stiefel bridges ($\mathcal{V}_d(\mathbb{R}^D)$) via Sinkhorn-refined Procrustes alignment so new sensory and somatic encoders dock isometrically into an existing $384$-dimensional hub without re-embedding prior rows. Finally, recent theoretical work models episodic and schematic memory through directed flag complexes and persistent homology~\cite{li2025homological}. To our knowledge, \textsc{CerebroCortex-RS} provides the first zero-I/O systems realization---computing bit-packed \texttt{u128} $\mathbb{F}_2$ Betti invariants $(\beta_0, \beta_1)$ online alongside ACT-R/FSRS decay and Riemannian spin-glass repulsion---and empirically characterizes the graph-density regime required for topological signals to contribute non-trivially over classical hybrid retrieval.
