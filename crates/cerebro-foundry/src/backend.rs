@@ -14,6 +14,7 @@ pub enum FoundryDevice {
 pub struct FoundryBackend {
     device: FoundryDevice,
     simd: SimdBackend,
+    force_gpu: bool,
 }
 
 impl Default for FoundryBackend {
@@ -27,6 +28,7 @@ impl FoundryBackend {
         Self {
             device: FoundryDevice::CpuSimd,
             simd: active_simd_backend(),
+            force_gpu: false,
         }
     }
 
@@ -42,7 +44,29 @@ impl FoundryBackend {
         Self {
             device,
             simd: active_simd_backend(),
+            force_gpu: false,
         }
+    }
+
+    /// Route every GEMM (`rows >= 1`) through `cubek-matmul` when a hardware GPU is active
+    /// (falling back cleanly to `CpuSimd` on GPU-less hosts).
+    pub fn gpu_forced_or_cpu() -> Self {
+        let mut b = Self::auto_detect();
+        b.force_gpu = b.device != FoundryDevice::CpuSimd;
+        b
+    }
+
+    #[inline]
+    pub fn should_dispatch_gpu(&self, m: usize, n: usize, k: usize) -> bool {
+        if self.device == FoundryDevice::CpuSimd {
+            return false;
+        }
+        if self.force_gpu {
+            return true;
+        }
+        // UMA / PCIe crossover: dispatch heavy batched GEMMs (`>= 2M` MACs) to GPU, keeping tiny
+        // micro-GEMMs in L1/L2 CPU SIMD cache with zero submission latency.
+        (m as u64) * (n as u64) * (k as u64) >= 2_000_000
     }
 
     #[inline]
@@ -70,6 +94,14 @@ impl FoundryBackend {
         assert_eq!(a.len(), m * k);
         assert_eq!(b.len(), n * k);
         assert_eq!(c.len(), m * n);
+        #[cfg(any(feature = "vulkan", feature = "cuda"))]
+        if self.should_dispatch_gpu(m, n, k) {
+            if let Some(eng) = crate::gpu::GpuMatmulEngine::try_global() {
+                if eng.gemm_nt_f32(a, b, m, n, k, beta, c).is_ok() {
+                    return;
+                }
+            }
+        }
         scale_c(c, beta);
         if m == 0 || n == 0 || k == 0 {
             return;
@@ -99,6 +131,14 @@ impl FoundryBackend {
         assert_eq!(a.len(), m * n);
         assert_eq!(b.len(), n * k);
         assert_eq!(c.len(), m * k);
+        #[cfg(any(feature = "vulkan", feature = "cuda"))]
+        if self.should_dispatch_gpu(m, k, n) {
+            if let Some(eng) = crate::gpu::GpuMatmulEngine::try_global() {
+                if eng.gemm_nn_f32(a, b, m, n, k, beta, c).is_ok() {
+                    return;
+                }
+            }
+        }
         scale_c(c, beta);
         if m == 0 || n == 0 || k == 0 {
             return;
@@ -128,6 +168,14 @@ impl FoundryBackend {
         assert_eq!(a.len(), m * n);
         assert_eq!(b.len(), m * k);
         assert_eq!(c.len(), n * k);
+        #[cfg(any(feature = "vulkan", feature = "cuda"))]
+        if self.should_dispatch_gpu(n, k, m) {
+            if let Some(eng) = crate::gpu::GpuMatmulEngine::try_global() {
+                if eng.gemm_tn_f32(a, b, m, n, k, beta, c).is_ok() {
+                    return;
+                }
+            }
+        }
         scale_c(c, beta);
         if m == 0 || n == 0 || k == 0 {
             return;

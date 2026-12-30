@@ -2,6 +2,7 @@
 //! `round_ties_even` straight-through fake-quantization (`CHARTER.md` `D24`, `RFC-KLM-02` §1.1 #1, `MSG-047` §4).
 
 use cerebro_infer::Q8_BLOCK_SIZE;
+use half::f16;
 
 use crate::{
     backend::FoundryBackend,
@@ -74,7 +75,7 @@ impl LinearBlock {
         dst.resize(self.weight.len(), 0.0);
         dst.copy_from_slice(&self.weight);
         if self.qat_mode != LinearQatMode::None {
-            fake_quantize_q8_block32_in_place(dst, self.in_dim);
+            fake_quantize_q8_weight_block32_in_place(dst, self.in_dim);
         }
     }
 
@@ -89,7 +90,38 @@ impl LinearBlock {
     }
 }
 
-/// Hardware-exact `VCVTPS2DQ` / `vcvtnq_s32_f32` `round_ties_even()` block-32 `Q8_0` STE (`MSG-047` §4).
+/// Hardware-exact `round_ties_even()` block-32 `Q8_0` weight STE with `F16` scale snapping
+/// so QAT forward matches exported `.q8.safetensors` bit-for-bit (`MSG-047` §4).
+pub fn fake_quantize_q8_weight_block32_in_place(buf: &mut [f32], row_width: usize) {
+    for row in buf.chunks_exact_mut(row_width) {
+        for blk in row.chunks_mut(Q8_BLOCK_SIZE) {
+            let mut max_abs = 0.0f32;
+            for &v in blk.iter() {
+                let a = v.abs();
+                if a > max_abs {
+                    max_abs = a;
+                }
+            }
+            let scale = f16::from_f32(if max_abs > 1e-12 {
+                max_abs / 127.0
+            } else {
+                0.0
+            })
+            .to_f32();
+            if scale > 0.0 && scale.is_finite() {
+                let inv = 1.0 / scale;
+                for v in blk.iter_mut() {
+                    let q = (*v * inv).round_ties_even().clamp(-127.0, 127.0);
+                    *v = q * scale;
+                }
+            } else {
+                blk.fill(0.0);
+            }
+        }
+    }
+}
+
+/// Hardware-exact `VCVTPS2DQ` / `vcvtnq_s32_f32` `round_ties_even()` block-32 `Q8_0` activation STE (`MSG-047` §4).
 pub fn fake_quantize_q8_block32_in_place(buf: &mut [f32], row_width: usize) {
     for row in buf.chunks_exact_mut(row_width) {
         for blk in row.chunks_mut(Q8_BLOCK_SIZE) {

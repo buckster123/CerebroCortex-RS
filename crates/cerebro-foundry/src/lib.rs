@@ -5,11 +5,30 @@
 
 pub mod backend;
 pub mod block;
+pub mod export;
+#[cfg(any(feature = "vulkan", feature = "cuda"))]
+pub mod gpu;
 pub mod grad_check;
 pub mod ops;
+pub mod optim;
+pub mod quant;
 pub mod tensor;
 
 pub use backend::{FoundryBackend, FoundryDevice};
 pub use block::TrainableBlock;
+pub use export::{
+    export_f32_safetensors_bytes, export_q8_safetensors_bytes, export_q8_safetensors_file,
+    quantize_matrix_q8_0_ties_even, ExportTensor, StiefelCjepV4, ARCH_VERSION_STIEFEL_BRIDGE,
+    CJEP_HEADER_BYTES, CJEP_MAGIC, STIEFEL_FLAG_CENTERED, STIEFEL_FLAG_SINKHORN_OT,
+};
 pub use grad_check::{verify_block_vjp_and_jvp, verify_loss_grad, GradCheckReport};
+pub use optim::{
+    clip_grad_norm_f64, newton_schulz_5_orthogonalize, should_route_to_muon, AdamWConfig,
+    AdamWState, CosineLrSchedule, HybridOptimizer, HybridParamSpec, MuonConfig, MuonMatrixState,
+    MuonScaleMode, MuonWorkspace, ParamRole,
+};
+pub use quant::{
+    quantize_grad_s3r_ec, s3r_ec_backward_dx, s3r_uncompensated_backward_dx, S3rEcQuantizedGrad,
+    S3rWeightBackwardView,
+};
 pub use tensor::{FoundryArena, FoundryRng, ParamGradSlice, TensorMut, TensorView};
