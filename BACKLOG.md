@@ -135,6 +135,17 @@
 
 ---
 
+## Phase L — 100% Pure-Rust Organ Foundry (`cerebro-foundry`, `L0` – `L3`, `D24`)
+
+| Slice | Branch | Core Capability & Verified Hardware Measurements (`MSG-045`..`MSG-047`, `RFC-KLM-02`) | Status |
+| :--- | :--- | :--- | :---: |
+| **`L0`** | `feat/l0-cerebro-foundry-core-and-jvp-vjp` | Bootstrap isolated `crates/cerebro-foundry` (`0` new external crates, `0` runtime deps in `cerebro-mcp`/`cerebro-api`); expose `CubeGpuContext::client(&self)`; `FoundryArena`, `FoundryBackend`, and `TrainableBlock::{forward, forward_jvp, backward}` across `LinearBlock` (`round_ties_even()` STE QAT), `RmsNormBlock`, smooth-$\epsilon^2$ `S2TripletNormBlock`, `SwiGluBlock`, 4-line implicit `ImplicitCayleyBlock` (`12 B/spin` cache), `GlialBallSquashBlock`, `[f64; 3]` 5-substep `CayleyBaoabBlock` (`3.06e-6` err), 6-head `HouseholderEwaldDeltaBlock`, `FlashAttentionBlock<64|32>`, and 5 losses (`SIGReg`, Cosine, CE, BCE, Huber) passing 4-point dyadic Richardson `f64` VJP & JVP gate (`4.09e-8 .. 7.80e-5 < 1.0e-4`). | ✅ Merged (#101) |
+| **`L1`** | `feat/l1-muon-s3r-ec-gpu-and-exporters` | 5-step quintic Newton–Schulz `Muon` (`f64` Frobenius pre-scale, short-side Gram, strict `min(rows, cols) >= 16` internal-2D routing) + `f64`-clipped `AdamW` (`HybridOptimizer`); register-shared block-32 `S3R-EC` stochastic `INT8` backprop (`rel_bias < 2.5e-3`, `99.9%` MSE variance reduction); `cubek-matmul` (`=0.4.0-pre.4`) transposed GPU GEMMs + persistent ping-pong `GpuMuonWorkspace` (`Vulkan/WGPU` `F32` default verified live on AMD Radeon 840M iGPU at `5.96e-7` max err); native 64B-aligned `.q8.safetensors` (`0` train/serve bit drift) & byte-exact `CJEP v4` exporters. | ✅ Merged (#102) |
+| **`L2`** | `feat/l2-pure-rust-train-mts-spinor` | Zero-Python `cerebro-foundry train-mts-spinor` (`std::thread::scope` multi-core CPU SIMD GEMMs + `Muon + AdamW` + final-45% `W8A8` QAT + nominal-only Galilean/Glial calibration + shock-attenuated $\mathcal{L}_{\text{fp}}$); full 28-epoch local verification on `120`-episode `96/24` MuJoCo `Exp E` dataset (`1.0000` overload & Two-Key `AUROC`, **`93.33%` `112/120` 384d `Q_soma` Hub `R@1`** beating PyTorch `90.83%`, `0.4847` holdout teacher cos, `531,464 B` `.q8.safetensors`). | ✅ Merged (#103) |
+| **`L3`** | `feat/l3-pure-rust-train-striatum-trm-and-d24` | Zero-Python `cerebro-foundry train-striatum-trm` (`M_max = 3` asynchronous carry-pool Deep Supervision, `2` no-grad warmup + `1` taped 10-layer autograd cycle, 15% `seg_idx == 1` draft corruption, `Guard 1/3` attractor settling & post-QAT `glial_calib`, 67-tool `tool_grammar.json` masking, `2,650,660 B` `.q8.safetensors` verified live on `/fast/striatum-foundry/eval_canvas.safetensors` & `cerebro_infer::StriatumTrm`) + `CHARTER.md` `D24`. | ✅ Shipped (#104) |
+
+---
+
 ## Parked / Post-`D22` Horizon
 
 - **Partial-Skeleton `PlanFsm` Prefix Masking (`MSG-008` §C.3):** Thread `Striatum-TRM` high-confidence opcode/arg skeletons (`tau = 0.88`) directly into `Broca-32M` `PlanFsm` prefix-masking so `Broca-32M` only decodes `$LITERAL` prose spans on escalated turns.

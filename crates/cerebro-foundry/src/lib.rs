@@ -14,6 +14,7 @@ pub mod optim;
 pub mod quant;
 pub mod tensor;
 pub mod train_mts_spinor;
+pub mod train_striatum_trm;
 
 pub use backend::{FoundryBackend, FoundryDevice};
 pub use block::TrainableBlock;
@@ -37,3 +38,4 @@ pub use train_mts_spinor::{
     evaluate_exp_e_mujoco_120, run_train_mts_spinor, MtsSpinorExpEReport, MtsSpinorTrainConfig,
     MtsSpinorTrainReport, EXP_E_HOLDOUT_24,
 };
+pub use train_striatum_trm::{run_train_striatum_trm, StriatumTrainConfig, StriatumTrainReport};
