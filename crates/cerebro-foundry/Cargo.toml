@@ -30,4 +30,5 @@ cubecl-runtime = { workspace = true, optional = true }
 cubek-matmul   = { workspace = true, optional = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+cerebro-spinal = { workspace = true, features = ["q8-slab"] }
+tempfile       = { workspace = true }

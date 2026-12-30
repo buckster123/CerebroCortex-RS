@@ -12,9 +12,10 @@ use cerebro_foundry::{
         GlialBallSquashBlock, HouseholderEwaldDeltaBlock, ImplicitCayleyBlock, LinearBlock,
         RmsNormBlock, S2TripletNormBlock, SwiGluBlock,
     },
-    run_train_cerebellum_mf, run_train_mts_spinor, run_train_pulvinar, run_train_striatum_trm,
-    verify_block_vjp_and_jvp, verify_loss_grad, CerebellumTrainConfig, FoundryBackend, FoundryRng,
-    MtsSpinorTrainConfig, PulvinarTrainConfig, StriatumTrainConfig, TensorView,
+    run_train_cerebellum_mf, run_train_mts_spinor, run_train_pulvinar, run_train_purkinje_wm,
+    run_train_striatum_trm, verify_block_vjp_and_jvp, verify_loss_grad, CerebellumTrainConfig,
+    FoundryBackend, FoundryRng, MtsSpinorTrainConfig, PulvinarTrainConfig, PurkinjeTrainConfig,
+    StriatumTrainConfig, TensorView,
 };
 
 #[derive(Parser, Debug)]
@@ -122,6 +123,23 @@ enum Command {
         jerk_weight: f32,
         #[arg(long, default_value_t = 0.65)]
         explore_sigma: f32,
+        #[arg(long, default_value_t = 20261230)]
+        seed: u64,
+    },
+    /// Train `purkinje-wm` (`Slice M2`) in 100% pure Rust (counterfactual action-prefix rollout + `head_risk` + `z_glial` + `W8A8` QAT).
+    TrainPurkinjeWm {
+        /// Optional pre-baked `.safetensors` counterfactual shard.
+        #[arg(long)]
+        dataset: Option<PathBuf>,
+        /// Output `.q8.safetensors` path (or output directory).
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 120)]
+        steps: usize,
+        #[arg(long, default_value_t = 16)]
+        batch_size: usize,
+        #[arg(long, default_value_t = 3.0e-3)]
+        lr: f32,
         #[arg(long, default_value_t = 20261230)]
         seed: u64,
     },
@@ -255,6 +273,33 @@ fn main() {
                 seed,
             };
             let rep = run_train_cerebellum_mf(&cfg).expect("train-cerebellum-mf failed");
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&rep).expect("serialize report")
+            );
+        }
+        Command::TrainPurkinjeWm {
+            dataset,
+            out,
+            steps,
+            batch_size,
+            lr,
+            seed,
+        } => {
+            let out_q8_path = if out.extension().and_then(|s| s.to_str()) == Some("safetensors") {
+                out
+            } else {
+                out.join("purkinje_wm_v1.q8.safetensors")
+            };
+            let cfg = PurkinjeTrainConfig {
+                dataset_path: dataset,
+                out_q8_path,
+                steps,
+                batch_size,
+                lr,
+                seed,
+            };
+            let rep = run_train_purkinje_wm(&cfg).expect("train-purkinje-wm failed");
             println!(
                 "{}",
                 serde_json::to_string_pretty(&rep).expect("serialize report")

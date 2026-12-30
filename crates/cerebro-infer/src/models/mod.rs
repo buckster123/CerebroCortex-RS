@@ -9,6 +9,7 @@ pub mod clip;
 pub mod mts_jepa;
 pub mod mts_spinor;
 pub mod pulvinar;
+pub mod purkinje_wm;
 pub mod striatum_trm;
 pub mod vl_jepa;
 pub mod wernicke;
@@ -67,6 +68,14 @@ pub use pulvinar::{
     PULVINAR_LIFT_EPS_SQ, PULVINAR_PATCHES, PULVINAR_PATCH_DIM, PULVINAR_PATCH_GRID,
     PULVINAR_PATCH_SIZE, PULVINAR_ROUNDS, PULVINAR_SLOTS, PULVINAR_SPINS, PULVINAR_VISOR_BYTES,
     PULVINAR_VISOR_H, PULVINAR_VISOR_W,
+};
+pub use purkinje_wm::{
+    extract_action_prefixes_3x32, factor_somatic_body_chains_4x16, PurkinjeBranchPrediction,
+    PurkinjeConfig, PurkinjeDecision, PurkinjeWorldModel, PURKINJE_ACT_PREFIXES,
+    PURKINJE_BATCH_ROWS, PURKINJE_CHAIN_FEAT_DIM, PURKINJE_DIM, PURKINJE_FF_DIM,
+    PURKINJE_GATE_UP_DIM, PURKINJE_K_BRANCHES, PURKINJE_LAYERS, PURKINJE_LIFT_EPS_SQ,
+    PURKINJE_PREFIX_FEAT_DIM, PURKINJE_RISK_DIM, PURKINJE_SLOTS, PURKINJE_SLOT_MIX_DIM,
+    PURKINJE_SOMA_CHAINS, PURKINJE_SPINS, PURKINJE_THINK_TICKS, PURKINJE_YZ_DIM,
 };
 pub use striatum_trm::{
     decode_planfsm_mode_a, ordered_tool_arg_positions, pool_span_boundary_reinforced,

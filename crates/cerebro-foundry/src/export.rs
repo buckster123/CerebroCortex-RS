@@ -61,6 +61,9 @@ fn is_f32_preserved_2d(name: &str) -> bool {
         || name == "head_glial"
         || name == "w_soma_chain"
         || name == "w_act_prefix"
+        || name == "slot_role_emb"
+        || name == "y_init"
+        || name == "z_init"
 }
 
 fn is_embedding_lookup_table(name: &str) -> bool {
