@@ -1,5 +1,5 @@
 ---
-description: "Project operating charter for CerebroCortex-RS — locked decisions, 8-crate architecture, dual-brain ops map, verification gate, FORGE exo-brain loop, and self-evolutionary maintenance rules."
+description: "Project operating charter for CerebroCortex-RS — locked decisions, 9-crate architecture, dual-brain ops map, verification gate, FORGE exo-brain loop, and self-evolutionary maintenance rules."
 ---
 
 # GEMINI.md — CerebroCortex-RS Agent & Developer Guide
@@ -10,7 +10,7 @@ description: "Project operating charter for CerebroCortex-RS — locked decision
 
 Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
 
-**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D23`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
+**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D24`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
 
 Siblings: `../ApexOS-RS` (`agentd` `plugins.toml` host) · `../Hadron-RS` (`hadron-cerebro` out-of-process consumer) · `../Prefrontal-RS` (`/api/cortex` consumer) · Read-only reference: `../CerebroCortex` (Python original — **do NOT modify**).
 
@@ -18,38 +18,39 @@ Siblings: `../ApexOS-RS` (`agentd` `plugins.toml` host) · `../Hadron-RS` (`hadr
 
 ## 1. What This Is
 
-`CerebroCortex-RS` stores six memory types (`episodic`, `semantic`, `procedural`, `affective`, `prospective`, `schematic`) across four durability layers (`sensory`, `working`, `long_term`, `cortex`) in a **single SQLite file** (pure-Rust `cerebro-ann` `RaBitQ + Q8_0` ANN + FTS5 BM25 fallback + rebuildable in-memory `petgraph` + `cerebro-spinal` lock-free nervous bus), served over a 67-tool MCP-over-stdio drop-in, an `axum` REST API + embedded **Lucida** 5-lens Canvas2D observatory, a `clap` CLI, and a native Slint observatory mirror.
+`CerebroCortex-RS` stores six memory types (`episodic`, `semantic`, `procedural`, `affective`, `prospective`, `schematic`) across four durability layers (`sensory`, `working`, `long_term`, `cortex`) in a **single SQLite file** (`cerebro-ann` `RaBitQ + Q8_0` ANN + FTS5 BM25 + `petgraph` + `cerebro-spinal` lock-free bus), served over a 67-tool MCP-over-stdio server, an `axum` REST API + embedded **Lucida** 5-lens observatory, a `clap` CLI, and a native Slint mirror.
 
 ```text
 crates/
-  cerebro-infer/    # Pure-Rust inference substrate — mmap Separated Q8_0/F16, WordPiece/CLIP-BPE, SIMD, opt-in Vulkan/CUDA, 384d VL-JEPA, Wernicke-1.5M & Broca-32M FiD
-  cerebro-ann/      # Pure-Rust centered RaBitQ (`[u64; 6]` hardware POPCNT + tau_k pruning) + Separated Q8_0 SIMD ANN engine (zero sqlite-vec C, D23)
-  cerebro-spinal/   # Zero-crate lock-free nervous bus — CachePadded, TripleBuffer/AtomicPodCell, SpscRing, 3.7µs Q8 HotHazardSlab & 64 KiB /dev/shm seqlock IPC (D23)
-  cerebro/          # Core library — types, models, ACT-R/FSRS/spreading/L5 math, 9 engines, ops firewall (`ops/`), SLM relay (`relay/`), SpinalBus, Micro-JEPA, topology, SQLite/memories_ann/petgraph
+  cerebro-infer/    # Pure-Rust inference — mmap Separated Q8_0/F16, WordPiece/BPE, SIMD, opt-in Vulkan/CUDA, VL-JEPA, Wernicke-1.5M & Broca-32M FiD
+  cerebro-ann/      # Pure-Rust centered RaBitQ (`[u64; 6]` POPCNT + tau_k) + Separated Q8_0 SIMD ANN (zero sqlite-vec C, D23)
+  cerebro-spinal/   # Zero-crate lock-free bus — CachePadded, TripleBuffer/AtomicPodCell, SpscRing, 3.7µs Q8 HotHazardSlab & /dev/shm IPC (D23)
+  cerebro-foundry/  # Isolated 100%-Rust organ trainer — tape-free VJP + dual JVP, Muon/AdamW, S3R-EC, cubek-matmul GPU GEMMs & Q8/CJEPv4 export (D24)
+  cerebro/          # Core library — ACT-R/FSRS/spreading/L5 math, 9 engines, ops firewall, SLM relay, SpinalBus, Micro-JEPA, topology, SQLite/ANN/petgraph
   cerebro-mcp/      # `cerebro-mcp` — 67-tool (`--profile=full`) & 3-verb (`--profile=slm`) JSON-RPC 2.0 MCP-over-stdio server
   cerebro-api/      # `cerebro-api` — axum 0.8 REST API (:8765, `/api/relay`, `/api/chat` SSE) + embedded `ui-web/` Lucida observatory
   cerebro-cli/      # `cerebro` — clap CLI for terminal inspection & administration
 ui-web/             # Lucida 5-lens web observatory + `"Ask Cortex"` streaming console drawer (vanilla Canvas2D/JS/CSS)
 ui-slint/           # `cerebro-ui` — native Slint mirror of Lucida (Atlas + Thought + Dashboard)
 site/               # GitHub Pages Lucida showcase (`index.html` + `telemetry.json`)
-paper/              # 18-page hardware-grounded LaTeX manuscript (`main.pdf`) & provenance-stamped `results/*.json`
-docs/CHARTER.md     # Binding decisions D1-D23, scope fence, license & storage locks
+paper/              # 18-page hardware-grounded LaTeX manuscript (`main.pdf`) & provenance `results/*.json`
+docs/CHARTER.md     # Binding decisions D1-D24, scope fence, license & storage locks
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching any subsystem
 ARCHITECTURE.md     # Cognitive model, storage schema, engine pipeline, 8-phase dream & language-center reference
-BACKLOG.md          # Active slice ledger (S0..S2d + J0..J4 + L0..L4 + T0..T3 + I0..I4 + P0..P4 + B0..B5 + SP1..SP5d + E1..E5 + K0..K3)
+BACKLOG.md          # Active slice ledger (S0..S2d + J0..J4 + L0..L4 + T0..T3 + I0..I4 + P0..P4 + B0..B5 + SP1..SP5d + E1..E5 + K0..K3 + L0..L3)
 ```
 
 ---
 
-## 2. Locked Decisions (`docs/CHARTER.md` `D1`–`D23`)
+## 2. Locked Decisions (`docs/CHARTER.md` `D1`–`D24`)
 
-- **Single-File SQLite Truth, Lock-Free `RaBitQ` ANN & Spinal Bus (`D1`, `D2`, `D22`, `D23`):** SQLite (`WAL` + `busy_timeout`) is the single source of truth; `petgraph`, `memories_ann` (pure-Rust `cerebro-ann` `RaBitQ + Separated Q8_0` lock-free snapshot + phrase/unigram `OR` `bm25(0,1,0.1)` FTS5 + $k=60$ hybrid RRF; legacy `vec0` auto-evicted), and `SpinalBus` (`HotHazardSlab` + `SpscRing` WAL coalescer + optional `CEREBRO_SPINAL_SHM` `/dev/shm` seqlock IPC) are derived caches. Explicit CRUD writes update SQLite + `RabitqIndex` synchronously; cross-process sync uses `PRAGMA data_version`.
-- **Sacred 67-Tool MCP Contract & `--profile=slm` Relay (`D3`, `D20`, `D22`):** Hand-rolled newline-delimited JSON-RPC (`"2024-11-05"`), `stdout` strictly reserved for JSON-RPC frames (`tracing` $\rightarrow$ `stderr` only), `initialize` + `ping` inside the main loop (`initialized: bool` guard). Default `--profile=full` preserves all 67 tools; `--profile=slm` exposes 3 verbs (`cerebro_ask`, `cerebro_save`, `cerebro_act` w/ Two-Phase Atomic `steps?` multi-op DAG) enforced by `cerebro::ops` (`ExecMode` + `38/17/12` firewall + `confirm_id` binding).
+- **Single-File SQLite Truth, Lock-Free `RaBitQ` ANN & Spinal Bus (`D1`, `D2`, `D22`, `D23`):** SQLite (`WAL` + `busy_timeout`) is primary truth; `petgraph`, `memories_ann` (`cerebro-ann` `RaBitQ + Separated Q8_0` lock-free snapshot + phrase/unigram `OR` `bm25(0,1,0.1)` FTS5 + $k=60$ RRF; legacy `vec0` auto-evicted), and `SpinalBus` (`HotHazardSlab` + `SpscRing` WAL coalescer + optional `CEREBRO_SPINAL_SHM` `/dev/shm` IPC) are derived caches. Explicit CRUD writes update SQLite + `RabitqIndex` synchronously; cross-process sync uses `PRAGMA data_version`.
+- **Sacred 67-Tool MCP Contract & `--profile=slm` Relay (`D3`, `D20`, `D22`):** Hand-rolled newline-delimited JSON-RPC (`"2024-11-05"`), `stdout` strictly for JSON-RPC (`tracing` $\rightarrow$ `stderr`), `initialize` + `ping` inside main loop (`initialized: bool` guard). `--profile=full` preserves all 67 tools; `--profile=slm` exposes 3 verbs (`cerebro_ask`, `cerebro_save`, `cerebro_act` w/ Two-Phase Atomic `steps?` DAG) over `cerebro::ops` (`ExecMode` + `38/17/12` firewall + `confirm_id`).
 - **Honest Degrades & Nano Tier (`D4`):** Empty `CEREBRO_EMBED_MODEL=""` degrades to FTS5-only (~23 MB RSS, `0 B` `RabitqIndex` & `HotHazardSlab`); missing LLM keys skip LLM dream phases honestly; missing SLM weights degrade `broca_32m -> wernicke_1.5m + MMR -> rule_lite`.
-- **Multi-Agent Read vs. Write Isolation (`D5`):** `Visibility::Shared` is the commons read default (`Private` requires `agent_id`), while mutating/destructive operations enforce write ownership (`agent_id` match) when scoped.
-- **Gemini-First Multi-Provider LLM/VLM (`D6`):** Google Gemini (`v1beta` `:streamGenerateContent?alt=sse` with `thought`-part filtering) and `ApexRouter` / OpenAI-compatible endpoints are primary LLM/VLM targets; Ollama and Anthropic remain optional.
-- **Pure-Rust Core, Inference & License Boundary (`D7`, `D8`, `D18`, `D23`):** Core crates (`cerebro-infer`, `cerebro-ann`, `cerebro-spinal`, `cerebro`, `cerebro-mcp`, `cerebro-api`, `cerebro-cli`) stay 100% MIT/Apache-2.0 commercial-safe (`memmap2` + `safetensors` `Separated Q8_0` SIMD, `reqwest` `rustls-tls`, bundled `rusqlite`, `lopdf`, opt-in `vulkan`/`cuda` `CubeCL`, zero `sqlite-vec` C FFI). `ui-slint` (`cerebro-ui`) is an isolated desktop binary never linked by core crates.
-- **Micro-JEPA, Platonic Bridges, Layer-5, Topology, Language Center & Opt-In Spinor/TRM (`D13`, `D16`–`D22`):** Pure-Rust `CJEP` predictive coding (`J1–J4`), Stiefel Procrustes + Sinkhorn OT bridges (`arch_version = 4`, `P0–P4`), Layer-5 apical-basal gating & BTSP/RPE (`L0–L4`), `AutoDensity`-gated flag-complex topology (`CEREBRO_TOPO_MODE=auto`, `T0–T3`, `E2`), onboard `Wernicke-1.5M` + `Broca-32M` FiD (`PlanFsm` SSE in `/api/chat` & Lucida `"Ask Cortex"`, `B0–B5`), and opt-in Spinor-Cybernetics (`CEREBRO_SPINOR_*`, `CEREBRO_MTS_SPINOR`, `CEREBRO_STRIATUM_TRM`, `false` default: $\tilde{S}^{383}$ `BAOAB`, $SO(4)$ precession, $(S^2)^C$ `W8A8` SIMD, `mts-spinor-v1.1` & `striatum-trm-v1.1`, `SP1–SP5d`, `E3–E4`).
+- **Multi-Agent Read vs. Write Isolation (`D5`):** `Visibility::Shared` is the commons read default (`Private` requires `agent_id`), while mutating/destructive calls enforce write ownership (`agent_id` match) when scoped.
+- **Gemini-First Multi-Provider LLM/VLM (`D6`):** Google Gemini (`v1beta` `:streamGenerateContent?alt=sse` w/ `thought` filtering) and `ApexRouter` / OpenAI-compatible endpoints are primary LLM/VLM targets; Ollama and Anthropic remain optional.
+- **Pure-Rust Core, Inference, Foundry & License Boundary (`D7`, `D8`, `D18`, `D23`, `D24`):** Core crates (`cerebro-infer`, `cerebro-ann`, `cerebro-spinal`, `cerebro`, `cerebro-mcp`, `cerebro-api`, `cerebro-cli`) and isolated organ trainer `cerebro-foundry` (never linked by `cerebro-mcp`/`cerebro-api`; tape-free VJP + dual `forward_jvp`, `Muon + AdamW`, `S3R-EC`, `cubek-matmul` GPU GEMMs, zero-Python `train-mts-spinor` & `train-striatum-trm`) stay 100% MIT/Apache-2.0 commercial-safe (`memmap2` + `safetensors` `Q8_0` SIMD, `rustls-tls`, bundled `rusqlite`, `lopdf`, opt-in `vulkan`/`cuda` `CubeCL`, zero `sqlite-vec` C). `ui-slint` (`cerebro-ui`) is an isolated desktop binary never linked by core crates.
+- **Micro-JEPA, Platonic Bridges, Layer-5, Topology, Language Center & Spinor/TRM (`D13`, `D16`–`D22`):** Pure-Rust `CJEP` (`J1–J4`), Stiefel Procrustes + Sinkhorn OT bridges (`v4`, `P0–P4`), Layer-5 apical-basal gating & BTSP/RPE (`L0–L4`), `AutoDensity` flag-complex topology (`CEREBRO_TOPO_MODE=auto`, `T0–T3`, `E2`), onboard `Wernicke-1.5M` + `Broca-32M` FiD (`PlanFsm` SSE in `/api/chat` & Lucida `"Ask Cortex"`, `B0–B5`), and opt-in Spinor-Cybernetics (`CEREBRO_SPINOR_*`, `CEREBRO_MTS_SPINOR`, `CEREBRO_STRIATUM_TRM`, `false` default: $\tilde{S}^{383}$ `BAOAB`, $SO(4)$ precession, $(S^2)^C$ `W8A8` SIMD, `mts-spinor-v1.1` & `striatum-trm-v1.1`, `SP1–SP5d`, `E3–E4`).
 - **Two Active Workstation Brains (`D10`):**
   1. **AGY / Colony Dev Brain:** `CEREBRO_DATA_DIR=/home/andre/Projects/CerebroCortex/data`
   2. **ApexOS `agentd` Service Brain (`:8765`):** `CEREBRO_DATA_DIR=/var/lib/agentd/cerebro`
@@ -103,13 +104,13 @@ All Cerebro calls for this repo use **`agent_id="FORGE"`**:
 
 | File | Load when working on |
 |---|---|
-| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D23`, license boundary, scope fence** |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D24`, license boundary, scope fence** |
 | [`docs/klm/`](docs/klm/) | **RFC-KLM-00..03 `RaBitQ` ANN, `SpinalBus`, `cerebro-foundry` & Robotics (`D23`–`D25`)** |
 | [`paper/main.pdf`](paper/main.pdf) | **18-page empirical paper (`Exp A..E`) & Appendix D `v1.3.0` (`D22`)** |
 | [`docs/spinor-trm/GROUNDING_CONTRACT.md`](docs/spinor-trm/GROUNDING_CONTRACT.md) | **Opt-in `D21`/`D22` Spinor-Cybernetics & `striatum-trm-v1.1` contract** |
 | [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | **Cognitive math, SQLite schema, 9 engines, Dream & 67-tool / SLM contract** |
-| [`BACKLOG.md`](BACKLOG.md) | **Active slice ledger (`S0..K3`)** |
+| [`BACKLOG.md`](BACKLOG.md) | **Active slice ledger (`S0..L3`)** |
 | [`docs/language-center/`](docs/language-center/) | **RFC-BROCA-00..02 `Wernicke-1.5M` + `Broca-32M` FiD & `--profile=slm`** |
 | [`docs/platonic/`](docs/platonic/) | **RFC-PLATONIC-00..02 Stiefel Procrustes, Somatic Columns & CUDA Foundry** |
 | [`docs/UI-DESIGN.md`](docs/UI-DESIGN.md) | **Lucida 5-lens web (`ui-web/`) & native (`ui-slint/`) observatory charter** |

@@ -57,21 +57,22 @@ flowchart LR
 
 ---
 
-## Workspace layout (8 Cargo members + `ui-web/`)
+## Workspace layout (9 Cargo members + `ui-web/`)
 
 ```text
 CerebroCortex-RS/
-├── Cargo.toml                        # Workspace (8 members)
+├── Cargo.toml                        # Workspace (9 members: 8 MIT core + ui-slint)
 ├── Cargo.lock                        # Committed for reproducible x86_64 & Pi 5 builds
 ├── GEMINI.md                         # Primary agent & developer operating charter
 ├── ARCHITECTURE.md                   # This file
-├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4, P0..P4, B0..B5, SP1..SP5d, E1..E5, K0..K3)
+├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4, P0..P4, B0..B5, SP1..SP5d, E1..E5, K0..K3, L0..L3)
 ├── CONTRIBUTING.md                   # PR & contribution guide
 ├── LICENSE                           # MIT (core crates; see ui-slint/README.md for Slint binary terms)
 ├── paper/                            # 18-page hardware-grounded LaTeX manuscript (main.pdf, main.bbl) & provenance results/*.json
 ├── docs/
-│   ├── CHARTER.md                    # Binding decisions D1-D22
+│   ├── CHARTER.md                    # Binding decisions D1-D24
 │   ├── gotchas.md                    # Failure-earned sharp-edges ledger
+│   ├── klm/                          # RFC-KLM-00..03 RaBitQ ANN, SpinalBus, cerebro-foundry & Robotics (D23-D25)
 │   ├── UI-DESIGN.md                  # Lucida 5-lens observatory charter & field notes
 │   ├── MAKEOVER_REVIEW_AND_JEPA_PLAN.md
 │   ├── spinor-trm/                   # GROUNDING_CONTRACT.md for D21 Spinor-Cybernetics & striatum-trm-v1
@@ -94,6 +95,9 @@ CerebroCortex-RS/
 │   │   │   └── models/               # BgeSmall, BertJepa, ClipVitB32, VlJepa, AudioJepa, MtsJepa, MtsSpinor, Wernicke, Broca, StriatumTrm
 │   │   └── benches/
 │   │       └── bge_bench.rs          # Criterion Separated Q8_0 SIMD benchmarks
+│   ├── cerebro-ann/                  # Pure-Rust centered RaBitQ (`[u64; 6]` POPCNT + tau_k) + Separated Q8_0 SIMD ANN (MIT, D23)
+│   ├── cerebro-spinal/               # Zero-crate lock-free nervous bus — CachePadded, TripleBuffer/AtomicPodCell, SpscRing, HotHazardSlab & /dev/shm IPC (MIT, D23)
+│   ├── cerebro-foundry/              # Isolated 100%-Rust organ training engine — tape-free VJP + dual-number JVP, Muon/AdamW, S3R-EC, cubek-matmul GPU GEMMs & Q8/CJEPv4 exporters (MIT, D24)
 │   ├── cerebro/                      # Library — cognitive core (MIT)
 │   │   ├── src/
 │   │   │   ├── lib.rs

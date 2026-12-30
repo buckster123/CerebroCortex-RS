@@ -1264,6 +1264,7 @@ dependencies = [
  "cubecl-runtime",
  "cubek-matmul",
  "half",
+ "memmap2",
  "safetensors",
  "serde",
  "serde_json",

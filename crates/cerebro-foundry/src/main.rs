@@ -12,8 +12,8 @@ use cerebro_foundry::{
         GlialBallSquashBlock, HouseholderEwaldDeltaBlock, ImplicitCayleyBlock, LinearBlock,
         RmsNormBlock, S2TripletNormBlock, SwiGluBlock,
     },
-    run_train_mts_spinor, verify_block_vjp_and_jvp, verify_loss_grad, FoundryBackend, FoundryRng,
-    MtsSpinorTrainConfig, TensorView,
+    run_train_mts_spinor, run_train_striatum_trm, verify_block_vjp_and_jvp, verify_loss_grad,
+    FoundryBackend, FoundryRng, MtsSpinorTrainConfig, StriatumTrainConfig, TensorView,
 };
 
 #[derive(Parser, Debug)]
@@ -55,6 +55,31 @@ enum Command {
         #[arg(long, default_value_t = 20261230)]
         seed: u64,
     },
+    /// Train `striatum-trm` (`Slice L3`) in 100% pure Rust (`M_max = 3` Deep Supervision + `W8A8` QAT) and export `.q8.safetensors`.
+    TrainStriatumTrm {
+        /// Pre-baked `.safetensors` shard (`x_canvas_fp16`, `target_opcodes`, ...) or `.jsonl` dataset.
+        #[arg(long)]
+        dataset: Option<PathBuf>,
+        /// Optional separate evaluation `.safetensors` shard.
+        #[arg(long)]
+        eval_shard: Option<PathBuf>,
+        /// Optional `tool_grammar.json` path (auto-discovered beside `--dataset` when present).
+        #[arg(long)]
+        grammar_json: Option<PathBuf>,
+        /// Output `.q8.safetensors` path (or output directory).
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 240)]
+        steps: usize,
+        #[arg(long, default_value_t = 32)]
+        batch_size: usize,
+        #[arg(long, default_value_t = 3.0e-3)]
+        lr: f32,
+        #[arg(long, default_value_t = 256)]
+        eval_limit: usize,
+        #[arg(long, default_value_t = 20261230)]
+        seed: u64,
+    },
 }
 
 fn main() {
@@ -88,6 +113,39 @@ fn main() {
                 seed,
             };
             let rep = run_train_mts_spinor(&cfg).expect("train-mts-spinor failed");
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&rep).expect("serialize report")
+            );
+        }
+        Command::TrainStriatumTrm {
+            dataset,
+            eval_shard,
+            grammar_json,
+            out,
+            steps,
+            batch_size,
+            lr,
+            eval_limit,
+            seed,
+        } => {
+            let out_q8_path = if out.extension().and_then(|s| s.to_str()) == Some("safetensors") {
+                out
+            } else {
+                out.join("model.q8.safetensors")
+            };
+            let cfg = StriatumTrainConfig {
+                dataset_path: dataset,
+                eval_shard_path: eval_shard,
+                grammar_json_path: grammar_json,
+                out_q8_path,
+                steps,
+                batch_size,
+                lr,
+                eval_limit,
+                seed,
+            };
+            let rep = run_train_striatum_trm(&cfg).expect("train-striatum-trm failed");
             println!(
                 "{}",
                 serde_json::to_string_pretty(&rep).expect("serialize report")
