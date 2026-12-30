@@ -465,10 +465,12 @@ impl CerebroCortex {
             .await?;
         let platonic = self.build_platonic_telemetry(&snap, round3);
         let language_center = self.build_language_center_telemetry();
+        let ann = storage.vector.ann_telemetry_json();
         if let Some(root) = v.as_object_mut() {
             root.insert("topology".into(), topo);
             root.insert("platonic".into(), platonic);
             root.insert("language_center".into(), language_center);
+            root.insert("ann".into(), ann);
         }
         Ok(v)
     }

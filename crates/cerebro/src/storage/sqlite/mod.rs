@@ -1,7 +1,4 @@
-use std::{
-    path::Path,
-    sync::{Arc, OnceLock},
-};
+use std::{path::Path, sync::Arc};
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -9,6 +6,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     models::AssociativeLink,
+    storage::ann::AnnIndexHandle,
     types::{MemoryId, MemoryType},
 };
 
@@ -27,27 +25,6 @@ mod schema;
 mod tests;
 
 pub use links::WakingLtpUpdate;
-
-/// Register the sqlite-vec extension exactly once for the process.
-/// Uses `sqlite3_auto_extension` so every subsequent `Connection::open*` call has `vec0`.
-fn register_sqlite_vec() -> bool {
-    static REGISTERED: OnceLock<bool> = OnceLock::new();
-    *REGISTERED.get_or_init(|| {
-        unsafe {
-            use rusqlite::ffi::sqlite3_auto_extension;
-            use sqlite_vec::sqlite3_vec_init;
-            type ExtInit = unsafe extern "C" fn(
-                *mut rusqlite::ffi::sqlite3,
-                *mut *mut std::os::raw::c_char,
-                *const rusqlite::ffi::sqlite3_api_routines,
-            ) -> std::os::raw::c_int;
-            sqlite3_auto_extension(Some(std::mem::transmute::<*const (), ExtInit>(
-                sqlite3_vec_init as *const (),
-            )));
-        }
-        true
-    })
-}
 
 /// Restrict data directory (`0700`) and SQLite/WAL/SHM files (`0600`) to the
 /// owning Unix user (`H-14` / `D10`). Best-effort on parent dirs when pointing
@@ -96,7 +73,8 @@ fn tighten_db_permissions(_path: &Path, _created_parent: bool) {}
 /// Graph and vector index are derived from this; never written independently.
 pub struct SqliteStore {
     pub(super) conn: Arc<Mutex<Connection>>,
-    /// True when `sqlite-vec` was registered and `memory_vectors` (`distance_metric=cosine`) exists.
+    pub(crate) ann: AnnIndexHandle,
+    /// True when pure-Rust `cerebro-ann` (`RaBitQ + Separated Q8_0`) vector search is compiled in (`D23`).
     pub vec_available: bool,
 }
 
@@ -131,7 +109,6 @@ impl SqliteStore {
             }
         }
 
-        register_sqlite_vec();
         let mut conn = Connection::open(path)?;
         // CB-002: two daemons (cerebro-mcp + cerebro-api) share one DB file.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -139,7 +116,7 @@ impl SqliteStore {
             "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;",
         )?;
 
-        // Base schema (no vec0 dependency)
+        // Base schema (pure SQLite + FTS5 + `memories_ann`, zero C vector extensions)
         conn.execute_batch(schema::SCHEMA_SQL)?;
 
         // One-time migration from Python CerebroCortex schema (if `memory_nodes` is present).
@@ -153,14 +130,17 @@ impl SqliteStore {
         schema::ensure_fts_triggers(&conn)?;
         schema::ensure_episodes_consolidated_column(&conn)?;
 
-        // Ensure `memory_vectors` uses `distance_metric=cosine` (`C-01`), transparently
-        // upgrading legacy L2 `vec0` tables by re-indexing live `memories.embedding` blobs.
-        let vec_available = schema::ensure_cosine_vec0(&mut conn);
+        // Evict legacy `sqlite-vec` (`vec0`) virtual + shadow tables (rescuing any missing
+        // `memories.embedding` blobs first) and hydrate/backfill pure-Rust `memories_ann` (`D23`).
+        schema::migrate_evict_legacy_vec0(&mut conn)?;
+        let ann = AnnIndexHandle::load_or_backfill_sync(&mut conn)?;
+        let vec_available = ann.is_available();
 
         tighten_db_permissions(path, created_parent);
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            ann,
             vec_available,
         })
     }
@@ -168,6 +148,17 @@ impl SqliteStore {
     /// Clone the shared connection `Arc` — used by `VectorStore`.
     pub fn shared_conn(&self) -> Arc<Mutex<Connection>> {
         self.conn.clone()
+    }
+
+    /// Clone the shared lock-free `RabitqIndex` snapshot handle — used by `VectorStore`.
+    pub fn ann_handle(&self) -> AnnIndexHandle {
+        self.ann.clone()
+    }
+
+    /// Reload the in-memory `RabitqIndex` snapshot after a foreign commit (`PRAGMA data_version`).
+    pub async fn sync_ann_from_sqlite(&self) -> Result<()> {
+        let mut conn = self.conn.lock().await;
+        self.ann.reload_from_conn(&mut conn)
     }
 
     /// SQLite's cross-connection change counter (`PRAGMA data_version`).

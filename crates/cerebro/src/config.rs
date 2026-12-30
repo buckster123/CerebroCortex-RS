@@ -550,7 +550,7 @@ impl BrainTier {
         }
         #[cfg(not(feature = "embeddings"))]
         {
-            return Self::Nano;
+            Self::Nano
         }
         #[cfg(feature = "embeddings")]
         {

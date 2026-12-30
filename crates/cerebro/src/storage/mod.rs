@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+pub mod ann;
 pub mod graph;
 pub mod sqlite;
 pub mod vector;
@@ -85,9 +86,10 @@ impl StorageCoordinator {
         }
         self.jepa_step_counts = latest_jepa;
         self.graph = graph::GraphStore::from_snapshot(ids, links);
+        self.sqlite.sync_ann_from_sqlite().await?;
         self.graph_data_version = snap_version;
         tracing::debug!(
-            "graph + jepa watermarks synced after foreign commit (data_version {snap_version})"
+            "graph + ann + jepa watermarks synced after foreign commit (data_version {snap_version})"
         );
         Ok(true)
     }

@@ -41,11 +41,11 @@ serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"
 # Storage
 rusqlite    = { version = "0.41", features = ["bundled", "blob"] }
-sqlite-vec  = "0.1"
 # Graph
 petgraph    = "0.6"
-# Pure-Rust inference substrate (`crates/cerebro-infer`, `D18`)
+# Pure-Rust inference & RaBitQ ANN substrates (`crates/cerebro-infer`, `crates/cerebro-ann`, `D18`, `D23`)
 cerebro-infer          = { path = "crates/cerebro-infer" }
+cerebro-ann            = { path = "crates/cerebro-ann" }
 safetensors            = "0.8"
 memmap2                = "0.9"
 half                   = "2.7"
