@@ -163,6 +163,56 @@ enum Command {
         #[command(subcommand)]
         cmd: DreamCmd,
     },
+    /// Run real-time sub-cortical robotics MPC daemon over `/dev/shm` SpinalShm (`D25`)
+    SpinalMpc {
+        #[arg(long, default_value = "bdx-blue-01")]
+        node_id: String,
+        #[arg(long, default_value = "/dev/shm/cerebro_spinal_bdx.shm")]
+        shm: std::path::PathBuf,
+        #[arg(long)]
+        pulvinar: Option<std::path::PathBuf>,
+        #[arg(long)]
+        cerebellum: Option<std::path::PathBuf>,
+        #[arg(long)]
+        purkinje: Option<std::path::PathBuf>,
+        #[arg(long)]
+        mts_spinor: Option<std::path::PathBuf>,
+        #[arg(long)]
+        soma_bridge: Option<std::path::PathBuf>,
+        #[arg(long)]
+        goal: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        hz: u32,
+        #[arg(long, default_value_t = 2)]
+        pulvinar_stride: usize,
+        #[arg(long)]
+        purkinje_think_ticks: Option<usize>,
+        #[arg(long)]
+        max_ticks: Option<usize>,
+        #[arg(long, default_value_t = 2500)]
+        idle_timeout_ms: u64,
+        #[arg(long, default_value_t = 12)]
+        btsp_lookback_ticks: usize,
+        #[arg(long)]
+        no_btsp_write: bool,
+        #[arg(long)]
+        summary_json: Option<std::path::PathBuf>,
+    },
+    /// Bake zero-drift `Cerebellum-MF` & `Purkinje-WM` `.safetensors` shards from raw MuJoCo episodes (`D25`)
+    SpinalBakeShards {
+        #[arg(long)]
+        raw_shard: std::path::PathBuf,
+        #[arg(long)]
+        pulvinar: std::path::PathBuf,
+        #[arg(long)]
+        mts_spinor: Option<std::path::PathBuf>,
+        #[arg(long)]
+        soma_bridge: Option<std::path::PathBuf>,
+        #[arg(long)]
+        out_cerebellum: std::path::PathBuf,
+        #[arg(long)]
+        out_purkinje: std::path::PathBuf,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1235,6 +1285,75 @@ async fn execute_cli(cli: Cli, brain: Arc<CerebroCortex>) -> Result<()> {
                 out(&v, json);
             }
         },
+
+        Command::SpinalMpc {
+            node_id,
+            shm,
+            pulvinar,
+            cerebellum,
+            purkinje,
+            mts_spinor,
+            soma_bridge,
+            goal,
+            hz,
+            pulvinar_stride,
+            purkinje_think_ticks,
+            max_ticks,
+            idle_timeout_ms,
+            btsp_lookback_ticks,
+            no_btsp_write,
+            summary_json,
+        } => {
+            let cfg = cerebro::robotics::SpinalMpcConfig {
+                node_id,
+                shm_path: shm,
+                pulvinar_path: pulvinar,
+                cerebellum_path: cerebellum,
+                purkinje_path: purkinje,
+                mts_spinor_path: mts_spinor,
+                soma_bridge_path: soma_bridge,
+                goal_text: goal,
+                target_hz: hz,
+                pulvinar_stride,
+                purkinje_think_ticks,
+                max_ticks,
+                idle_timeout_ms,
+                btsp_eligibility_lookback_ticks: btsp_lookback_ticks,
+                enable_btsp_wal_write: !no_btsp_write,
+            };
+            let rep = cerebro::robotics::run_spinal_mpc_loop(&brain, &cfg).await?;
+            let val = serde_json::to_value(&rep)?;
+            if let Some(p) = summary_json {
+                if let Some(parent) = p.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                std::fs::write(&p, serde_json::to_string_pretty(&val)?)?;
+            }
+            out(&val, true);
+        }
+
+        Command::SpinalBakeShards {
+            raw_shard,
+            pulvinar,
+            mts_spinor,
+            soma_bridge,
+            out_cerebellum,
+            out_purkinje,
+        } => {
+            let val = cerebro::robotics::bake_robotics_organ_shards(
+                &brain,
+                &raw_shard,
+                &pulvinar,
+                mts_spinor.as_deref(),
+                soma_bridge.as_deref(),
+                &out_cerebellum,
+                &out_purkinje,
+            )
+            .await?;
+            out(&val, true);
+        }
     }
 
     Ok(())
