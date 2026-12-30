@@ -2127,7 +2127,11 @@ fn assemble_token_budget_context(
 // ---------------------------------------------------------------------------
 
 async fn audit_prod_colony_homology_density(encoder: &BgeSmallEncoder) -> Result<Value> {
-    let live_db = PathBuf::from("/home/andre/Projects/CerebroCortex/data/cerebro.db");
+    let live_db = std::env::var("CEREBRO_DATA_DIR")
+        .map(|d| PathBuf::from(d).join("cerebro.db"))
+        .unwrap_or_else(|_| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../CerebroCortex/data/cerebro.db")
+        });
     if !live_db.is_file() {
         return Ok(json!({"available": false}));
     }

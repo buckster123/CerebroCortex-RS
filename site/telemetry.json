@@ -1,11 +1,11 @@
 {
-  "updated_at": "2026-12-28T19:45:00Z",
+  "updated_at": "2026-12-30T01:45:00Z",
   "brain_label": "FORGE Colony Workstation Brain",
-  "hardware_bench": "AMD Ryzen AI 5 340 (Zen 5 AVX512_VNNI + Radeon 840M UMA) · 2× RTX 5090 & Colab T4 Foundry (D19–D21)",
+  "hardware_bench": "AMD Ryzen AI 5 340 (Zen 5 AVX512_VNNI + 10W XDNA 2 NPU) · Raspberry Pi 5 (4GB/8GB NEON SDOT) · 2× RTX 5090 & Colab T4 Foundry (D19–D22)",
   "headline": {
     "crates": 6,
     "mcp_tools": 67,
-    "passing_tests": 423,
+    "passing_tests": 428,
     "nano_rss_mb": 23,
     "bge_q8_mib": 45.78,
     "stripped_mcp_mib": 13,
@@ -30,15 +30,20 @@
     "broca_fsm_valid_pct": 100.0,
     "broca_op1_acc_pct": 88.13,
     "broca_abstain_recall_pct": 84.69,
-    "striatum_q8_mib": 2.52,
+    "striatum_q8_mib": 2.53,
     "striatum_s2_vs_rmsnorm_gain_pct": 11.09,
     "striatum_direct_p50_ms": 2.09,
     "striatum_prose_p50_ms": 1.99,
-    "striatum_direct_precision_pct": 97.82,
+    "striatum_direct_precision_pct": 98.13,
     "striatum_abstain_precision_pct": 100.0,
     "mts_spinor_kib": 518.9,
     "mts_spinor_us": 75.8,
-    "mts_spinor_mujoco_cos": 0.9891
+    "mts_spinor_pi5_sdot_us": 216.6,
+    "mts_spinor_zero_reembed_regime_r1_pct": 90.83,
+    "mts_spinor_overload_auroc": 1.0,
+    "npu_10w_arm3_task_success_pct": 80.0,
+    "npu_10w_arm3_dag3_exact_pct": 70.0,
+    "nano_fts5_longmemeval_r5_pct": 75.53
   },
   "latest_brain": {
     "total_memories": 1577,
@@ -210,6 +215,19 @@
       "spines": "13 / 0",
       "btsp_rpe": "23 / 0",
       "note": "Colab T4 231.6k-row A/B (s2_glial +11.09% over rmsnorm on fixed-127 W8A8) + $0 Ryzen mts-spinor-v1 (0.9891 MuJoCo bdx-blue-01 cos, 75.8 µs/tick); 2.09 ms p50 97.82% DirectPlan offload, 1.99 ms p50 prose bailout, live on buckmazzta/cerebro-models v1.2.0"
+    },
+    {
+      "date": "2026-12-29",
+      "milestone": "Phase J 18p Empirical Paper & v1.3.0 Closure (D22)",
+      "memories": 1580,
+      "links": 21470,
+      "jepa_steps": 64,
+      "batch_loss": 2.198,
+      "ema_loss": 2.21,
+      "surprise": "0.748 ± 0.064",
+      "spines": "13 / 0",
+      "btsp_rpe": "23 / 0",
+      "note": "18-page hardware-grounded paper (Exp A..E + Appendix D) & D22 v1.3.0 closure: Nano FTS5 75.53% (192.5 µs), live 10W XDNA 2 NPU 3-verb 80.0% overall / 70.0% 3-step DAG (0 unsafe), mts-spinor-v1.1 90.83% zero-reembed regime R@1 at 1.0000 AUROC on buckmazzta/cerebro-models v1.3.0"
     }
   ]
 }

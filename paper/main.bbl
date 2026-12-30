@@ -1,0 +1,117 @@
+\begin{thebibliography}{16}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Cherif(2026)]{cherif2026agentmembench}
+Ahmed Cherif.
+\newblock {AgentMemBench}: A systematic benchmark for evaluating long-term
+  memory management strategies in conversational {AI} agents.
+\newblock \emph{arXiv preprint arXiv:2608.00009}, 2026.
+
+\bibitem[Chhikara et~al.(2025)Chhikara, Khant, Aryan, Singh, and
+  Yadav]{chhikara2025mem0}
+Prateek Chhikara, Dev Khant, Saket Aryan, Taranjeet Singh, and Deshraj Yadav.
+\newblock {Mem0}: Building production-ready {AI} agents with scalable long-term
+  memory.
+\newblock \emph{arXiv preprint arXiv:2504.19413}, 2025.
+
+\bibitem[Fishman et~al.(2026)Fishman, Chmiel, Banner, Soudry, and
+  Ginsburg]{fishman2026natively4bit}
+Maxim Fishman, Brian Chmiel, Ron Banner, Daniel Soudry, and Boris Ginsburg.
+\newblock Normalized architectures are natively 4-bit.
+\newblock \emph{arXiv preprint arXiv:2605.06067}, 2026.
+
+\bibitem[Huh et~al.(2024)Huh, Cheung, Wang, and Isola]{huh2024platonic}
+Minyoung Huh, Brian Cheung, Tongzhou Wang, and Phillip Isola.
+\newblock The platonic representation hypothesis.
+\newblock In \emph{International Conference on Machine Learning (ICML)}, 2024.
+
+\bibitem[Ingolfsson et~al.(2026)Ingolfsson, Tahir, Tegon, Kesting,
+  {\.I}slamo{\u{g}}lu, and Benini]{ingolfsson2026quantizing}
+Thorir~Mar Ingolfsson, Wajeeha Tahir, Anna Tegon, Lionnus Kesting, Gamze
+  {\.I}slamo{\u{g}}lu, and Luca Benini.
+\newblock Quantizing recursive reasoning models.
+\newblock \emph{arXiv preprint arXiv:2607.16237}, 2026.
+
+\bibitem[Jim et~al.(2026)Jim, Kolawole, Busoye, Bagai, and
+  Smith]{jim2026survives}
+Pearse Jim, Steven Kolawole, Opegbemi~Matthias Busoye, Glory Bagai, and
+  Virginia Smith.
+\newblock What survives when you compress a recursive reasoner for the edge?
+\newblock \emph{arXiv preprint arXiv:2606.26488}, 2026.
+
+\bibitem[Jim{\'e}nez~Guti{\'e}rrez et~al.(2025)Jim{\'e}nez~Guti{\'e}rrez, Shu,
+  Qi, Zhou, and Su]{gutierrez2025hipporag2}
+Bernal Jim{\'e}nez~Guti{\'e}rrez, Yiheng Shu, Weijian Qi, Sizhe Zhou, and
+  Yu~Su.
+\newblock From {RAG} to memory: Non-parametric continual learning for large
+  language models.
+\newblock In \emph{International Conference on Machine Learning (ICML)}, 2025.
+
+\bibitem[Jolicoeur-Martineau(2025)]{jolicoeur2025trm}
+Alexia Jolicoeur-Martineau.
+\newblock Less is more: Recursive reasoning with tiny networks.
+\newblock \emph{arXiv preprint arXiv:2510.04871}, 2025.
+
+\bibitem[Li(2026)]{li2025homological}
+Xin Li.
+\newblock Computation, condensation, and the incompleteness between them: A
+  coupled foundation of intelligence.
+\newblock \emph{arXiv preprint arXiv:2303.04203}, 2026.
+\newblock See also v2/v3 (2025) on delta-homology and memory as structured
+  trajectories.
+
+\bibitem[Loshchilov et~al.(2025)Loshchilov, Hsieh, Sun, and
+  Ginsburg]{loshchilov2024ngpt}
+Ilya Loshchilov, Cheng-Ping Hsieh, Simeng Sun, and Boris Ginsburg.
+\newblock {nGPT}: Normalized transformer with representation learning on the
+  hypersphere.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2025.
+
+\bibitem[Maharana et~al.(2024)Maharana, Lee, Tulyakov, Bansal, Barbieri, and
+  Fang]{maharana2024locomo}
+Adyasha Maharana, Dong-Ho Lee, Sergey Tulyakov, Mohit Bansal, Francesco
+  Barbieri, and Yuwei Fang.
+\newblock Evaluating very long-term conversational memory of {LLM} agents.
+\newblock In \emph{Proceedings of the 62nd Annual Meeting of the Association
+  for Computational Linguistics (ACL)}, 2024.
+
+\bibitem[Miyato et~al.(2025)Miyato, L{\"o}we, Geiger, and
+  Welling]{miyato2025akorn}
+Takeru Miyato, Sindy L{\"o}we, Andreas Geiger, and Max Welling.
+\newblock Artificial {Kuramoto} oscillatory neurons.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2025.
+
+\bibitem[Packer et~al.(2023)Packer, Wooders, Lin, Fang, Patil, Stoica, and
+  Gonzalez]{packer2023memgpt}
+Charles Packer, Sarah Wooders, Kevin Lin, Vivian Fang, Shishir~G. Patil, Ion
+  Stoica, and Joseph~E. Gonzalez.
+\newblock {MemGPT}: Towards {LLMs} as operating systems.
+\newblock \emph{arXiv preprint arXiv:2310.08560}, 2023.
+
+\bibitem[Rasmussen et~al.(2025)Rasmussen, Paliychuk, Beauvais, Ryan, and
+  Chalef]{rasmussen2025zep}
+Preston Rasmussen, Pavlo Paliychuk, Travis Beauvais, Jack Ryan, and Daniel
+  Chalef.
+\newblock {Zep}: A temporal knowledge graph architecture for agent memory.
+\newblock \emph{arXiv preprint arXiv:2501.13956}, 2025.
+
+\bibitem[Wu et~al.(2025)Wu, Wang, Yu, Zhang, Chang, and Yu]{wu2024longmemeval}
+Di~Wu, Hongwei Wang, Wenhao Yu, Yuwei Zhang, Kai-Wei Chang, and Dong Yu.
+\newblock {LongMemEval}: Benchmarking chat assistants on long-term interactive
+  memory.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2025.
+
+\bibitem[Xu et~al.(2025)Xu, Liang, Mei, Gao, Tan, and Zhang]{xu2025amem}
+Wujiang Xu, Zujie Liang, Kai Mei, Hang Gao, Juntao Tan, and Yongfeng Zhang.
+\newblock {A-MEM}: Agentic memory for {LLM} agents.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2025.
+
+\end{thebibliography}
