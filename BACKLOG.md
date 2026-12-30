@@ -146,6 +146,17 @@
 
 ---
 
+## Phase M — Real-Time Predictive Sub-Cortical Robotics Organs (`Pulvinar-Slots` + `Cerebellum-MF` + `Purkinje-WM`, `M0` – `M3`, `D25`)
+
+| Slice | Branch | Core Capability & Verified Hardware Measurements (`MSG-049`..`MSG-050`, `RFC-KLM-03`) | Status |
+| :--- | :--- | :--- | :---: |
+| **`M0`** | `feat/m0-pulvinar-slots-and-train-pulvinar` | Generalize zero-alloc `(S^2)^C` `W8A8` kernels (`gemm_s2_q8_batch<const L: usize>` & `gemm_s2_q8_rows` across 4 ISAs); ship `PulvinarSlots` (`3.38 MiB` `W8A8`, `32×32` `visor_cam` `16` `8×8` RGB patches + `2` contact tokens $\to$ `2` rounds 6-head slot-competitive cross-attn + `SwiGLU` + temporal spinor carry $\to$ `8` `(S^2)^{128}` slots + `scene_384` in **`420.7 µs`**, `0` allocs/tick) & pure-Rust `cerebro-foundry train-pulvinar` (`C-JEPA` masked-slot intervention + `SIGReg` + intra-frame $\mathcal{L}_{\text{slot-ortho}}$, `< 1e-4` 4-pt `f64` VJP, `0.9999993` QAT-vs-Serve cosine parity). | ✅ Merged (#105) |
+| **`M1`** | `feat/m1-cerebellum-mf-and-train-cerebellum-mf` | Ship `CerebellumMeanFlow` (`5.46 MiB` `Q8_0`/`F32`, `NFE = 1` 1-step `MeanFlow` evaluating unit-RMS `[goal_384 ; soma_384 + w_kin * kin_32 ; scene_384]` & `(r=0, t=1)` `AdaLN` once per tick across $K = 8$ `16 × 8`-DoF branches w/ $\mathbf{e}_0 = \mathbf{0}$ zero-chatter reflex + antithetic probes in **`614.0 µs`**, `0` allocs/tick) & pure-Rust `cerebro-foundry train-cerebellum-mf` (dual-number `forward_jvp` along $(\mathbf{v}_t, 0, 1)$, `25%` $r=t$ Flow-Matching anchor, Pseudo-Huber + jerk + counterfactual survival weighting, `24.2×` multi-mode / `10.8×` MuJoCo `NFE=1` MSE drop, `1.12e-7` QAT-vs-Serve max err). | ✅ Merged (#106) |
+| **`M2`** | `feat/m2-purkinje-wm-and-train-purkinje-wm` | Ship `PurkinjeWorldModel` (`2.08 MiB` `W8A8`, `[128, 384]` $K = 8 \times 16$-slot parallel `Fast-LeWM` action-prefix `(S^2)^{128}` rollout in **`1.81 ms`** w/ `M_TILE = 32` L1D blocking + branchless Cephes `fast_silu_f32` + L1D-pinned multi-core shards, 4-dim `head_risk`, 3-horizon `head_glial`, `w_hub_proj`, `HotHazardSlab` `3.73 µs` reflex arbiter, `0.75/0.25` nominal smoothing & `0`-lag `HAZARD_VETO` override) & pure-Rust `cerebro-foundry train-purkinje-wm` (`< 1e-4` 4-pt `f64` VJP, `100%` counterfactual veto preference, `0.00363` QAT-vs-Serve parity). | ✅ Merged (#107) |
+| **`M3`** | `feat/m3-spinal-shm-closed-loop-exp-f-and-d25` | Ship `SubcorticalRoboticsEngine` (`crates/cerebro/src/robotics.rs`), `cerebro spinal-mpc` & `cerebro spinal-bake-shards` CLI subcommands (`50 Hz` async `Pulvinar` over `TripleBuffer` + `100 Hz` `mts-spinor + Cerebellum-MF + Purkinje-WM` + 16-tick dendritic Layer-5 BTSP eligibility trace over `/dev/shm` `SpinalShm` @ **`1.13 µs`** seqlock IPC & **`2.30 ms` p50** tick concurrent with `200 Hz` MuJoCo + OpenGL); execute `$0.00` zero-Python-training `Exp F` on `bdx-blue-01` (`paper/results/exp_f_d25_closed_loop_robotics.json`: `120`-ep survival `50.0% -> 70.0%`, `76–95 N` shove survival `10.0% -> 46.7%` `4.67×`, `knee_stall` unload `230 ms -> 0.0 ms` & `+7.18 °C -> +2.59 °C`, **`10/10` `100%` Trial-1 BTSP Episode-1 fall $\to$ Episode-2 pre-contact `HAZARD_VETO` & survival w/ `0` weight updates**) + `CHARTER.md` `D25`. | ✅ Shipped (#108) |
+
+---
+
 ## Parked / Post-`D22` Horizon
 
 - **Partial-Skeleton `PlanFsm` Prefix Masking (`MSG-008` §C.3):** Thread `Striatum-TRM` high-confidence opcode/arg skeletons (`tau = 0.88`) directly into `Broca-32M` `PlanFsm` prefix-masking so `Broca-32M` only decodes `$LITERAL` prose spans on escalated turns.

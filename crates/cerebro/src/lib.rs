@@ -10,6 +10,7 @@ pub mod llm;
 pub mod models;
 pub mod ops;
 pub mod relay;
+pub mod robotics;
 pub mod spinal;
 pub mod storage;
 pub mod topology;

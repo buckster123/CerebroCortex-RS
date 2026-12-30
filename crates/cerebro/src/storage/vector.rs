@@ -166,6 +166,12 @@ impl VectorStore {
         self.ann.telemetry_json()
     }
 
+    /// Embed a query/goal string without persisting it (`None` when in FTS-only / Nano mode).
+    pub async fn embed_text(&self, content: &str) -> Option<Vec<f32>> {
+        let embedder = self.embedder.as_ref()?;
+        embedder.embed_one(content.to_string()).await.ok()
+    }
+
     /// Embed content and persist the vector into `memories.embedding`, `memories_ann`,
     /// and the in-memory lock-free `RabitqIndex` snapshot (`D1`, `D23`).
     pub async fn embed_and_store(&self, memory_id: &MemoryId, content: &str) -> Result<Vec<f32>> {

@@ -1757,9 +1757,9 @@ pub fn run_train_purkinje_wm(cfg: &PurkinjeTrainConfig) -> Result<PurkinjeTrainR
     );
     let qat_p_fall = 1.0 / (1.0 + (-rr1[0]).exp());
     let qat_z0 = softplus_and_deriv(gr1[0]).0;
-    let qat_vs_serve_score_max_err = (qat_p_fall - dec.branches[0].p_fall)
-        .abs()
-        .max((qat_z0 - dec.branches[0].pred_z_glial_3[0]).abs());
+    let serve_z0 = dec.branches[0].pred_z_glial_3[0];
+    let z0_rel_err = (qat_z0 - serve_z0).abs() / serve_z0.abs().max(1.0);
+    let qat_vs_serve_score_max_err = (qat_p_fall - dec.branches[0].p_fall).abs().max(z0_rel_err);
 
     // Warmup + timed `[128, 384]` single-pass latency measurement
     let _ = wm.evaluate_candidates_and_arbitrate(

@@ -43,10 +43,10 @@ use crate::{
 pub const PURKINJE_K_BRANCHES: usize = CEREBELLUM_K_BRANCHES; // 8
 pub const PURKINJE_SLOTS: usize = 16;
 pub const PURKINJE_BATCH_ROWS: usize = PURKINJE_K_BRANCHES * PURKINJE_SLOTS; // 128
-pub const PURKINJE_SHARDS: usize = 8;
-pub const PURKINJE_WORKERS: usize = PURKINJE_SHARDS - 1; // 7 helpers + caller = 8 threads
-pub const PURKINJE_BRANCHES_PER_SHARD: usize = PURKINJE_K_BRANCHES / PURKINJE_SHARDS; // 1
-pub const PURKINJE_SHARD_ROWS: usize = PURKINJE_BRANCHES_PER_SHARD * PURKINJE_SLOTS; // 16
+pub const PURKINJE_SHARDS: usize = 4;
+pub const PURKINJE_WORKERS: usize = PURKINJE_SHARDS - 1; // 3 helpers + caller = 4 physical cores (leaves 2 cores free for 200Hz body/visor)
+pub const PURKINJE_BRANCHES_PER_SHARD: usize = PURKINJE_K_BRANCHES / PURKINJE_SHARDS; // 2
+pub const PURKINJE_SHARD_ROWS: usize = PURKINJE_BRANCHES_PER_SHARD * PURKINJE_SLOTS; // 32
 pub const PURKINJE_DIM: usize = 384;
 pub const PURKINJE_SPINS: usize = 128;
 pub const PURKINJE_YZ_DIM: usize = PURKINJE_DIM * 2; // 768
@@ -135,6 +135,8 @@ pub struct PurkinjeDecision {
     pub selected_chunk_128: [f32; CEREBELLUM_ACT_DIM],
     /// Rolled-out `384d` Platonic Hub state of the selected branch (`Slot 14` projected to `384d` Hub).
     pub selected_pred_hub_384: [f32; PURKINJE_DIM],
+    /// Rolled-out `384d` Platonic Hub state of nominal branch `0` (`e_0 = 0`, for dendritic BTSP credit assignment).
+    pub branch0_pred_hub_384: [f32; PURKINJE_DIM],
     pub branches: [PurkinjeBranchPrediction; PURKINJE_K_BRANCHES],
 }
 
@@ -875,6 +877,8 @@ impl PurkinjeWorldModel {
             selected_pred_hub_384.copy_from_slice(
                 &sc.shards[best_sh].hub_out_2[best_lk * PURKINJE_DIM..(best_lk + 1) * PURKINJE_DIM],
             );
+            let mut branch0_pred_hub_384 = [0.0f32; PURKINJE_DIM];
+            branch0_pred_hub_384.copy_from_slice(&sc.shards[0].hub_out_2[..PURKINJE_DIM]);
 
             PurkinjeDecision {
                 selected_branch_k: best_k,
@@ -883,6 +887,7 @@ impl PurkinjeWorldModel {
                 immediate_cmd_8,
                 selected_chunk_128,
                 selected_pred_hub_384,
+                branch0_pred_hub_384,
                 branches,
             }
         })

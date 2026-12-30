@@ -13,7 +13,7 @@ CerebroCortex is a brain-analogous AI memory system. It models six memory types 
 - **ACT-R base-level activation** — `B(t) = ln(Σ t_k^{-d})` (deterministic recency + frequency decay) mapped through a logistic retrieval probability `P(A) = sigmoid((A - τ) / s)`
 - **FSRS retrievability** — `R(t, S) = (1 + t / 9S)^{-1}` — spaced-repetition power-law forgetting curve
 - **Spreading activation** — Collins & Loftus undirected 2-hop BFS (`0.6` decay/hop, 50-new-node growth cap, `0.05` threshold)
-- **9 brain-region engines** + **`cerebro-infer` pure-Rust `Separated Q8_0` SIMD / Vulkan UMA / Blackwell CUDA inference substrate (`D18`–`D22`)** (`BgeSmallEncoder`, multi-width Matryoshka `BertJepaEncoder`, `ClipVitB32Encoder` `512d`/`1536d`, `VlJepaPredictor`, `AudioJepaEncoder`, `MtsJepaEncoder`, `MtsSpinorEncoder`, `WernickeRouter`, `StriatumTrm`, `BrocaFidDecoder`) + **`jepa` pure-Rust Micro-JEPA & Platonic Stiefel hub** (`associative_v1`, `cerebellum_v1`, closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT `arch_version = 4` bridges `vision_bridge_v1`, `audio_bridge_v1`, `soma_bridge_v1` + Epps–Pulley `SIGReg`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **`AutoDensity`-gated pure-Rust directed flag-complex & cavity topology (`topology/`, `D17`, `D22`, Nano-tier enabled)** + **opt-in $(S^2)^C$ / $\tilde{S}^{383}$ / $SO(4)$ Spinor-Cybernetics (`D21`, `D22`)** + **9-format `ingest`** & **`vision`** omni-modal pipelines
+- **9 brain-region engines** + **`cerebro-infer` pure-Rust `Separated Q8_0` SIMD / Vulkan UMA / Blackwell CUDA inference substrate (`D18`–`D25`)** (`BgeSmallEncoder`, multi-width Matryoshka `BertJepaEncoder`, `ClipVitB32Encoder` `512d`/`1536d`, `VlJepaPredictor`, `AudioJepaEncoder`, `MtsJepaEncoder`, `MtsSpinorEncoder`, `WernickeRouter`, `StriatumTrm`, `BrocaFidDecoder`, `PulvinarSlots`, `CerebellumMeanFlow`, `PurkinjeWorldModel`) + **`jepa` pure-Rust Micro-JEPA & Platonic Stiefel hub** (`associative_v1`, `cerebellum_v1`, closed-form Stiefel Orthogonal Procrustes + Sinkhorn OT `arch_version = 4` bridges `vision_bridge_v1`, `audio_bridge_v1`, `soma_bridge_v1` + Epps–Pulley `SIGReg`) + **zero-DDL Layer-5 pyramidal cortical plasticity (`activation/l5.rs`, `D16`)** + **`AutoDensity`-gated pure-Rust directed flag-complex & cavity topology (`topology/`, `D17`, `D22`, Nano-tier enabled)** + **opt-in $(S^2)^C$ / $\tilde{S}^{383}$ / $SO(4)$ Spinor-Cybernetics (`D21`, `D22`)** + **real-time `/dev/shm` `SpinalShm` closed-loop robotics sub-cortex (`robotics.rs`, `D25`)** + **9-format `ingest`** & **`vision`** omni-modal pipelines
 - **8-phase dream engine** — memory consolidation, Micro-JEPA training, nascent-spine turnover, adaptive hyper-associative offline REM latent rollouts, & Darwinian skill evolution (4 algorithmic + 4 LLM-assisted)
 - **Lucida dual-observatory** — 5-lens Canvas2D web UI (`ui-web/`, embedded in `cerebro-api`) + native Slint mirror (`ui-slint/`, binary `cerebro-ui`)
 
@@ -65,12 +65,12 @@ CerebroCortex-RS/
 ├── Cargo.lock                        # Committed for reproducible x86_64 & Pi 5 builds
 ├── GEMINI.md                         # Primary agent & developer operating charter
 ├── ARCHITECTURE.md                   # This file
-├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4, P0..P4, B0..B5, SP1..SP5d, E1..E5, K0..K3, L0..L3)
+├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4, P0..P4, B0..B5, SP1..SP5d, E1..E5, K0..K3, L0..L3, M0..M3)
 ├── CONTRIBUTING.md                   # PR & contribution guide
 ├── LICENSE                           # MIT (core crates; see ui-slint/README.md for Slint binary terms)
 ├── paper/                            # 18-page hardware-grounded LaTeX manuscript (main.pdf, main.bbl) & provenance results/*.json
 ├── docs/
-│   ├── CHARTER.md                    # Binding decisions D1-D24
+│   ├── CHARTER.md                    # Binding decisions D1-D25
 │   ├── gotchas.md                    # Failure-earned sharp-edges ledger
 │   ├── klm/                          # RFC-KLM-00..03 RaBitQ ANN, SpinalBus, cerebro-foundry & Robotics (D23-D25)
 │   ├── UI-DESIGN.md                  # Lucida 5-lens observatory charter & field notes
@@ -92,7 +92,7 @@ CerebroCortex-RS/
 │   │   │   ├── tokenizer/            # Pure-Rust WordPieceTokenizer (UTF-8 byte offsets) & ClipBpeTokenizer
 │   │   │   ├── kernels/              # AVX512_VNNI VPDPBUSD, AVX2+FMA, ARM64 NEON sdot, scalar, (S^2)^C W8A8, flash_attention_cpu
 │   │   │   ├── gpu/                  # Opt-in CubeCL 0.12 CUDA & Vulkan backends, runtime libcuda dlopen, discrete/UMA DispatchPolicy
-│   │   │   └── models/               # BgeSmall, BertJepa, ClipVitB32, VlJepa, AudioJepa, MtsJepa, MtsSpinor, Wernicke, Broca, StriatumTrm
+│   │   │   └── models/               # BgeSmall, BertJepa, ClipVitB32, VlJepa, AudioJepa, MtsJepa, MtsSpinor, Wernicke, Broca, StriatumTrm, Pulvinar, CerebellumMf, PurkinjeWm
 │   │   └── benches/
 │   │       └── bge_bench.rs          # Criterion Separated Q8_0 SIMD benchmarks
 │   ├── cerebro-ann/                  # Pure-Rust centered RaBitQ (`[u64; 6]` POPCNT + tau_k) + Separated Q8_0 SIMD ANN (MIT, D23)
@@ -284,3 +284,13 @@ All five `D21` bounded-manifold extensions default to `false` in `SpinorConfig` 
 3. **Zero-Reduction $(S^2)^C$ `W8A8` 4-Backend SIMD & `R_Cayley` `BAOAB` (`SP3`, `crates/cerebro-infer/src/spinor.rs`):** Constant activation scale $s_a = 1/127$ (`0` `absmax` scans, `0-ULP` `i32` parity across `Avx512Vnni` `VPDPBUSD`, saturation-safe `Avx2Fma`, inline-`asm!` `ArmNeonDot` `sdot`, and `Scalar`), including 16-slot L1D-tiled `gemm_s2_q8_l16` and zero-allocation `AdaptiveSpinorBlock`.
 4. **Schema-Agnostic `F_MAX = 64` Streaming Somatic Organ (`SP4`, `SP5b`, `E4`, `CEREBRO_MTS_SPINOR`):** Post-lift-masked Galilean causal EMA + `54 KiB` 6-head Householder-Ewald gated delta recurrence + 5-tap chiral DMI ring (`models/mts_spinor.rs` $\to$ `256d` `soma_bridge_v1`, `mts-spinor-v1.1` `518.9 KiB`, `90.83%` zero-reembed MuJoCo regime `R@1` & `1.0000` overload `AUROC`, `75.8 µs/tick` Zen 5 `Avx512Vnni` / `216.6 µs/tick` physical Pi 5 `ArmNeonDot`) paired with the Two-Key (`d_cos < 0.15 && z_glial > 3.0`) L5 BTSP plasticity gate.
 5. **Stage 1.5 `striatum-trm-v1.1` Sub-Cortex (`SP5`–`SP5d`, `E3`, `CEREBRO_STRIATUM_TRM`):** `2.53 MiB` `12,000`-step `[16, 384]` 2-layer weight-shared `Spinor-TRM-MLP` (`models/striatum_trm.rs`, `73.78%` Seg-2 exact, `33.40 dB` tick-15 static `W8A8` SNR vs `-1.52 dB` static `RMSNorm`, `0.000000` `INT32` x86-64 $\leftrightarrow$ Pi 5 `SDOT` parity) between `Wernicke-1.5M` and `Broca-32M` inside `LanguageCenterHandle`, running `2.09 ms` p50 `98.13%`-precision (`@0.90`) `43`-source `$STEP_OUT_0..2` DAG Mode A planning (`80.0%` overall / `70.0%` 3-step DAG live on 10W XDNA 2 NPU, `0` unsafe ops), `1.99 ms` p50 `NeedsBrocaProse` fast-bailout, and `100.0%`-precision Mode B FiD `<ABSTAIN>` (`@0.80`) / `98.19%` citation-recall filtering (`@0.72`, published on [`buckmazzta/cerebro-models`](https://huggingface.co/buckmazzta/cerebro-models) tag `v1.3.0-d22-empirical-closure`).
+
+---
+
+## Real-Time Predictive Sub-Cortical Robotics Organs (`CHARTER.md` `D25`, `docs/klm/phase_m_real_time_predictive_robotics_organs.md`)
+
+`crates/cerebro/src/robotics.rs` (`cerebro spinal-mpc` & `cerebro spinal-bake-shards`) couples `cerebro-spinal` (`SpinalShm` `/dev/shm` `64 KiB` wait-free `64-bit` seqlock IPC @ `1.13 µs` + `HotHazardSlab` @ `3.73 µs` + `TripleBuffer`) with three pure-Rust sub-cortical organs trained entirely in `crates/cerebro-foundry`:
+
+1. **`PulvinarSlots` (`models/pulvinar.rs`, `3.38 MiB` `W8A8`, `420.7 µs`):** Runs asynchronously on a dedicated `20–50 Hz` sensory worker publishing `[8, 384]` `(S^2)^{128}` causal object/terrain slots + `scene_384` from `BodyToCortexSlot.visor_rgb_32x32` + contact cues over `TripleBuffer` (`0` camera-frame jitter on the motor loop).
+2. **`CerebellumMeanFlow` (`models/cerebellum_mf.rs`, `5.46 MiB` `Q8_0`/`F32`, `614.0 µs`):** Evaluates `NFE = 1` 1-step `MeanFlow` ($t = 1 \to r = 0$) conditioned on unit-RMS `[goal_384 ; soma_384 + w_kin * kin_32 ; scene_384]` across $K = 8$ parallel `16 × 8`-DoF action branches ($\mathbf{e}_0 = \mathbf{0}$ zero-chatter nominal mode + antithetic capture-step / crouch-brace / stall-unload probes).
+3. **`PurkinjeWorldModel` (`models/purkinje_wm.rs`, `2.08 MiB` `W8A8`, `1.81 ms`):** Pre-lifts shared slots `0..=11` & `15` once per tick, populates `Fast-LeWM` multi-horizon action-prefix slots `12..=14`, executes all `[8 × 16, 384]` (`128` rows) in L1D-pinned `(S^2)^{128}` `W8A8` shards, and arbitrates via 4-dim `head_risk`, 3-horizon `head_glial`, `384d` Hub goal cosine, and **`HotHazardSlab::probe_reflex`** (`0.75/0.25` nominal smoothing; instant `0`-lag override + impedance modulation on `HAZARD_VETO`), paired with a **16-tick dendritic Layer-5 BTSP eligibility ring** (`SpinalWalEvent::SomaticBtspSpike` $\to$ SQLite $\to$ `HotHazardSlab`, `10/10` Trial-1 pre-contact hazard avoidance with `0` weight updates in `Exp F`).
