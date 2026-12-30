@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/cerebro-infer",
+    "crates/cerebro-ann",
     "crates/cerebro",
     "crates/cerebro-mcp",
     "crates/cerebro-api",
@@ -11,6 +12,7 @@ members = [
 # explicitly (`-p ui-slint` or `--workspace`) to keep the Slint license boundary clean (D8).
 default-members = [
     "crates/cerebro-infer",
+    "crates/cerebro-ann",
     "crates/cerebro",
     "crates/cerebro-mcp",
     "crates/cerebro-api",

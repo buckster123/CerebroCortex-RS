@@ -1204,6 +1204,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cerebro-ann"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cerebro-infer",
+ "half",
+ "rand 0.8.6",
+ "serde",
+]
+
+[[package]]
 name = "cerebro-api"
 version = "0.1.0"
 dependencies = [
