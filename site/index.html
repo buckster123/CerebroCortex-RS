@@ -280,7 +280,8 @@
     <a href="#telemetry">Foundry &amp; Telemetry</a>
     <a href="#dream">8-Phase Dream</a>
     <a href="#quickstart">Quick Start</a>
-    <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 HF Models v1.2 ↗</a>
+    <a class="btn secondary" href="https://github.com/buckster123/CerebroCortex-RS/blob/main/paper/main.pdf">📄 18p Paper ↗</a>
+    <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 HF Models v1.3 ↗</a>
     <a class="btn" href="https://github.com/buckster123/CerebroCortex-RS">GitHub Repo ↗</a>
   </nav>
 </header>
@@ -298,17 +299,17 @@
       </p>
       <div class="cta-row">
         <a class="btn" href="#quickstart">60-Second Quick Start</a>
-        <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 Model Suite v1.2 (MIT)</a>
-        <a class="btn secondary" href="#telemetry">Foundry &amp; Live Telemetry</a>
+        <a class="btn secondary" href="https://github.com/buckster123/CerebroCortex-RS/blob/main/paper/main.pdf">📄 18-Page Empirical Paper</a>
+        <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 Model Suite v1.3 (MIT)</a>
         <button class="btn secondary" id="pulse-btn" type="button">⚡ Pulse L5 + Simplicial Recall</button>
       </div>
       <div class="pill-strip">
         <span class="pill"><strong>6</strong> Rust Crates</span>
         <span class="pill"><strong>67/67</strong> MCP Tools</span>
-        <span class="pill"><strong>423</strong> Offline Tests</span>
-        <span class="pill"><strong>2.09 ms</strong> Striatum-TRM (97.8%)</span>
-        <span class="pill"><strong>75.8 µs</strong> Somatic Spinor</span>
-        <span class="pill"><strong>99.1%</strong> Matryoshka-384</span>
+        <span class="pill"><strong>428</strong> Offline Tests</span>
+        <span class="pill"><strong>2.09 ms</strong> Striatum-TRM v1.1 (98.1%)</span>
+        <span class="pill"><strong>75.8 µs</strong> Somatic Spinor v1.1</span>
+        <span class="pill"><strong>80.0%</strong> 10W NPU 3-Verb</span>
         <span class="pill"><strong>MIT</strong> Core License</span>
       </div>
     </div>
@@ -717,6 +718,17 @@ WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
             <td class="mono">13 / 0</td>
             <td class="mono">23 / 0</td>
             <td>Colab T4 231.6k-row A/B (s2_glial +11.09% over rmsnorm on fixed-127 W8A8) + $0 Ryzen mts-spinor-v1 (0.9891 MuJoCo bdx-blue-01 cos, 75.8 µs/tick); 2.09 ms p50 97.82% DirectPlan offload, 1.99 ms p50 prose bailout, live on buckmazzta/cerebro-models v1.2.0</td>
+          </tr>
+          <tr>
+            <td class="mono">2026-12-29</td>
+            <td><strong>Phase J 18p Empirical Paper &amp; v1.3.0 Closure (D22)</strong></td>
+            <td class="mono">1,580 / 21,470</td>
+            <td class="mono"><strong>64</strong></td>
+            <td class="mono">2.198 / 2.210</td>
+            <td class="mono">0.748 ± 0.064</td>
+            <td class="mono">13 / 0</td>
+            <td class="mono">23 / 0</td>
+            <td>5-suite physical-hardware paper (Zen 5 + 10W XDNA 2 NPU + Pi 5 4GB/8GB NEON SDOT 0.000000 INT32 drift + T4 12k 33.40 dB SNR + 200 Hz MuJoCo) + D22 v1.3.0 closure: Nano FTS5 75.53% (192.5 µs), NPU 3-verb 80.0% overall / 70.0% 3-step DAG (0 unsafe), mts-spinor-v1.1 90.83% zero-reembed regime R@1 at 1.0000 AUROC on buckmazzta/cerebro-models v1.3.0</td>
           </tr>
         </tbody>
       </table>
