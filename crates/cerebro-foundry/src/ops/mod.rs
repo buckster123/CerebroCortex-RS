@@ -12,8 +12,8 @@ pub use activation::{SwiGluBlock, SwiGluCache};
 pub use attention::{FlashAttentionBlock, FlashAttentionCache, RoPeGqaAttentionBlock};
 pub use ewald_delta::{HouseholderEwaldDeltaBlock, HouseholderEwaldDeltaCache};
 pub use linear::{
-    fake_quantize_q8_block32_in_place, fake_quantize_s2_127_in_place, LinearBlock, LinearCache,
-    LinearQatMode,
+    fake_quantize_q8_block32_in_place, fake_quantize_q8_weight_block32_in_place,
+    fake_quantize_s2_127_in_place, LinearBlock, LinearCache, LinearQatMode,
 };
 pub use loss::{
     bce_with_logits_loss_and_grad, bce_with_logits_loss_and_grad_f64,
