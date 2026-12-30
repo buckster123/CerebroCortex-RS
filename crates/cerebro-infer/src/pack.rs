@@ -467,7 +467,7 @@ fn is_embedding_lookup_table(name: &str) -> bool {
         || name.ends_with(".pos_embed")
 }
 
-/// Tiny 2D Spinor-TRM / MTS-Spinor structural mixers (`<= 6 KiB`) preserved in exact `F32` (`Spec 05` §3.1).
+/// Tiny 2D Spinor-TRM / MTS-Spinor / Phase-M Robotics structural tables & precision heads preserved in exact `F32`.
 fn is_f32_preserved_2d(name: &str) -> bool {
     name.ends_with("slot_gate")
         || name.ends_with("slot_up")
@@ -476,6 +476,16 @@ fn is_f32_preserved_2d(name: &str) -> bool {
         || name.ends_with(".head_fid")
         || name == "dmi_ex"
         || name == "dmi_chiral"
+        || name == "patch_pos_emb"
+        || name == "w_contact"
+        || name == "slot_init"
+        || name == "w_kin"
+        || name == "w_out_act"
+        || name == "noise_anchors"
+        || name == "head_risk"
+        || name == "head_glial"
+        || name == "w_soma_chain"
+        || name == "w_act_prefix"
 }
 
 /// Quantize a single row-major `[out_dim, in_dim]` `f32` matrix into `(q8, scales_f16, sums_i16)`.

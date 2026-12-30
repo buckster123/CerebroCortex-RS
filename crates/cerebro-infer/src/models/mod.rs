@@ -7,6 +7,7 @@ pub mod broca_fsm;
 pub mod clip;
 pub mod mts_jepa;
 pub mod mts_spinor;
+pub mod pulvinar;
 pub mod striatum_trm;
 pub mod vl_jepa;
 pub mod wernicke;
@@ -46,6 +47,16 @@ pub use mts_spinor::{
     MtsSpinorState, MtsSpinorTickOutput, TwoKeyBtspVerdict, MTS_SPINOR_DIM, MTS_SPINOR_DMI_TAPS,
     MTS_SPINOR_F_MAX, MTS_SPINOR_HEADS, MTS_SPINOR_HEAD_DIM, MTS_SPINOR_LIFT_DIM,
     MTS_SPINOR_OUT_DIM, MTS_SPINOR_SPINS,
+};
+pub use pulvinar::{
+    build_orthogonal_slot_prototypes, build_sinusoidal_2d_pos_emb,
+    compute_intra_frame_slot_ortho_cos_sq, extract_visor_patches_8x8, normalize_contact_cues_32,
+    slot_competitive_cross_attn_eval, PulvinarConfig, PulvinarOutput, PulvinarSlots,
+    PULVINAR_CONTACT_DIM, PULVINAR_CONTACT_TOKENS, PULVINAR_DIM, PULVINAR_FF_DIM,
+    PULVINAR_GATE_UP_DIM, PULVINAR_HEADS, PULVINAR_HEAD_DIM, PULVINAR_KV_TOKENS,
+    PULVINAR_LIFT_EPS_SQ, PULVINAR_PATCHES, PULVINAR_PATCH_DIM, PULVINAR_PATCH_GRID,
+    PULVINAR_PATCH_SIZE, PULVINAR_ROUNDS, PULVINAR_SLOTS, PULVINAR_SPINS, PULVINAR_VISOR_BYTES,
+    PULVINAR_VISOR_H, PULVINAR_VISOR_W,
 };
 pub use striatum_trm::{
     decode_planfsm_mode_a, ordered_tool_arg_positions, pool_span_boundary_reinforced,

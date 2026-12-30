@@ -14,6 +14,7 @@ pub mod optim;
 pub mod quant;
 pub mod tensor;
 pub mod train_mts_spinor;
+pub mod train_pulvinar;
 pub mod train_striatum_trm;
 
 pub use backend::{FoundryBackend, FoundryDevice};
@@ -37,5 +38,11 @@ pub use tensor::{FoundryArena, FoundryRng, ParamGradSlice, TensorMut, TensorView
 pub use train_mts_spinor::{
     evaluate_exp_e_mujoco_120, run_train_mts_spinor, MtsSpinorExpEReport, MtsSpinorTrainConfig,
     MtsSpinorTrainReport, EXP_E_HOLDOUT_24,
+};
+pub use train_pulvinar::{
+    build_synthetic_pulvinar_transitions, intra_frame_slot_ortho_loss_and_grad_f64,
+    run_train_pulvinar, slot_competitive_cross_attn_backward, slot_competitive_cross_attn_forward,
+    PulvinarTrainConfig, PulvinarTrainReport, PulvinarTransitionRow, SlotCompetitiveCrossAttnCache,
+    PULVINAR_ACTION_DIM,
 };
 pub use train_striatum_trm::{run_train_striatum_trm, StriatumTrainConfig, StriatumTrainReport};
