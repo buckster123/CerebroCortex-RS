@@ -1,0 +1,22 @@
+[package]
+name        = "cerebro-spinal"
+description = "Zero-crate lock-free multi-rate nervous bus, L2 Q8_0 HotHazardSlab & /dev/shm seqlock IPC for CerebroCortex-RS (D23)"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["q8-slab"]
+q8-slab = ["dep:cerebro-infer", "dep:half"]
+
+[dependencies]
+bytemuck      = { workspace = true }
+memmap2       = { workspace = true }
+serde         = { workspace = true }
+cerebro-infer = { workspace = true, optional = true }
+half          = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
