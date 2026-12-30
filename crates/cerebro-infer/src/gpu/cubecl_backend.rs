@@ -187,6 +187,12 @@ impl CubeGpuContext {
         &self.summary
     }
 
+    /// Expose the persistent `CubeCL` compute `Client` for `crates/cerebro-foundry` GPU GEMMs (`D24`, `L0`).
+    #[inline]
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
     pub fn cached_weight_count(&self) -> usize {
         let q8_n = self.q8_cache.read().map(|g| g.len()).unwrap_or(0);
         let f32_n = self.f32_cache.read().map(|g| g.len()).unwrap_or(0);

@@ -1,0 +1,32 @@
+[package]
+name        = "cerebro-foundry"
+description = "100% pure-Rust tape-free VJP + dual-number forward-JVP training engine, Muon/AdamW/S3R-EC & organ trainers for CerebroCortex-RS (D24)"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "cerebro-foundry"
+path = "src/main.rs"
+
+[features]
+default = []
+vulkan  = ["cerebro-infer/vulkan", "dep:cubecl", "dep:cubecl-runtime", "dep:cubek-matmul"]
+cuda    = ["cerebro-infer/cuda", "dep:cubecl", "dep:cubecl-runtime", "dep:cubek-matmul"]
+
+[dependencies]
+cerebro-infer  = { workspace = true }
+bytemuck       = { workspace = true }
+clap           = { workspace = true }
+half           = { workspace = true }
+safetensors    = { workspace = true }
+serde          = { workspace = true }
+serde_json     = { workspace = true }
+cubecl         = { workspace = true, optional = true }
+cubecl-runtime = { workspace = true, optional = true }
+cubek-matmul   = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

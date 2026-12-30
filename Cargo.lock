@@ -1254,6 +1254,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cerebro-foundry"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cerebro-infer",
+ "clap",
+ "cubecl",
+ "cubecl-runtime",
+ "cubek-matmul",
+ "half",
+ "safetensors",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cerebro-infer"
 version = "0.1.0"
 dependencies = [
