@@ -207,105 +207,234 @@ async fn link_reassertion_ratchets_instead_of_wiping() {
     assert!(l.last_traversed.is_some());
 }
 
-/// Regression `C-01` + `H-04`: `vec0` uses `distance_metric=cosine`, upgrades
-/// legacy L2 `vec0` tables automatically on open, and evicts/restores `memory_vectors`
-/// across soft-delete and restore.
+/// Regression `D23` (`Slice K1`) + `C-01` + `H-04`:
+/// - `0`-byte Nano empty mode (`engine == "nano_disabled"`, `memory_bytes == 0`) when 0 vectors exist.
+/// - Rescues missing `memories.embedding` blobs from legacy `sqlite-vec` (`vec0`) shadow tables
+///   (`memory_vectors_rowids` + `memory_vectors_vector_chunks00`), permanently drops `memory_vectors*`
+///   via `SQLITE_DBCONFIG_DEFENSIVE = false` + `SQLITE_DBCONFIG_WRITABLE_SCHEMA` without linking
+///   `sqlite-vec` C, and backfills pure-Rust `memories_ann` (`RaBitQ + Separated Q8_0`).
+/// - Keeps soft-delete, restore, and `share_memory` visibility rescoping synchronously consistent
+///   between SQLite `memories_ann` and the lock-free RAM `RabitqIndex`.
 #[tokio::test]
-async fn vec0_uses_cosine_metric_auto_upgrades_legacy_l2_and_evicts_on_soft_delete() {
-    let dir = TempDir::new().unwrap();
-    let db_path = dir.path().join("legacy_l2.db");
+async fn legacy_vec0_shadow_rescue_eviction_and_rabitq_lifecycle_parity() {
+    use rusqlite::config::DbConfig;
 
-    // 1. Seed a DB, then downgrade `memory_vectors` to legacy L2 DDL (no distance_metric=cosine)
-    //    to simulate a pre-S2a live workstation brain.
-    let node_id = {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("legacy_vec0_migration.db");
+
+    // 0. Verify D4 Nano 0-byte hermeticity on a fresh vector-free DB first.
+    let (node_with_blob_id, node_shadow_only_id, v_rescued_blob) = {
         let store = SqliteStore::open(&db_path).await.unwrap();
         assert!(store.vec_available);
-        let node = MemoryNode::new("cosine vector target", MemoryType::Semantic);
-        store.insert_memory(&node).await.unwrap();
-        let mut v = vec![0.0f32; 384];
-        v[0] = 0.6;
-        v[1] = 0.8; // unit vector with cos(query=[1,0,...]) == 0.60 (L2 would yield 1 - sqrt(0.8) = 0.1056!)
-        let blob = vec_to_blob(&v);
+        let tel_empty = store.ann_handle().telemetry_json();
+        assert_eq!(tel_empty["engine"], "nano_disabled");
+        assert_eq!(tel_empty["memory_bytes"], 0);
+
+        let n1 = MemoryNode::new("cosine vector target with blob", MemoryType::Semantic);
+        let mut n2 = MemoryNode::new(
+            "legacy vec0 shadow-only vector target owned by alice",
+            MemoryType::Semantic,
+        );
+        n2.agent_id = Some(AgentId("alice".into()));
+        n2.visibility = Visibility::Private;
+        store.insert_memory(&n1).await.unwrap();
+        store.insert_memory(&n2).await.unwrap();
+
+        let mut v1 = vec![0.0f32; 384];
+        v1[0] = 0.6;
+        v1[1] = 0.8; // cos(query=[1,0,...]) == 0.60
+        let v1_blob = vec_to_blob(&v1);
+
+        let mut v2 = vec![0.0f32; 384];
+        v2[0] = 0.8;
+        v2[2] = 0.6; // cos(query=[1,0,...]) == 0.80
+        let v2_blob = vec_to_blob(&v2);
+
+        // Simulate a v1.3.0 `sqlite-vec` database:
+        // - `n1` has `memories.embedding` populated; `n2` has `memories.embedding IS NULL`
+        //   and only lives inside `memory_vectors_vector_chunks00` at `chunk_offset = 1`!
+        // - `sqlite_master` also holds the orphaned `CREATE VIRTUAL TABLE memory_vectors USING vec0(...)` entry.
         {
             let conn = store.conn.lock().await;
             conn.execute(
                 "UPDATE memories SET embedding = ?1 WHERE id = ?2",
-                params![blob, node.id.0],
+                params![v1_blob, n1.id.0],
             )
             .unwrap();
+            let r1: i64 = conn
+                .query_row(
+                    "SELECT rowid FROM memories WHERE id = ?1",
+                    params![n1.id.0],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let r2: i64 = conn
+                .query_row(
+                    "SELECT rowid FROM memories WHERE id = ?1",
+                    params![n2.id.0],
+                    |r| r.get(0),
+                )
+                .unwrap();
+
             conn.execute_batch(
-                "DROP TABLE memory_vectors;
-                 CREATE VIRTUAL TABLE memory_vectors USING vec0(embedding float[384]);",
+                "CREATE TABLE memory_vectors_info (key TEXT PRIMARY KEY, value ANY);
+                 CREATE TABLE memory_vectors_chunks (chunk_id INTEGER PRIMARY KEY, size INTEGER NOT NULL, validity BLOB NOT NULL, rowids BLOB NOT NULL);
+                 CREATE TABLE memory_vectors_rowids (rowid INTEGER PRIMARY KEY, id, chunk_id INTEGER, chunk_offset INTEGER);
+                 CREATE TABLE memory_vectors_vector_chunks00 (rowid PRIMARY KEY, vectors BLOB NOT NULL);",
+            )
+            .unwrap();
+
+            let mut chunk_blob = Vec::with_capacity(3072);
+            chunk_blob.extend_from_slice(&v1_blob); // offset 0
+            chunk_blob.extend_from_slice(&v2_blob); // offset 1
+            conn.execute(
+                "INSERT INTO memory_vectors_vector_chunks00 (rowid, vectors) VALUES (5, ?1)",
+                params![chunk_blob],
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO memory_vectors(rowid, embedding) \
-                 SELECT rowid, embedding FROM memories WHERE id = ?1",
-                params![node.id.0],
+                "INSERT INTO memory_vectors_rowids (rowid, id, chunk_id, chunk_offset) VALUES (?1, NULL, 5, 0)",
+                params![r1],
             )
             .unwrap();
+            conn.execute(
+                "INSERT INTO memory_vectors_rowids (rowid, id, chunk_id, chunk_offset) VALUES (?1, NULL, 5, 1)",
+                params![r2],
+            )
+            .unwrap();
+
+            // Inject orphaned virtual-table catalog row exactly as SQLite stores a `vec0` vtab.
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)
+                .unwrap();
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, true)
+                .unwrap();
+            let next_root: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(rootpage), 1) + 1 FROM sqlite_master",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            conn.execute(
+                "INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql)
+                 VALUES ('table', 'memory_vectors', 'memory_vectors', 0,
+                         'CREATE VIRTUAL TABLE memory_vectors USING vec0(embedding float[384] distance_metric=cosine)')",
+                [],
+            )
+            .unwrap();
+            let _ = next_root;
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, false)
+                .unwrap();
+            conn.execute_batch("PRAGMA writable_schema = RESET;")
+                .unwrap();
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+                .unwrap();
         }
-        node.id
+        (n1.id, n2.id, v2_blob)
     };
 
-    // 2. Re-open: `ensure_cosine_vec0` must detect missing `distance_metric=cosine`,
-    //    rebuild `memory_vectors` with cosine metric, and re-populate live embeddings.
+    // 2. Re-open: `migrate_evict_legacy_vec0` must rescue `n2`'s missing `memories.embedding`
+    //    from `memory_vectors_vector_chunks00`, drop `memory_vectors` + all 4 shadow tables,
+    //    and backfill `memories_ann` (`2` live vectors).
     let store = SqliteStore::open(&db_path).await.unwrap();
     assert!(store.vec_available);
     {
         let conn = store.conn.lock().await;
-        let ddl: String = conn
+        let remaining_vec0: i64 = conn
             .query_row(
-                "SELECT sql FROM sqlite_master WHERE name='memory_vectors'",
+                "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'memory_vectors%'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(
-            ddl.to_ascii_lowercase().contains("distance_metric=cosine"),
-            "vec0 DDL must contain distance_metric=cosine, got: {ddl}"
+        assert_eq!(
+            remaining_vec0, 0,
+            "all legacy vec0 virtual & shadow tables must be evicted"
         );
+        let rescued: Vec<u8> = conn
+            .query_row(
+                "SELECT embedding FROM memories WHERE id = ?1",
+                params![node_shadow_only_id.0],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            rescued, v_rescued_blob,
+            "shadow-table rescue must recover exact 1536B f32 vector"
+        );
+        let ann_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memories_ann", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ann_count, 2);
     }
+
+    let tel = store.ann_handle().telemetry_json();
+    assert_eq!(tel["engine"], "rabitq_q8_v1");
+    assert_eq!(tel["live_vectors"], 2);
 
     let vector = VectorStore::new(&store, "").await.unwrap();
     let mut query = vec![0.0f32; 384];
     query[0] = 1.0;
-    let (scope_sql, scope_params) = VisibilityScope::global().sql_filter();
-    let hits = vector
-        .search_by_vector(&query, 5, scope_sql, &scope_params)
+
+    // Bob cannot see Alice's private `n2` (`cos = 0.80`), so Bob only gets `n1` (`cos = 0.60`)!
+    let bob = VisibilityScope::for_agent(AgentId("bob".into()));
+    let (bob_sql, bob_params) = bob.sql_filter();
+    let bob_hits = vector
+        .search_by_vector(&query, 5, bob_sql, &bob_params)
         .await
         .unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].0, node_id);
+    assert_eq!(bob_hits.len(), 1);
+    assert_eq!(bob_hits[0].0, node_with_blob_id);
     assert!(
-        (hits[0].1 - 0.60).abs() < 1e-4,
-        "expected true cosine similarity 0.60 (not L2 0.1056), got {}",
-        hits[0].1
+        (bob_hits[0].1 - 0.60).abs() < 0.005,
+        "expected Q8_0 cosine ~0.60, got {}",
+        bob_hits[0].1
     );
 
-    // 3. Soft-delete must evict the row from `memory_vectors` (`H-04`), and
-    //    `restore_memory` must re-index it back into `memory_vectors`.
+    // Alice publishes `n2` via `share_memory(..., None, &alice)` -> Bob immediately sees `n2` ranked #1!
+    let alice = VisibilityScope::for_agent(AgentId("alice".into()));
     assert!(store
-        .delete_memory(&node_id, &VisibilityScope::global())
+        .share_memory(&node_shadow_only_id, None, &alice)
+        .await
+        .unwrap());
+    let bob_hits_after_share = vector
+        .search_by_vector(&query, 5, bob_sql, &bob_params)
+        .await
+        .unwrap();
+    assert_eq!(bob_hits_after_share.len(), 2);
+    assert_eq!(bob_hits_after_share[0].0, node_shadow_only_id);
+    assert!((bob_hits_after_share[0].1 - 0.80).abs() < 0.005);
+
+    // 3. Soft-delete evicts from `memories_ann` and tombstones lock-free RAM index;
+    //    `restore_memory` restores both immediately.
+    let (glob_sql, glob_params) = VisibilityScope::global().sql_filter();
+    assert!(store
+        .delete_memory(&node_with_blob_id, &VisibilityScope::global())
         .await
         .unwrap());
     {
         let conn = store.conn.lock().await;
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM memory_vectors", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM memories_ann", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(count, 0, "soft-delete must evict vec0 row");
+        assert_eq!(count, 1, "soft-delete must evict memories_ann row");
     }
+    let after_del = vector
+        .search_by_vector(&query, 5, glob_sql, &glob_params)
+        .await
+        .unwrap();
+    assert_eq!(after_del.len(), 1);
+    assert_eq!(after_del[0].0, node_shadow_only_id);
+
     assert!(store
-        .restore_memory(&node_id, &VisibilityScope::global())
+        .restore_memory(&node_with_blob_id, &VisibilityScope::global())
         .await
         .unwrap());
     let restored_hits = vector
-        .search_by_vector(&query, 5, scope_sql, &scope_params)
+        .search_by_vector(&query, 5, glob_sql, &glob_params)
         .await
         .unwrap();
-    assert_eq!(restored_hits.len(), 1);
-    assert!((restored_hits[0].1 - 0.60).abs() < 1e-4);
+    assert_eq!(restored_hits.len(), 2);
 }
 
 #[cfg(unix)]

@@ -125,8 +125,8 @@ impl SqliteStore {
     }
 
     /// Soft-delete thread memories owned by `scope` (`C-06`), evicting their
-    /// `memory_vectors` rowids (`H-04`) and returning the deleted `MemoryId`s
-    /// so `StorageCoordinator::prune_thread` can evict them from `petgraph` (`H-11`).
+    /// `memories_ann` rowids + tombstoning `RabitqIndex` (`H-04`, `D23`) and returning
+    /// the deleted `MemoryId`s so `StorageCoordinator::prune_thread` can evict them from `petgraph` (`H-11`).
     pub async fn prune_thread_ids(
         &self,
         thread_id: &str,
@@ -159,16 +159,20 @@ impl SqliteStore {
                 deleted.push(MemoryId(id));
             }
         }
-        if self.vec_available && !deleted_rowids.is_empty() {
+        if !deleted_rowids.is_empty() {
             for rchunk in deleted_rowids.chunks(IN_CHUNK) {
                 let placeholders = vec!["?"; rchunk.len()].join(", ");
-                let sql = format!("DELETE FROM memory_vectors WHERE rowid IN ({placeholders})");
+                let sql =
+                    format!("DELETE FROM memories_ann WHERE memory_rowid IN ({placeholders})");
                 let dp: Vec<&dyn rusqlite::ToSql> =
                     rchunk.iter().map(|r| r as &dyn rusqlite::ToSql).collect();
                 tx.execute(&sql, dp.as_slice())?;
             }
         }
         tx.commit()?;
+        if !deleted_rowids.is_empty() {
+            self.ann.tombstone_rowids(&deleted_rowids);
+        }
         Ok(deleted)
     }
 

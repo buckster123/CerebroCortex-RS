@@ -2,9 +2,17 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use rusqlite::params;
+#[cfg(feature = "embeddings")]
+use rusqlite::OptionalExtension;
 use tokio::sync::Mutex;
 
-use crate::{storage::SqliteStore, types::MemoryId};
+use crate::{
+    storage::{
+        ann::{parse_canonical_scope_sql, AnnIndexHandle},
+        SqliteStore,
+    },
+    types::MemoryId,
+};
 
 /// Lock-free embedder handle (`CB-007` / `CB-019` / `M-18` / `D18`).
 ///
@@ -88,11 +96,12 @@ impl EmbedderHandle {
     }
 }
 
-/// Vector similarity search via sqlite-vec (vec0) + FTS5 keyword fallback.
+/// Vector similarity search via pure-Rust `cerebro-ann` (`RaBitQ + Separated Q8_0`, `D23`)
+/// + FTS5 BM25 keyword fallback (`D4`, `D22` `E1`).
 ///
-/// sqlite-vec is registered as an auto-extension in SqliteStore::open.
-/// If that fails (extension missing on system), vec_available stays false and
-/// every search falls through to the FTS5 path automatically.
+/// Vector queries clone an immutable `Arc<ScopedAnnState>` snapshot and execute completely
+/// outside `tokio::sync::Mutex<rusqlite::Connection>`, fusing `VisibilityScope` (`D5`)
+/// directly as a Stage-1a bitwise mask.
 ///
 /// Embeddings: pure-Rust `cerebro-infer` `BAAI/bge-small-en-v1.5` (`D18`) — 384-dim f32.
 /// Initialized lazily via `infer_hub`; if the model cannot be loaded (offline first
@@ -100,6 +109,7 @@ impl EmbedderHandle {
 /// and FTS5 is the sole search path (`D4`).
 pub struct VectorStore {
     conn: Arc<Mutex<rusqlite::Connection>>,
+    ann: AnnIndexHandle,
     embedder: Option<EmbedderHandle>,
     pub vec_available: bool,
 }
@@ -107,6 +117,7 @@ pub struct VectorStore {
 impl VectorStore {
     pub async fn new(sqlite: &SqliteStore, embed_model: &str) -> Result<Self> {
         let conn = sqlite.shared_conn();
+        let ann = sqlite.ann_handle();
         let vec_available = sqlite.vec_available;
 
         // Initialize `cerebro-infer` BGE-small unless `embed_model` is empty (skipped in tests)
@@ -144,41 +155,31 @@ impl VectorStore {
 
         Ok(Self {
             conn,
+            ann,
             embedder,
             vec_available,
         })
     }
 
-    /// Embed content and persist the vector.
-    ///
-    /// Stores the embedding as a BLOB in `memories.embedding` and, if vec0 is
-    /// available, inserts into `memory_vectors` keyed by the memory's integer rowid.
-    /// Returns the embedding or an empty vec if fastembed is not available.
+    /// `/stats.ann` telemetry payload (`CHARTER.md` `D12` / `J-S5` sibling block).
+    pub fn ann_telemetry_json(&self) -> serde_json::Value {
+        self.ann.telemetry_json()
+    }
+
+    /// Embed content and persist the vector into `memories.embedding`, `memories_ann`,
+    /// and the in-memory lock-free `RabitqIndex` snapshot (`D1`, `D23`).
     pub async fn embed_and_store(&self, memory_id: &MemoryId, content: &str) -> Result<Vec<f32>> {
         let Some(ref embedder) = self.embedder else {
             return Ok(vec![]);
         };
 
         let embedding = embedder.embed_one(content.to_string()).await?;
-
-        let blob = vec_to_blob(&embedding);
-        let mut conn = self.conn.lock().await;
-        let tx = conn.transaction()?;
-
-        // Persist in memories.embedding column + vec0 inside one transaction (`M-03`).
-        tx.execute(
-            "UPDATE memories SET embedding = ?1 WHERE id = ?2",
-            params![blob, memory_id.0],
-        )?;
-        if self.vec_available {
-            upsert_memory_vector(&tx, memory_id, &blob)?;
-        }
-        tx.commit()?;
-
+        self.store_raw_embedding(memory_id, &embedding).await?;
         Ok(embedding)
     }
 
-    /// Store a pre-computed embedding (for testing / offline ingestion).
+    /// Store a pre-computed embedding (for testing / offline ingestion) into
+    /// `memories.embedding`, `memories_ann`, and the lock-free `RabitqIndex` snapshot.
     pub async fn store_raw_embedding(&self, memory_id: &MemoryId, embedding: &[f32]) -> Result<()> {
         let blob = vec_to_blob(embedding);
         let mut conn = self.conn.lock().await;
@@ -187,10 +188,31 @@ impl VectorStore {
             "UPDATE memories SET embedding = ?1 WHERE id = ?2",
             params![blob, memory_id.0],
         )?;
-        if self.vec_available {
-            upsert_memory_vector(&tx, memory_id, &blob)?;
-        }
+        #[cfg(feature = "embeddings")]
+        let pending_ann = if self.vec_available {
+            let row_opt: Option<(i64, String, Option<String>)> = tx
+                .query_row(
+                    "SELECT rowid, visibility, agent_id \
+                     FROM memories WHERE id = ?1 AND deleted_at IS NULL",
+                    params![memory_id.0],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            if let Some((rowid, vis_s, agent_opt)) = row_opt {
+                let vis = crate::storage::ann::parse_visibility_str(&vis_s);
+                self.ann
+                    .persist_in_tx(&tx, rowid, &memory_id.0, vis, agent_opt, embedding)?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         tx.commit()?;
+        #[cfg(feature = "embeddings")]
+        if let Some(pending) = pending_ann {
+            self.ann.apply_committed_upsert(pending)?;
+        }
         Ok(())
     }
 
@@ -371,9 +393,10 @@ impl VectorStore {
             .await
     }
 
-    /// The vec0 KNN body, given an already-computed query vector — shared by
-    /// `vec_search` (embeds itself) and `search_seeded` (caller embedded
-    /// lock-free, CB-019).
+    /// Lock-free `cerebro-ann` (`RaBitQ + Separated Q8_0`) cosine KNN search (`D23`).
+    ///
+    /// For all canonical `VisibilityScope::sql_filter()` scopes, executes 100% in RAM
+    /// with **zero `tokio::sync::Mutex<rusqlite::Connection>` lock acquisition**.
     async fn vec_search_blob(
         &self,
         query_vec: &[f32],
@@ -381,46 +404,44 @@ impl VectorStore {
         scope_sql: &str,
         scope_params: &[String],
     ) -> Result<Vec<(MemoryId, f32)>> {
-        if k == 0 {
+        if k == 0 || !self.vec_available {
             return Ok(Vec::new());
         }
-        // H-03: `sqlite-vec 0.1.9` enforces `SQLITE_VEC_VEC0_K_MAX = 4096` and
-        // hard-errors (`SQLITE_ERROR`) on larger `LIMIT`s; `saturating_mul` prevents
-        // `usize` overflow while `clamp(64, 4096)` keeps small-`k` scoped queries healthy.
-        const VEC0_MAX_K: usize = 4096;
-        let query_blob = vec_to_blob(query_vec);
-        let candidates = k.saturating_mul(5).clamp(64, VEC0_MAX_K) as i64;
-        let k_i64 = k.min(VEC0_MAX_K) as i64;
+        if let Some(scope) = parse_canonical_scope_sql(scope_sql, scope_params) {
+            return Ok(self.ann.search_scoped(query_vec, k, &scope));
+        }
 
-        // Over-fetch from vec0, then apply scope + deleted filter in outer query.
-        // vec0 distance is cosine distance [0, 1]; similarity = 1 - distance.
+        // Custom-SQL fallback (in case an external caller passes non-canonical WHERE clauses):
+        // rank candidates in lock-free RAM first, then filter surviving IDs against `memories`.
+        let candidates = self
+            .ann
+            .search_unfiltered(query_vec, k.saturating_mul(5).max(64));
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; candidates.len()].join(", ");
         let sql = format!(
-            "SELECT m.id, 1.0 - v.distance \
-             FROM (SELECT rowid, distance FROM memory_vectors \
-                   WHERE embedding MATCH ? ORDER BY distance LIMIT ?) v \
-             JOIN memories m ON m.rowid = v.rowid \
-             WHERE {scope_sql} AND m.deleted_at IS NULL \
-             ORDER BY v.distance LIMIT ?"
+            "SELECT id FROM memories WHERE id IN ({placeholders}) AND {scope_sql} AND deleted_at IS NULL"
         );
-
         let conn = self.conn.lock().await;
-        let mut dyn_params: Vec<&dyn rusqlite::ToSql> = vec![&query_blob, &candidates];
+        let mut dyn_params: Vec<&dyn rusqlite::ToSql> = candidates
+            .iter()
+            .map(|(mid, _)| &mid.0 as &dyn rusqlite::ToSql)
+            .collect();
         for s in scope_params {
             dyn_params.push(s);
         }
-        dyn_params.push(&k_i64);
-
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(dyn_params.as_slice(), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)? as f32))
-        })?;
-
-        let mut results = Vec::new();
-        for row in rows {
-            let (id, score) = row?;
-            results.push((MemoryId(id), score.clamp(0.0, 1.0)));
+        let rows = stmt.query_map(dyn_params.as_slice(), |r| r.get::<_, String>(0))?;
+        let mut allowed = std::collections::HashSet::with_capacity(candidates.len());
+        for r in rows {
+            allowed.insert(r?);
         }
-        Ok(results)
+        Ok(candidates
+            .into_iter()
+            .filter(|(mid, _)| allowed.contains(&mid.0))
+            .take(k)
+            .collect())
     }
 
     /// Public FTS5 BM25 disjunction keyword search (`D4`, `D22` Slice `E1`).
@@ -765,33 +786,6 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
         return 0.0;
     }
     dot / (na.sqrt() * nb.sqrt())
-}
-
-/// Upsert a memory's row in the vec0 index, keyed by its integer rowid.
-///
-/// sqlite-vec's vec0 virtual table does **not** honor `INSERT OR REPLACE` — it
-/// raises "UNIQUE constraint failed on memory_vectors primary key" when the rowid
-/// already holds a vector (i.e. re-embedding an existing memory via update_memory).
-/// So delete the stale row then insert — the same convention `insert_memory` /
-/// `purge_memory` already use (CB-005). No-op if the memory row is gone (the
-/// SELECT yields no rowid). Caller holds the connection lock, so the pair is
-/// effectively atomic against other writers.
-fn upsert_memory_vector(
-    conn: &rusqlite::Connection,
-    memory_id: &MemoryId,
-    blob: &[u8],
-) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM memory_vectors WHERE rowid IN \
-         (SELECT rowid FROM memories WHERE id = ?1)",
-        params![memory_id.0],
-    )?;
-    conn.execute(
-        "INSERT INTO memory_vectors(rowid, embedding) \
-         SELECT rowid, ?1 FROM memories WHERE id = ?2 AND deleted_at IS NULL",
-        params![blob, memory_id.0],
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

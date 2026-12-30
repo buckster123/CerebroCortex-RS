@@ -154,90 +154,105 @@ pub(super) fn ensure_episodes_consolidated_column(conn: &Connection) -> Result<(
     Ok(())
 }
 
-/// Ensure `memory_vectors` uses `distance_metric=cosine` (`C-01`).
-///
-/// Legacy databases created `vec0(embedding float[384])` without `distance_metric=cosine`,
-/// causing `sqlite-vec` to return Euclidean L2 distance while `VectorStore` interpreted
-/// `1.0 - distance` as cosine similarity. When an existing `memory_vectors` DDL lacks
-/// `distance_metric=cosine`, this drops and recreates the virtual table and repopulates it
-/// from `memories.embedding` (only live 384-dim `1536`-byte blobs).
-pub(super) fn ensure_cosine_vec0(conn: &mut Connection) -> bool {
-    let existing_ddl: Option<String> = conn
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='memory_vectors'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .unwrap_or(None);
+/// Rescue any missing `memories.embedding` blobs from legacy `sqlite-vec` (`vec0`) shadow
+/// tables and permanently evict `memory_vectors*` without linking `sqlite-vec` C (`RFC-KLM-01` §1.3, `D23`).
+pub(super) fn migrate_evict_legacy_vec0(conn: &mut Connection) -> Result<usize> {
+    let has_any_vec0: bool = conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND (name = 'memory_vectors' OR name LIKE 'memory_vectors_%')
+        )",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_any_vec0 {
+        return Ok(0);
+    }
 
-    match existing_ddl {
-        Some(ddl) if ddl.to_ascii_lowercase().contains("distance_metric=cosine") => {
-            tracing::info!("sqlite-vec loaded — cosine vector search enabled");
-            true
-        }
-        Some(_) => {
-            let rebuild = (|| -> Result<usize> {
-                let tx = conn.transaction()?;
-                tx.execute_batch(
-                    "DROP TABLE IF EXISTS memory_vectors;
-                     CREATE VIRTUAL TABLE memory_vectors \
-                         USING vec0(embedding float[384] distance_metric=cosine);",
-                )?;
-                let n = tx.execute(
-                    "INSERT INTO memory_vectors(rowid, embedding) \
-                     SELECT rowid, embedding FROM memories \
-                     WHERE deleted_at IS NULL AND embedding IS NOT NULL AND length(embedding) = 1536",
-                    [],
-                )?;
-                tx.commit()?;
-                Ok(n)
-            })();
-            match rebuild {
-                Ok(n) => {
-                    tracing::info!(
-                        "upgraded memory_vectors vec0 index from L2 to distance_metric=cosine ({n} vectors re-indexed)"
-                    );
-                    true
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "vec0 cosine upgrade failed ({e}) — falling back to FTS5 keyword search"
-                    );
-                    false
-                }
-            }
-        }
-        None => {
-            let init = (|| -> Result<usize> {
-                let tx = conn.transaction()?;
-                tx.execute_batch(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS memory_vectors \
-                         USING vec0(embedding float[384] distance_metric=cosine);",
-                )?;
-                let n = tx.execute(
-                    "INSERT INTO memory_vectors(rowid, embedding) \
-                     SELECT rowid, embedding FROM memories \
-                     WHERE deleted_at IS NULL AND embedding IS NOT NULL AND length(embedding) = 1536",
-                    [],
-                )?;
-                tx.commit()?;
-                Ok(n)
-            })();
-            match init {
-                Ok(_) => {
-                    tracing::info!("sqlite-vec loaded — cosine vector search enabled");
-                    true
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "vec0 table init failed ({e}) — falling back to FTS5 keyword search"
-                    );
-                    false
-                }
-            }
+    // Step A (Shadow-Table Rescue Guard): if `memory_vectors_rowids` and
+    // `memory_vectors_vector_chunks00` exist and any live `memories` row lacks a 1536B
+    // `embedding` BLOB, copy the exact 384x f32 slice out of the `vec0` chunk slab first!
+    let has_shadow_chunks: bool = conn.query_row(
+        "SELECT COUNT(*) = 2 FROM sqlite_master
+         WHERE type = 'table'
+           AND name IN ('memory_vectors_rowids', 'memory_vectors_vector_chunks00')",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut rescued = 0usize;
+    if has_shadow_chunks {
+        rescued = conn.execute(
+            "UPDATE memories
+             SET embedding = (
+                 SELECT substr(vc.vectors, r.chunk_offset * 1536 + 1, 1536)
+                 FROM memory_vectors_rowids r
+                 JOIN memory_vectors_vector_chunks00 vc ON vc.rowid = r.chunk_id
+                 WHERE r.rowid = memories.rowid
+                   AND length(vc.vectors) >= (r.chunk_offset + 1) * 1536
+             )
+             WHERE deleted_at IS NULL
+               AND (embedding IS NULL OR length(embedding) != 1536)
+               AND EXISTS (
+                   SELECT 1
+                   FROM memory_vectors_rowids r
+                   JOIN memory_vectors_vector_chunks00 vc ON vc.rowid = r.chunk_id
+                   WHERE r.rowid = memories.rowid
+                     AND length(vc.vectors) >= (r.chunk_offset + 1) * 1536
+               )",
+            [],
+        )?;
+        if rescued > 0 {
+            tracing::info!(
+                rescued,
+                "rescued missing memories.embedding blobs from legacy vec0 shadow chunks"
+            );
         }
     }
+
+    // Step B (`MSG-044` verified zero-C virtual-table & shadow drop):
+    // Direct `DROP TABLE memory_vectors` fails with `no such module: vec0` once `sqlite-vec`
+    // is unlinked, and SQLite 3.45+ blocks `writable_schema` unless `DEFENSIVE` is disabled.
+    let shadow_tables: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name LIKE 'memory_vectors_%'
+             ORDER BY name",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        out
+    };
+
+    use rusqlite::config::DbConfig;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)?;
+    let drop_res = (|| -> Result<()> {
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, true)?;
+        let del_vtab = conn.execute(
+            "DELETE FROM sqlite_master WHERE type = 'table' AND name = 'memory_vectors'",
+            [],
+        );
+        let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, false);
+        del_vtab?;
+        conn.execute_batch("PRAGMA writable_schema = RESET;")?;
+        for tbl in &shadow_tables {
+            if tbl.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                conn.execute_batch(&format!("DROP TABLE IF EXISTS \"{tbl}\";"))?;
+            }
+        }
+        Ok(())
+    })();
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+    drop_res?;
+
+    tracing::info!(
+        rescued,
+        dropped_shadow_tables = shadow_tables.len(),
+        "evicted legacy sqlite-vec vec0 virtual and shadow tables"
+    );
+    Ok(rescued)
 }
 
 pub(super) fn migrate_from_python(conn: &mut Connection) -> Result<()> {
@@ -584,6 +599,17 @@ CREATE TABLE IF NOT EXISTS vision_embeddings (
     image_path  TEXT,
     created_at  TEXT NOT NULL,
     FOREIGN KEY (memory_id) REFERENCES memories(id)
+);
+
+CREATE TABLE IF NOT EXISTS memories_ann (
+    memory_rowid INTEGER PRIMARY KEY,
+    code_64b     BLOB NOT NULL,
+    q8_row       BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memories_ann_meta (
+    key   TEXT PRIMARY KEY,
+    value BLOB NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS graph_layout (

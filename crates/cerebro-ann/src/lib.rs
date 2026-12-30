@@ -442,6 +442,16 @@ impl RabitqIndex {
         self.codes.len()
     }
 
+    #[inline]
+    pub fn live_bitmap(&self) -> &[u64] {
+        &self.live_bitmap
+    }
+
+    #[inline]
+    pub fn slot_for_rowid(&self, rowid: i64) -> Option<u32> {
+        self.rowid_to_slot.get(&rowid).copied()
+    }
+
     /// Total heap footprint in bytes (`0` bytes in `D4` Nano tier!).
     pub fn memory_bytes(&self) -> usize {
         if self.dim == 0 {
@@ -667,7 +677,7 @@ impl RabitqIndex {
     }
 
     #[inline]
-    fn is_slot_live(&self, slot: usize) -> bool {
+    pub fn is_slot_live(&self, slot: usize) -> bool {
         let w = slot >> 6;
         let b = slot & 63;
         w < self.live_bitmap.len() && ((self.live_bitmap[w] >> b) & 1) != 0
@@ -734,6 +744,42 @@ impl RabitqIndex {
             .0
     }
 
+    /// Scoped top-$k$ cosine search applying an optional caller bitmask (`1` = visible & live slot)
+    /// directly inside Stage-1a popcount scanning so out-of-scope private memories never consume
+    /// rerank pool capacity or starve `top_k` (`CHARTER.md` `D5` / `H-04`).
+    pub fn search_with_bitmap(
+        &self,
+        query: &[f32],
+        top_k: usize,
+        active_bitmap: Option<&[u64]>,
+    ) -> Vec<RabitqHit> {
+        if self.dim == 0 || self.live_count == 0 || top_k == 0 || query.len() != self.dim {
+            return Vec::new();
+        }
+        let mut slot_hits = Vec::with_capacity(top_k.min(self.live_count));
+        self.with_pooled_scratch(|sc| {
+            let _ = self.search_into_with_scratch_and_bitmap(
+                query,
+                top_k,
+                DEFAULT_PRUNE_Z_ALPHA,
+                active_bitmap,
+                sc,
+                &mut slot_hits,
+            );
+        });
+        slot_hits
+            .into_iter()
+            .map(|(slot, sim)| {
+                let (mid, rowid) = self.slot_identity(slot);
+                RabitqHit {
+                    memory_id: mid.to_string(),
+                    rowid,
+                    similarity: sim,
+                }
+            })
+            .collect()
+    }
+
     /// Top-$k$ cosine search returning both ranked [`RabitqHit`]s and pruning [`RabitqSearchStats`].
     pub fn search_with_stats(
         &self,
@@ -784,10 +830,24 @@ impl RabitqIndex {
         scratch: &mut RabitqSearchScratch,
         out_hits: &mut Vec<(u32, f32)>,
     ) -> RabitqSearchStats {
+        self.search_into_with_scratch_and_bitmap(query, top_k, z_alpha, None, scratch, out_hits)
+    }
+
+    /// Zero-heap-allocation hot search with optional caller slot bitmask (`None` = `self.live_bitmap`).
+    pub fn search_into_with_scratch_and_bitmap(
+        &self,
+        query: &[f32],
+        top_k: usize,
+        z_alpha: f32,
+        active_bitmap: Option<&[u64]>,
+        scratch: &mut RabitqSearchScratch,
+        out_hits: &mut Vec<(u32, f32)>,
+    ) -> RabitqSearchStats {
         out_hits.clear();
         if self.dim == 0 || self.live_count == 0 || top_k == 0 || query.len() != self.dim {
             return RabitqSearchStats::default();
         }
+        let bitmap = active_bitmap.unwrap_or(&self.live_bitmap);
 
         let n_slots = self.codes.len();
         let rerank_m = (top_k.saturating_mul(4))
@@ -909,7 +969,7 @@ impl RabitqIndex {
                 unsafe {
                     scan_rabitq_384_popcnt_x86(
                         &self.codes,
-                        &self.live_bitmap,
+                        bitmap,
                         planes,
                         alpha_q,
                         rq_two_q_min,
@@ -922,7 +982,7 @@ impl RabitqIndex {
             } else {
                 scan_rabitq_384_portable(
                     &self.codes,
-                    &self.live_bitmap,
+                    bitmap,
                     planes,
                     alpha_q,
                     rq_two_q_min,
@@ -935,7 +995,7 @@ impl RabitqIndex {
             #[cfg(not(target_arch = "x86_64"))]
             scan_rabitq_384_portable(
                 &self.codes,
-                &self.live_bitmap,
+                bitmap,
                 planes,
                 alpha_q,
                 rq_two_q_min,
@@ -947,7 +1007,8 @@ impl RabitqIndex {
         } else {
             // General `dim = 64 * W` path (e.g. `dim = 768`)
             for (slot, blk) in self.codes.iter().enumerate() {
-                if !self.is_slot_live(slot) {
+                let w = slot >> 6;
+                if w >= bitmap.len() || ((bitmap[w] >> (slot & 63)) & 1) == 0 {
                     continue;
                 }
                 let mut ones = 0u32;
@@ -987,12 +1048,13 @@ impl RabitqIndex {
         if live_scanned == 0 {
             return RabitqSearchStats::default();
         }
+        let seed_m = rerank_m.min(live_scanned);
 
-        // Partition top-`rerank_m` highest `est_sim` seeds in O(N) via `select_nth_unstable_by`
-        if live_scanned > rerank_m {
+        // Partition top-`seed_m` highest `est_sim` seeds in O(N) via `select_nth_unstable_by`
+        if live_scanned > seed_m {
             scratch
                 .candidates
-                .select_nth_unstable_by(rerank_m - 1, |a, b| b.0.total_cmp(&a.0));
+                .select_nth_unstable_by(seed_m - 1, |a, b| b.0.total_cmp(&a.0));
         }
 
         // ── Stage 1b: Exact `Separated Q8_0` SIMD Rerank (`VPDPBUSD` / `AVX2` / `NEON SDOT`) ──
@@ -1044,8 +1106,8 @@ impl RabitqIndex {
             }
         };
 
-        // 1. Evaluate the `rerank_m` (`max(4*k, 64)`) top-estimated seeds first so `tau_k` starts near-optimal!
-        for idx in 0..rerank_m {
+        // 1. Evaluate the `seed_m` (`max(4*k, 64)`) top-estimated seeds first so `tau_k` starts near-optimal!
+        for idx in 0..seed_m {
             let slot_u32 = scratch.candidates[idx].2;
             let slot = slot_u32 as usize;
             scratch.evaluated_bits[slot >> 6] |= 1u64 << (slot & 63);
@@ -1067,7 +1129,7 @@ impl RabitqIndex {
         }
 
         // 2. Verify any remaining candidate whose Cauchy–Schwarz upper bound `U_i >= tau_k`
-        for idx in rerank_m..live_scanned {
+        for idx in seed_m..live_scanned {
             let (_, upper, slot_u32) = scratch.candidates[idx];
             if upper < tau_k {
                 continue;
