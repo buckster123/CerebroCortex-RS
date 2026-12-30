@@ -937,14 +937,6 @@ static MTS_SPINOR_ENCODER: tokio::sync::OnceCell<Option<cerebro_infer::MtsSpinor
     tokio::sync::OnceCell::const_new();
 
 #[cfg(feature = "embeddings")]
-type SomaticSpinorEntry = (cerebro_infer::MtsSpinorState, Option<Vec<f32>>);
-
-#[cfg(feature = "embeddings")]
-static MTS_SPINOR_STATES: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, SomaticSpinorEntry>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(feature = "embeddings")]
 async fn optional_mts_spinor() -> Option<cerebro_infer::MtsSpinorEncoder> {
     MTS_SPINOR_ENCODER
         .get_or_init(|| async {
@@ -1162,107 +1154,127 @@ async fn ingest_telemetry(
 
         if cortex.spinor_config.mts_spinor {
             if let Some(spinor_enc) = optional_mts_spinor().await {
-                let inst_key = std::sync::Arc::as_ptr(&cortex.storage) as usize;
-                let stream_key = format!(
-                    "{inst_key:x}::{}",
-                    win.node_id.as_deref().unwrap_or("default_node")
-                );
+                let node_name = win.node_id.as_deref().unwrap_or("default_node").to_string();
+                let spinal_bus = cortex.spinal.clone();
+                let spinal_chan = spinal_bus.node_channel(&node_name);
                 let soma_bridge = cortex.jepa_snapshot().soma_bridge.clone();
                 let (cls_256, diag) = tokio::task::spawn_blocking(move || {
-                    let map_mtx = MTS_SPINOR_STATES
-                        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-                    let (mut st, mut nom_hub_opt) = map_mtx
-                        .lock()
-                        .expect("mts_spinor state map poisoned")
-                        .get(&stream_key)
-                        .cloned()
-                        .unwrap_or_else(|| (cerebro_infer::MtsSpinorState::new(), None));
+                    let (cls_opt, diag, hub_opt, vitals_preview) =
+                        spinal_chan.with_spinor_state(|st, nom_hub_opt| {
+                            let ticks = spinor_enc.stream_window(st, &win);
+                            let Some(last_tick) = ticks.last().cloned() else {
+                                return (
+                                    None,
+                                    SomaticSpinorDiag {
+                                        verdict: cerebro_infer::TwoKeyBtspVerdict::Nominal,
+                                        d_cos: 1.0,
+                                        z_glial: 0.0,
+                                        glial_tension: 0.0,
+                                    },
+                                    None,
+                                    Vec::new(),
+                                );
+                            };
 
-                    let ticks = spinor_enc.stream_window(&mut st, &win);
-                    let Some(last_tick) = ticks.last().cloned() else {
-                        return (
-                            None,
-                            SomaticSpinorDiag {
-                                verdict: cerebro_infer::TwoKeyBtspVerdict::Nominal,
-                                d_cos: 1.0,
-                                z_glial: 0.0,
-                                glial_tension: 0.0,
-                            },
-                        );
-                    };
-
-                    // Aggregate peak Glial z-score and minimum directional cosine across the burst
-                    let mut max_z = last_tick.z_glial;
-                    let mut min_d_cos = last_tick.d_cos_somatic;
-                    let mut peak_tension = last_tick.glial_tension;
-                    for tk in &ticks {
-                        if tk.z_glial > max_z {
-                            max_z = tk.z_glial;
-                            peak_tension = tk.glial_tension;
-                        }
-                        let step_d_cos = if let Some(ref sb) = soma_bridge {
-                            if sb.bridge.in_dim == tk.cls_256.len() {
-                                let p_hub = sb.bridge.project_to_hub(&tk.cls_256);
-                                match nom_hub_opt {
-                                    Some(ref nh) => crate::storage::vector::cosine(&p_hub, nh),
-                                    None => 1.0,
+                            // Aggregate peak Glial z-score and minimum directional cosine across the burst
+                            let mut max_z = last_tick.z_glial;
+                            let mut min_d_cos = last_tick.d_cos_somatic;
+                            let mut peak_tension = last_tick.glial_tension;
+                            for tk in &ticks {
+                                if tk.z_glial > max_z {
+                                    max_z = tk.z_glial;
+                                    peak_tension = tk.glial_tension;
                                 }
-                            } else {
-                                tk.d_cos_somatic
-                            }
-                        } else {
-                            tk.d_cos_somatic
-                        };
-                        if step_d_cos < min_d_cos {
-                            min_d_cos = step_d_cos;
-                        }
-                    }
-
-                    let warmed = (st.nominal_count as usize) >= spinor_enc.config().warmup_ticks;
-                    let verdict = if warmed {
-                        cerebro_infer::classify_two_key_btsp(min_d_cos, max_z)
-                    } else {
-                        cerebro_infer::TwoKeyBtspVerdict::Nominal
-                    };
-
-                    if verdict == cerebro_infer::TwoKeyBtspVerdict::Nominal {
-                        if let Some(ref sb) = soma_bridge {
-                            if sb.bridge.in_dim == last_tick.cls_256.len() {
-                                let p_hub = sb.bridge.project_to_hub(&last_tick.cls_256);
-                                nom_hub_opt = Some(match nom_hub_opt {
-                                    None => p_hub,
-                                    Some(mut prev) => {
-                                        let a = spinor_enc.config().glial_ema_alpha;
-                                        let mut norm2 = 0.0f32;
-                                        for (p, &cur) in prev.iter_mut().zip(p_hub.iter()) {
-                                            *p = (1.0 - a) * (*p) + a * cur;
-                                            norm2 += (*p) * (*p);
+                                let step_d_cos = if let Some(ref sb) = soma_bridge {
+                                    if sb.bridge.in_dim == tk.cls_256.len() {
+                                        let p_hub = sb.bridge.project_to_hub(&tk.cls_256);
+                                        match nom_hub_opt {
+                                            Some(ref nh) => {
+                                                crate::storage::vector::cosine(&p_hub, nh)
+                                            }
+                                            None => 1.0,
                                         }
-                                        let n = norm2.sqrt().max(1e-8);
-                                        for p in &mut prev {
-                                            *p /= n;
-                                        }
-                                        prev
+                                    } else {
+                                        tk.d_cos_somatic
                                     }
-                                });
+                                } else {
+                                    tk.d_cos_somatic
+                                };
+                                if step_d_cos < min_d_cos {
+                                    min_d_cos = step_d_cos;
+                                }
                             }
-                        }
-                    }
 
-                    map_mtx
-                        .lock()
-                        .expect("mts_spinor state map poisoned")
-                        .insert(stream_key, (st, nom_hub_opt));
+                            let warmed =
+                                (st.nominal_count as usize) >= spinor_enc.config().warmup_ticks;
+                            let verdict = if warmed {
+                                cerebro_infer::classify_two_key_btsp(min_d_cos, max_z)
+                            } else {
+                                cerebro_infer::TwoKeyBtspVerdict::Nominal
+                            };
 
-                    (
-                        Some(last_tick.cls_256),
-                        SomaticSpinorDiag {
-                            verdict,
-                            d_cos: min_d_cos,
-                            z_glial: max_z,
-                            glial_tension: peak_tension,
-                        },
-                    )
+                            let projected_hub = soma_bridge.as_ref().and_then(|sb| {
+                                (sb.bridge.in_dim == last_tick.cls_256.len())
+                                    .then(|| sb.bridge.project_to_hub(&last_tick.cls_256))
+                            });
+
+                            if verdict == cerebro_infer::TwoKeyBtspVerdict::Nominal {
+                                if let Some(ref p_hub) = projected_hub {
+                                    *nom_hub_opt = Some(match nom_hub_opt.take() {
+                                        None => p_hub.clone(),
+                                        Some(mut prev) => {
+                                            let a = spinor_enc.config().glial_ema_alpha;
+                                            let mut norm2 = 0.0f32;
+                                            for (p, &cur) in prev.iter_mut().zip(p_hub.iter()) {
+                                                *p = (1.0 - a) * (*p) + a * cur;
+                                                norm2 += (*p) * (*p);
+                                            }
+                                            let n = norm2.sqrt().max(1e-8);
+                                            for p in &mut prev {
+                                                *p /= n;
+                                            }
+                                            prev
+                                        }
+                                    });
+                                }
+                            }
+
+                            let vitals: Vec<f32> = win
+                                .channels
+                                .iter()
+                                .take(32)
+                                .map(|c| c.1.last().copied().unwrap_or(0.0))
+                                .collect();
+
+                            (
+                                Some(last_tick.cls_256),
+                                SomaticSpinorDiag {
+                                    verdict,
+                                    d_cos: min_d_cos,
+                                    z_glial: max_z,
+                                    glial_tension: peak_tension,
+                                },
+                                projected_hub,
+                                vitals,
+                            )
+                        });
+
+                    let v_code = match diag.verdict {
+                        cerebro_infer::TwoKeyBtspVerdict::Nominal => 0,
+                        cerebro_infer::TwoKeyBtspVerdict::SilentDrift => 1,
+                        cerebro_infer::TwoKeyBtspVerdict::SensorSpike => 2,
+                        cerebro_infer::TwoKeyBtspVerdict::AcuteBtsp => 3,
+                    };
+                    let _ = spinal_bus.publish_soma_observation(
+                        &node_name,
+                        hub_opt.as_deref(),
+                        &vitals_preview,
+                        diag.z_glial,
+                        diag.glial_tension,
+                        diag.d_cos,
+                        v_code,
+                    );
+                    (cls_opt, diag)
                 })
                 .await
                 .unwrap_or((
@@ -1461,13 +1473,11 @@ async fn ingest_telemetry(
             let should_persist_meta = cortex.l5_config.enabled && is_hazard;
 
             if should_persist_meta {
-                let _ = cortex
-                    .storage
-                    .read()
-                    .await
-                    .sqlite
-                    .update_memory(&node)
-                    .await;
+                let st = cortex.storage.read().await;
+                let _ = st.sqlite.update_memory(&node).await;
+                if crate::spinal::is_hot_reflex_candidate(&node) {
+                    let _ = cortex.spinal.refresh_hot_slab(&st.sqlite, "").await;
+                }
             }
 
             report.memories_imported += 1;

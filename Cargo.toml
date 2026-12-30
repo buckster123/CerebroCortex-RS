@@ -45,9 +45,10 @@ serde_json  = "1"
 rusqlite    = { version = "0.41", features = ["bundled", "blob"] }
 # Graph
 petgraph    = "0.6"
-# Pure-Rust inference & RaBitQ ANN substrates (`crates/cerebro-infer`, `crates/cerebro-ann`, `D18`, `D23`)
+# Pure-Rust inference, RaBitQ ANN & Spinal nervous bus (`D18`, `D23`)
 cerebro-infer          = { path = "crates/cerebro-infer" }
 cerebro-ann            = { path = "crates/cerebro-ann" }
+cerebro-spinal         = { path = "crates/cerebro-spinal", default-features = false }
 safetensors            = "0.8"
 memmap2                = "0.9"
 half                   = "2.7"

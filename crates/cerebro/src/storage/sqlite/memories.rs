@@ -1257,4 +1257,88 @@ impl SqliteStore {
         }
         Ok(out)
     }
+
+    /// Select up to `limit` (`<= 512`) live `384d`-embedded BTSP/somatic hazards and
+    /// `skill_champion` procedures for L2-resident [`cerebro_spinal::HotHazardSlab`] (`D23`).
+    pub async fn list_hot_reflex_seeds(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(String, cerebro_spinal::HotSlotKind, Vec<f32>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let expected_bytes = (cerebro_spinal::HOT_SLAB_DIM * std::mem::size_of::<f32>()) as i64;
+        let cap = limit as i64;
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare(
+            "SELECT id, memory_type, embedding
+             FROM memories
+             WHERE deleted_at IS NULL
+               AND embedding IS NOT NULL
+               AND length(embedding) = ?1
+               AND (
+                   (memory_type = 'procedural' AND (
+                       salience >= 0.85
+                       OR (json_valid(tags) AND EXISTS (
+                           SELECT 1 FROM json_each(memories.tags) WHERE value = 'skill_champion'
+                       ))
+                   ))
+                   OR (salience >= 0.80 AND (
+                       (json_valid(tags) AND EXISTS (
+                           SELECT 1 FROM json_each(memories.tags)
+                           WHERE value IN ('somatic_hazard', 'btsp_plateau', 'spinal_btsp')
+                       ))
+                       OR (json_valid(metadata) AND json_extract(metadata, '$.l5_plasticity')
+                           IN ('btsp_plateau', 'btsp_two_key_plateau'))
+                   ))
+               )
+             ORDER BY salience DESC, updated_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![expected_bytes, cap], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (id, mt, blob) = r?;
+            let kind = if mt == "procedural" {
+                cerebro_spinal::HotSlotKind::Procedure
+            } else {
+                cerebro_spinal::HotSlotKind::Hazard
+            };
+            out.push((id, kind, crate::storage::vector::blob_to_vec(&blob)));
+        }
+        Ok(out)
+    }
+
+    /// Apply coalesced background `SpinalWalEvent::RehearsalTouch` `access_count` deltas
+    /// in a single batched SQLite transaction (`RFC-KLM-01` §2.1 #3, `D23`).
+    pub async fn apply_coalesced_rehearsal_touches(&self, deltas: &[(i64, u32)]) -> Result<usize> {
+        if deltas.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        let mut updated = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE memories
+                 SET access_count = access_count + ?1,
+                     updated_at = ?2
+                 WHERE rowid = ?3 AND deleted_at IS NULL",
+            )?;
+            for &(rowid, count) in deltas {
+                if count > 0 {
+                    updated += stmt.execute(params![count as i64, now, rowid])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
 }

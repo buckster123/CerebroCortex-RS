@@ -124,6 +124,17 @@
 
 ---
 
+## Phase K — Pure-Rust `RaBitQ` ANN (`cerebro-ann`) & Lock-Free Spinal Nervous Bus (`cerebro-spinal`, `K0` – `K3`, `D23`)
+
+| Slice | Branch | Core Capability & Verified Hardware Measurements (`MSG-044`..`MSG-046`, `RFC-KLM-01`) | Status |
+| :--- | :--- | :--- | :---: |
+| **`K0`** | `feat/k0-cerebro-ann-rabitq-crate` | Standalone `crates/cerebro-ann` (`0` new external crates): cone-axis projection + 2-pass Fast Walsh–Hadamard + Rademacher rotation $P \in O(384)$, `64B` `RabitqCodeBlock` (`[u64; 6]` + `proj_c` + `scaled_inv_f` + `err_radius` + `rowid_u32`), hardware-`POPCNT` 4-bit query bit-plane scan + $\tau_k$ Cauchy–Schwarz pruning ($z_\alpha = 3.2$) + inline `AVX2+FMA`/`VPDPBUSD`/`NEON SDOT` `Separated Q8_0` exact rerank (`Recall@10 = 0.9960` on 10k narrow cones, `49.3 µs` @ 2k / `175.7 µs` @ 10k, `0` steady-state heap allocs). | ✅ Merged (#97) |
+| **`K1`** | `feat/k1-evict-sqlite-vec-wire-rabitq` | Permanently evict `sqlite-vec` (`v0.1.9` C FFI) from `Cargo.toml`/`Cargo.lock`; zero-C legacy `vec0` shadow-chunk rescue + `SQLITE_DBCONFIG_DEFENSIVE = false` + `SQLITE_DBCONFIG_WRITABLE_SCHEMA` `memory_vectors*` drop + `memories_ann` backfill (`133.2 ms` total cold boot + migrate + recall on live `1,583`-row brain, `928 KiB` RAM); zero-SQLite-lock Stage-1a bitmask-scoped `RabitqIndex` search (`D5`), synchronous CRUD/`PRAGMA data_version` parity, `0 B` `D4` Nano mode, and `/stats.ann`. | ✅ Merged (#98) |
+| **`K2`** | `feat/k2-cerebro-spinal-bus-and-shm` | Standalone `crates/cerebro-spinal` (`0` new external crates): `CachePadded<T>`, wait-free 3-slot `AtomicU8` `TripleBuffer` & 4-slot monotonic `AtomicPodCell`, power-of-two `SpscRing<SpinalWalEvent>` (`0` heap allocs), L2-resident `192 KiB` `Q8_0` `HotHazardSlab` (`3.73 µs` `probe_reflex` over `512 × 384`, `0 B` in Nano mode), and `64 KiB` `/dev/shm` `#[repr(C, align(64))]` seqlock `SpinalShm` (`b"CRBSPN01"`). | ✅ Merged (#99) |
+| **`K3`** | `feat/k3-wire-spinal-bus-and-d23-charter` | Wire `SpinalBus` into `CerebroCortex`: per-instance somatic node channels replacing `ingest.rs` static `Mutex<HashMap>`, automatic `HotHazardSlab` seeding/refresh on `btsp_plateau` hazards & `skill_champion` procedures, `0%`-idle-CPU `Notify` background SPSC WAL coalescer (`RehearsalTouch` + `SomaticBtspSpike`), optional `CEREBRO_SPINAL_SHM` attachment, `/stats.spinal` telemetry, and `CHARTER.md` `D23`. | ✅ Shipped (#100) |
+
+---
+
 ## Parked / Post-`D22` Horizon
 
 - **Partial-Skeleton `PlanFsm` Prefix Masking (`MSG-008` §C.3):** Thread `Striatum-TRM` high-confidence opcode/arg skeletons (`tau = 0.88`) directly into `Broca-32M` `PlanFsm` prefix-masking so `Broca-32M` only decodes `$LITERAL` prose spans on escalated turns.

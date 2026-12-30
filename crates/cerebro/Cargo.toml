@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 default    = ["embeddings"]
-embeddings = ["dep:cerebro-infer", "dep:cerebro-ann"]
+embeddings = ["dep:cerebro-infer", "dep:cerebro-ann", "cerebro-spinal/q8-slab"]
 vulkan     = ["embeddings", "cerebro-infer/vulkan"]
 cuda       = ["embeddings", "cerebro-infer/cuda"]
 
@@ -19,6 +19,7 @@ serde.workspace     = true
 serde_json.workspace = true
 rusqlite.workspace  = true
 petgraph.workspace  = true
+cerebro-spinal.workspace = true
 cerebro-infer       = { workspace = true, optional = true }
 cerebro-ann         = { workspace = true, optional = true }
 reqwest.workspace   = true
