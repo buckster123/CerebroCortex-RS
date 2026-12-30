@@ -12,9 +12,9 @@ use cerebro_foundry::{
         GlialBallSquashBlock, HouseholderEwaldDeltaBlock, ImplicitCayleyBlock, LinearBlock,
         RmsNormBlock, S2TripletNormBlock, SwiGluBlock,
     },
-    run_train_mts_spinor, run_train_pulvinar, run_train_striatum_trm, verify_block_vjp_and_jvp,
-    verify_loss_grad, FoundryBackend, FoundryRng, MtsSpinorTrainConfig, PulvinarTrainConfig,
-    StriatumTrainConfig, TensorView,
+    run_train_cerebellum_mf, run_train_mts_spinor, run_train_pulvinar, run_train_striatum_trm,
+    verify_block_vjp_and_jvp, verify_loss_grad, CerebellumTrainConfig, FoundryBackend, FoundryRng,
+    MtsSpinorTrainConfig, PulvinarTrainConfig, StriatumTrainConfig, TensorView,
 };
 
 #[derive(Parser, Debug)]
@@ -99,6 +99,29 @@ enum Command {
         ortho_weight: f32,
         #[arg(long, default_value_t = 0.08)]
         sigreg_weight: f32,
+        #[arg(long, default_value_t = 20261230)]
+        seed: u64,
+    },
+    /// Train `cerebellum-mf` (`Slice M1`) in 100% pure Rust (`NFE = 1` 1-Step `MeanFlow` `forward_jvp` + `25%` `r=t` anchor + `Q8_0` QAT).
+    TrainCerebellumMf {
+        /// Optional pre-baked `.safetensors` trajectory shard (`goal_384`, `soma_384`, `kin_32`, `scene_384`, `action_16x8`, `advantage`).
+        #[arg(long)]
+        dataset: Option<PathBuf>,
+        /// Output `.q8.safetensors` path (or output directory).
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 180)]
+        steps: usize,
+        #[arg(long, default_value_t = 24)]
+        batch_size: usize,
+        #[arg(long, default_value_t = 3.0e-3)]
+        lr: f32,
+        #[arg(long, default_value_t = 0.25)]
+        huber_delta: f32,
+        #[arg(long, default_value_t = 0.05)]
+        jerk_weight: f32,
+        #[arg(long, default_value_t = 0.65)]
+        explore_sigma: f32,
         #[arg(long, default_value_t = 20261230)]
         seed: u64,
     },
@@ -199,6 +222,39 @@ fn main() {
                 seed,
             };
             let rep = run_train_pulvinar(&cfg).expect("train-pulvinar failed");
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&rep).expect("serialize report")
+            );
+        }
+        Command::TrainCerebellumMf {
+            dataset,
+            out,
+            steps,
+            batch_size,
+            lr,
+            huber_delta,
+            jerk_weight,
+            explore_sigma,
+            seed,
+        } => {
+            let out_q8_path = if out.extension().and_then(|s| s.to_str()) == Some("safetensors") {
+                out
+            } else {
+                out.join("cerebellum_mf_v1.q8.safetensors")
+            };
+            let cfg = CerebellumTrainConfig {
+                dataset_path: dataset,
+                out_q8_path,
+                steps,
+                batch_size,
+                lr,
+                huber_delta,
+                jerk_weight,
+                explore_sigma,
+                seed,
+            };
+            let rep = run_train_cerebellum_mf(&cfg).expect("train-cerebellum-mf failed");
             println!(
                 "{}",
                 serde_json::to_string_pretty(&rep).expect("serialize report")

@@ -4,6 +4,7 @@ pub mod audio_jepa;
 pub mod bert;
 pub mod broca;
 pub mod broca_fsm;
+pub mod cerebellum_mf;
 pub mod clip;
 pub mod mts_jepa;
 pub mod mts_spinor;
@@ -33,6 +34,15 @@ pub use broca_fsm::{
     TOK_CITE_BASE, TOK_END_OP, TOK_EOS, TOK_LINKTYPE_BASE, TOK_MEMTYPE_BASE, TOK_OP_BASE,
     TOK_REG_ACTIVE_EPISODE, TOK_REG_BASE, TOK_REG_INTENT_BASE, TOK_REG_LAST_SAVED, TOK_REG_LITERAL,
     TOK_REG_RECALL_BASE, TOK_SCHEMATIC, TOK_STATS, TOK_VIS_BASE,
+};
+pub use cerebellum_mf::{
+    build_zero_chatter_noise_anchors_8x128, embed_meanflow_times_128, CerebellumConfig,
+    CerebellumMeanFlow, CerebellumOutput, CEREBELLUM_ACT_DIM, CEREBELLUM_ADALN_DIM,
+    CEREBELLUM_COND_DIM, CEREBELLUM_DOF, CEREBELLUM_FF_DIM, CEREBELLUM_GATE_UP_DIM,
+    CEREBELLUM_GOAL_DIM, CEREBELLUM_HIDDEN, CEREBELLUM_HORIZON, CEREBELLUM_KIN_DIM,
+    CEREBELLUM_K_BRANCHES, CEREBELLUM_LAYERS, CEREBELLUM_MAX_DELTA_RAD, CEREBELLUM_MOD_DIM,
+    CEREBELLUM_RMS_EPS, CEREBELLUM_SCENE_DIM, CEREBELLUM_SOMA_DIM, CEREBELLUM_TIME_DIM,
+    CEREBELLUM_TIME_FREQS,
 };
 pub use clip::{
     build_unit_rms_cls_plus_mean_patch, preprocess_clip_patches, ClipConfig, ClipTextConfig,

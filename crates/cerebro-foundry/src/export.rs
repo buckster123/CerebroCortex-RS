@@ -53,6 +53,8 @@ fn is_f32_preserved_2d(name: &str) -> bool {
         || name == "w_contact"
         || name == "slot_init"
         || name == "w_kin"
+        || name == "w_time"
+        || name == "w_z_in"
         || name == "w_out_act"
         || name == "noise_anchors"
         || name == "head_risk"
