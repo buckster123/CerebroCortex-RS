@@ -408,6 +408,12 @@ impl DreamEngine {
             }
         }
 
+        // Refresh L2-resident `HotHazardSlab` after `skill_competition` & `pruning` (`D23`).
+        {
+            let st = cortex.storage.read().await;
+            let _ = cortex.spinal.refresh_hot_slab(&st.sqlite, "").await;
+        }
+
         // Episodes consolidated = those replayed in phase 1 (SWS) — no longer
         // hardcoded 0 (C-RS-004).
         let episodes_consolidated = phases.first().map(|p| p.episodes_consolidated).unwrap_or(0);

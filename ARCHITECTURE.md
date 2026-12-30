@@ -28,8 +28,9 @@ flowchart LR
         EMB --> AL["Auto-Link\ntags · concepts · valence"]
     end
     subgraph storage
-        SQ[("SQLite\ncerebro.db (truth)")] --- VE["sqlite-vec (vec0)\n+ FTS5 fallback\n+ vision_embeddings (512d/1536d)"]
+        SQ[("SQLite\ncerebro.db (truth)")] --- VE["cerebro-ann (memories_ann)\nRaBitQ + Q8_0 (0 SQLite locks)\n+ FTS5 RRF + vision_embeddings"]
         SQ --- GR["petgraph\nin-memory cache"]
+        SQ --- SP["cerebro-spinal\n3.7µs HotHazardSlab + SPSC WAL\n+ /dev/shm seqlock IPC"]
     end
     subgraph recall
         SEED["Vector / FTS5\n+ JEPA Phantom Hop"] --> SPR["Spreading Activation\n2-hop BFS + trace"]
@@ -56,15 +57,15 @@ flowchart LR
 
 ---
 
-## Workspace layout (6 Cargo members + `ui-web/`)
+## Workspace layout (8 Cargo members + `ui-web/`)
 
 ```text
 CerebroCortex-RS/
-├── Cargo.toml                        # Workspace (6 members)
+├── Cargo.toml                        # Workspace (8 members)
 ├── Cargo.lock                        # Committed for reproducible x86_64 & Pi 5 builds
 ├── GEMINI.md                         # Primary agent & developer operating charter
 ├── ARCHITECTURE.md                   # This file
-├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4, P0..P4, B0..B5, SP1..SP5d, E1..E5)
+├── BACKLOG.md                        # Active slice ledger (S0..S2d, J0..J4, L0..L4, T0..T3, I0..I4, P0..P4, B0..B5, SP1..SP5d, E1..E5, K0..K3)
 ├── CONTRIBUTING.md                   # PR & contribution guide
 ├── LICENSE                           # MIT (core crates; see ui-slint/README.md for Slint binary terms)
 ├── paper/                            # 18-page hardware-grounded LaTeX manuscript (main.pdf, main.bbl) & provenance results/*.json
@@ -200,7 +201,7 @@ All numeric parameters use `f32` and match Python ground-truth fixtures within `
 - **Tables in `cerebro.db`:**
   - `memories` — 20 columns (content, type, layer, salience, JSON `tags`, `agent_id`, `visibility`, `thread_id`, emotion fields, timestamps, `access_count`, JSON `access_times`, `fsrs_*`, JSON `metadata`, `embedding` BLOB, `deleted_at`)
   - `memories_fts` — external-content FTS5 virtual table kept in sync for live (`deleted_at IS NULL`) rows by triggers
-  - `memory_vectors` — `sqlite-vec` (`vec0`) 384-dim ANN virtual table keyed by `memories.rowid`
+  - `memories_ann` & `memories_ann_meta` — pure-Rust `cerebro-ann` (`RaBitQ` `64B` 1-cache-line sign/bound block + `432B` `Separated Q8_0` row + dataset centroid/seed, `D23`; legacy `sqlite-vec` `memory_vectors*` virtual & shadow tables auto-rescued and evicted on boot)
   - `vision_embeddings` — `512d` CLIP or `1536d` Platonic `[CLS ; mean_patch]` image embeddings + `image_path`
   - `links` — `(source_id, target_id, link_type)` PK with `weight`, `created_at`, `last_traversed`, `traversal_count`
   - `memory_versions` — pre-edit content/tags/salience/visibility snapshots for undo (`restore_version`)

@@ -90,6 +90,8 @@ pub struct CerebroCortex {
     pub relay_sessions: crate::relay::RelaySessionStore,
     /// Lazy / test-injectable onboard `Wernicke-1.5M` (+ `B2` `Broca-32M`) handle (`B1`, `D20`).
     pub language_center: crate::relay::LanguageCenterHandle,
+    /// Lock-free multi-rate nervous bus, L2 `Q8_0` `HotHazardSlab` & `/dev/shm` bridge (`K3`, `D23`).
+    pub spinal: Arc<crate::spinal::SpinalBus>,
     // Engines
     pub thalamus: GatingEngine,
     pub amygdala: AffectEngine,
@@ -152,8 +154,11 @@ impl CerebroCortex {
         let spinor_config = crate::config::SpinorConfig::from_env(&config.embed_model);
         let storage = StorageCoordinator::new(&config).await?;
         let initial_jepa = load_jepa_registry_from_sqlite(&storage.sqlite, &jepa_config).await;
+        let spinal = crate::spinal::SpinalBus::new(&storage.sqlite, &config.embed_model).await?;
+        let storage = Arc::new(RwLock::new(storage));
+        spinal.spawn_background_drainer(&storage);
         Ok(Self {
-            storage: Arc::new(RwLock::new(storage)),
+            storage,
             vision_embed,
             jepa_config,
             l5_config,
@@ -164,6 +169,7 @@ impl CerebroCortex {
             trajectory: std::sync::Mutex::new(crate::jepa::TrajectoryBuffer::new()),
             relay_sessions: crate::relay::RelaySessionStore::new(),
             language_center: crate::relay::LanguageCenterHandle::for_tier(brain_tier),
+            spinal,
             thalamus: GatingEngine::new(),
             amygdala: AffectEngine::new(),
             temporal: SemanticEngine::new(),
@@ -466,11 +472,13 @@ impl CerebroCortex {
         let platonic = self.build_platonic_telemetry(&snap, round3);
         let language_center = self.build_language_center_telemetry();
         let ann = storage.vector.ann_telemetry_json();
+        let spinal = self.spinal.telemetry_json();
         if let Some(root) = v.as_object_mut() {
             root.insert("topology".into(), topo);
             root.insert("platonic".into(), platonic);
             root.insert("language_center".into(), language_center);
             root.insert("ann".into(), ann);
+            root.insert("spinal".into(), spinal);
         }
         Ok(v)
     }
@@ -804,11 +812,16 @@ impl CerebroCortex {
         let mut storage = self.storage.write().await;
         storage.sqlite.insert_memory(&node).await?;
         storage.graph.add_node(node.id.clone());
+        let mut stored_vec_ok = false;
         if let Some(vec) = embedding {
-            if let Err(e) = storage.vector.store_raw_embedding(&node.id, &vec).await {
-                tracing::warn!(id = %node.id.0,
-                    "embedding persist failed — memory stored without a vector (FTS5 still finds it): {e}");
+            match storage.vector.store_raw_embedding(&node.id, &vec).await {
+                Ok(()) => stored_vec_ok = true,
+                Err(e) => tracing::warn!(id = %node.id.0,
+                    "embedding persist failed — memory stored without a vector (FTS5 still finds it): {e}"),
             }
+        }
+        if stored_vec_ok && crate::spinal::is_hot_reflex_candidate(&node) {
+            let _ = self.spinal.refresh_hot_slab(&storage.sqlite, "").await;
         }
 
         // Python remember() step 5, restored: without it every new memory is
@@ -1007,6 +1020,8 @@ impl CerebroCortex {
                 };
                 *self.jepa.write().expect("jepa registry poisoned") = Arc::new(fresh);
             }
+            let storage = self.storage.read().await;
+            let _ = self.spinal.refresh_hot_slab(&storage.sqlite, "").await;
         }
         Ok(())
     }
