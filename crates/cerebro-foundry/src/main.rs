@@ -12,8 +12,9 @@ use cerebro_foundry::{
         GlialBallSquashBlock, HouseholderEwaldDeltaBlock, ImplicitCayleyBlock, LinearBlock,
         RmsNormBlock, S2TripletNormBlock, SwiGluBlock,
     },
-    run_train_mts_spinor, run_train_striatum_trm, verify_block_vjp_and_jvp, verify_loss_grad,
-    FoundryBackend, FoundryRng, MtsSpinorTrainConfig, StriatumTrainConfig, TensorView,
+    run_train_mts_spinor, run_train_pulvinar, run_train_striatum_trm, verify_block_vjp_and_jvp,
+    verify_loss_grad, FoundryBackend, FoundryRng, MtsSpinorTrainConfig, PulvinarTrainConfig,
+    StriatumTrainConfig, TensorView,
 };
 
 #[derive(Parser, Debug)]
@@ -77,6 +78,27 @@ enum Command {
         lr: f32,
         #[arg(long, default_value_t = 256)]
         eval_limit: usize,
+        #[arg(long, default_value_t = 20261230)]
+        seed: u64,
+    },
+    /// Train `pulvinar-slots` (`Slice M0`) in 100% pure Rust (`C-JEPA` slot masking + `SIGReg` + Slot-Ortho + `W8A8` QAT).
+    TrainPulvinar {
+        /// Optional pre-baked `.safetensors` transition shard (`visor_rgb_{t,next}`, `contact_{t,next}`, `action_t`).
+        #[arg(long)]
+        dataset: Option<PathBuf>,
+        /// Output `.q8.safetensors` path (or output directory).
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 160)]
+        steps: usize,
+        #[arg(long, default_value_t = 16)]
+        batch_size: usize,
+        #[arg(long, default_value_t = 3.0e-3)]
+        lr: f32,
+        #[arg(long, default_value_t = 0.40)]
+        ortho_weight: f32,
+        #[arg(long, default_value_t = 0.08)]
+        sigreg_weight: f32,
         #[arg(long, default_value_t = 20261230)]
         seed: u64,
     },
@@ -146,6 +168,37 @@ fn main() {
                 seed,
             };
             let rep = run_train_striatum_trm(&cfg).expect("train-striatum-trm failed");
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&rep).expect("serialize report")
+            );
+        }
+        Command::TrainPulvinar {
+            dataset,
+            out,
+            steps,
+            batch_size,
+            lr,
+            ortho_weight,
+            sigreg_weight,
+            seed,
+        } => {
+            let out_q8_path = if out.extension().and_then(|s| s.to_str()) == Some("safetensors") {
+                out
+            } else {
+                out.join("pulvinar_slots_v1.q8.safetensors")
+            };
+            let cfg = PulvinarTrainConfig {
+                dataset_path: dataset,
+                out_q8_path,
+                steps,
+                batch_size,
+                lr,
+                ortho_weight,
+                sigreg_weight,
+                seed,
+            };
+            let rep = run_train_pulvinar(&cfg).expect("train-pulvinar failed");
             println!(
                 "{}",
                 serde_json::to_string_pretty(&rep).expect("serialize report")

@@ -726,19 +726,19 @@ pub fn gemv_s2_q8(
     gemv_s2_q8_with_backend(active_simd_backend(), act_s2, weight, bias, out);
 }
 
-/// Zero-allocation 16-slot micro-batched $(S^2)^C$ `W8A8` GEMM (`act_s2 [16, K] @ weight [N, K]^T + bias`,
-/// `Spec 04a` §2) reusing L1D-tiled `1x4` weight rows across all 16 TRM canvas slots.
-pub fn gemm_s2_q8_l16_with_backend(
+/// Zero-allocation const-generic `L`-slot micro-batched $(S^2)^C$ `W8A8` GEMM
+/// (`act_s2 [L, K] @ weight [N, K]^T + bias`, `RFC-KLM-03` `M0`–`M2`) reusing L1D-tiled `1x4`
+/// weight rows across `L` slots (`L = 8`, `L = 16`, `L = 18`, etc.).
+pub fn gemm_s2_q8_batch_with_backend<const L: usize>(
     backend: SimdBackend,
     act_s2: &[f32],
     weight: &Q8MatrixView<'_>,
     bias: Option<&[f32]>,
     out: &mut [f32],
 ) {
-    const L16: usize = 16;
-    const MAX_STACK_ELEMS: usize = L16 * 1024; // covers K <= 1024 (including K = 384 and K = 768) with 0 heap allocs
+    const MAX_STACK_ELEMS: usize = 18 * 1024; // covers L <= 18, K <= 1024 with 0 heap allocs
     let k = weight.in_dim;
-    let total = L16 * k;
+    let total = L * k;
     assert_eq!(act_s2.len(), total);
     assert_eq!(k % Q8_BLOCK_SIZE, 0);
 
@@ -748,7 +748,7 @@ pub fn gemm_s2_q8_l16_with_backend(
         quantize_s2_q8(act_s2, &mut i8_buf.0[..total], &mut u8_buf.0[..total]);
         matmul_s2_q8_packed_with_backend(
             backend,
-            L16,
+            L,
             &i8_buf.0[..total],
             &u8_buf.0[..total],
             weight,
@@ -759,8 +759,79 @@ pub fn gemm_s2_q8_l16_with_backend(
         let mut i8_vec = vec![0i8; total];
         let mut u8_vec = vec![128u8; total];
         quantize_s2_q8(act_s2, &mut i8_vec, &mut u8_vec);
-        matmul_s2_q8_packed_with_backend(backend, L16, &i8_vec, &u8_vec, weight, bias, out);
+        matmul_s2_q8_packed_with_backend(backend, L, &i8_vec, &u8_vec, weight, bias, out);
     }
+}
+
+/// Zero-allocation const-generic `L`-slot micro-batched $(S^2)^C$ `W8A8` GEMM using active runtime SIMD.
+#[inline]
+pub fn gemm_s2_q8_batch<const L: usize>(
+    act_s2: &[f32],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    gemm_s2_q8_batch_with_backend::<L>(active_simd_backend(), act_s2, weight, bias, out);
+}
+
+/// Zero-allocation arbitrary-`rows` $(S^2)^C$ `W8A8` GEMM using caller-owned `i8`/`u8` scratch buffers
+/// (e.g. `rows = 128` single-pass $K = 8 \times 16$-slot `Purkinje-WM` rollout, `MSG-049` §4).
+#[allow(clippy::too_many_arguments)]
+pub fn gemm_s2_q8_rows_with_backend(
+    backend: SimdBackend,
+    rows: usize,
+    act_s2: &[f32],
+    i8_scratch: &mut [i8],
+    u8_scratch: &mut [u8],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    let k = weight.in_dim;
+    let total = rows * k;
+    assert_eq!(act_s2.len(), total);
+    assert_eq!(k % Q8_BLOCK_SIZE, 0);
+    assert!(i8_scratch.len() >= total && u8_scratch.len() >= total);
+    let i8_sl = &mut i8_scratch[..total];
+    let u8_sl = &mut u8_scratch[..total];
+    quantize_s2_q8(act_s2, i8_sl, u8_sl);
+    matmul_s2_q8_packed_with_backend(backend, rows, i8_sl, u8_sl, weight, bias, out);
+}
+
+/// Zero-allocation arbitrary-`rows` $(S^2)^C$ `W8A8` GEMM on the active runtime SIMD backend.
+#[inline]
+pub fn gemm_s2_q8_rows(
+    rows: usize,
+    act_s2: &[f32],
+    i8_scratch: &mut [i8],
+    u8_scratch: &mut [u8],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    gemm_s2_q8_rows_with_backend(
+        active_simd_backend(),
+        rows,
+        act_s2,
+        i8_scratch,
+        u8_scratch,
+        weight,
+        bias,
+        out,
+    );
+}
+
+/// Zero-allocation 16-slot micro-batched $(S^2)^C$ `W8A8` GEMM (`act_s2 [16, K] @ weight [N, K]^T + bias`,
+/// `Spec 04a` §2) reusing L1D-tiled `1x4` weight rows across all 16 TRM canvas slots.
+#[inline]
+pub fn gemm_s2_q8_l16_with_backend(
+    backend: SimdBackend,
+    act_s2: &[f32],
+    weight: &Q8MatrixView<'_>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    gemm_s2_q8_batch_with_backend::<16>(backend, act_s2, weight, bias, out);
 }
 
 /// Zero-allocation 16-slot micro-batched $(S^2)^C$ `W8A8` GEMM using the active runtime SIMD backend.
@@ -771,5 +842,5 @@ pub fn gemm_s2_q8_l16(
     bias: Option<&[f32]>,
     out: &mut [f32],
 ) {
-    gemm_s2_q8_l16_with_backend(active_simd_backend(), act_s2, weight, bias, out);
+    gemm_s2_q8_batch::<16>(act_s2, weight, bias, out);
 }

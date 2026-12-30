@@ -49,6 +49,16 @@ fn is_f32_preserved_2d(name: &str) -> bool {
         || name.ends_with(".head_fid")
         || name == "dmi_ex"
         || name == "dmi_chiral"
+        || name == "patch_pos_emb"
+        || name == "w_contact"
+        || name == "slot_init"
+        || name == "w_kin"
+        || name == "w_out_act"
+        || name == "noise_anchors"
+        || name == "head_risk"
+        || name == "head_glial"
+        || name == "w_soma_chain"
+        || name == "w_act_prefix"
 }
 
 fn is_embedding_lookup_table(name: &str) -> bool {
