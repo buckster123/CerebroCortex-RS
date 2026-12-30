@@ -13,6 +13,7 @@ pub mod ops;
 pub mod optim;
 pub mod quant;
 pub mod tensor;
+pub mod train_mts_spinor;
 
 pub use backend::{FoundryBackend, FoundryDevice};
 pub use block::TrainableBlock;
@@ -32,3 +33,7 @@ pub use quant::{
     S3rWeightBackwardView,
 };
 pub use tensor::{FoundryArena, FoundryRng, ParamGradSlice, TensorMut, TensorView};
+pub use train_mts_spinor::{
+    evaluate_exp_e_mujoco_120, run_train_mts_spinor, MtsSpinorExpEReport, MtsSpinorTrainConfig,
+    MtsSpinorTrainReport, EXP_E_HOLDOUT_24,
+};
