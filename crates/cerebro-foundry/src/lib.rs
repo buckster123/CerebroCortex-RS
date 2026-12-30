@@ -16,6 +16,7 @@ pub mod tensor;
 pub mod train_cerebellum_mf;
 pub mod train_mts_spinor;
 pub mod train_pulvinar;
+pub mod train_purkinje_wm;
 pub mod train_striatum_trm;
 
 pub use backend::{FoundryBackend, FoundryDevice};
@@ -50,5 +51,10 @@ pub use train_pulvinar::{
     run_train_pulvinar, slot_competitive_cross_attn_backward, slot_competitive_cross_attn_forward,
     PulvinarTrainConfig, PulvinarTrainReport, PulvinarTransitionRow, SlotCompetitiveCrossAttnCache,
     PULVINAR_ACTION_DIM,
+};
+pub use train_purkinje_wm::{
+    backward_purkinje_rollout, build_synthetic_purkinje_counterfactuals, forward_purkinje_rollout,
+    run_train_purkinje_wm, PurkinjeCounterfactualRow, PurkinjeGrads, PurkinjeRolloutTape,
+    PurkinjeTrainConfig, PurkinjeTrainReport, TrainablePurkinjeWm,
 };
 pub use train_striatum_trm::{run_train_striatum_trm, StriatumTrainConfig, StriatumTrainReport};

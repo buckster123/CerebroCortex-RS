@@ -1259,6 +1259,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cerebro-infer",
+ "cerebro-spinal",
  "clap",
  "cubecl",
  "cubecl-runtime",
