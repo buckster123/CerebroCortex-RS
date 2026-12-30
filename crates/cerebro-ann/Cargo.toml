@@ -1,0 +1,17 @@
+[package]
+name        = "cerebro-ann"
+description = "Pure-Rust centered RaBitQ popcount + Separated Q8_0 SIMD ANN engine for CerebroCortex-RS (CHARTER.md D23)"
+version.workspace    = true
+authors.workspace    = true
+edition.workspace    = true
+license.workspace    = true
+repository.workspace = true
+
+[dependencies]
+cerebro-infer.workspace = true
+half.workspace          = true
+bytemuck.workspace      = true
+serde.workspace         = true
+
+[dev-dependencies]
+rand.workspace = true
