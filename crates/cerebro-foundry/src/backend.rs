@@ -106,14 +106,24 @@ impl FoundryBackend {
         if m == 0 || n == 0 || k == 0 {
             return;
         }
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
-        {
-            // SAFETY: `avx2` + `fma` verified at runtime.
-            unsafe { gemm_nt_avx2(a, b, m, n, k, c) };
-            return;
+        if (m as u64) * (n as u64) * (k as u64) >= 1_000_000 && m >= 16 {
+            let n_threads = std::thread::available_parallelism()
+                .map(|p| p.get().min(12))
+                .unwrap_or(4)
+                .min(m);
+            if n_threads > 1 {
+                let rows_per = m.div_ceil(n_threads);
+                std::thread::scope(|s| {
+                    for (a_chunk, c_chunk) in a.chunks(rows_per * k).zip(c.chunks_mut(rows_per * n))
+                    {
+                        let cm = c_chunk.len() / n;
+                        s.spawn(move || gemm_nt_single(a_chunk, b, cm, n, k, c_chunk));
+                    }
+                });
+                return;
+            }
         }
-        gemm_nt_portable(a, b, m, n, k, c);
+        gemm_nt_single(a, b, m, n, k, c);
     }
 
     /// `C [M, K] = beta * C [M, K] + A [M, N] @ B [N, K]` (`Linear` backward `dX = dY @ W`).
@@ -143,14 +153,24 @@ impl FoundryBackend {
         if m == 0 || n == 0 || k == 0 {
             return;
         }
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
-        {
-            // SAFETY: `avx2` + `fma` verified at runtime.
-            unsafe { gemm_nn_avx2(a, b, m, n, k, c) };
-            return;
+        if (m as u64) * (n as u64) * (k as u64) >= 1_000_000 && m >= 16 {
+            let n_threads = std::thread::available_parallelism()
+                .map(|p| p.get().min(12))
+                .unwrap_or(4)
+                .min(m);
+            if n_threads > 1 {
+                let rows_per = m.div_ceil(n_threads);
+                std::thread::scope(|s| {
+                    for (a_chunk, c_chunk) in a.chunks(rows_per * n).zip(c.chunks_mut(rows_per * k))
+                    {
+                        let cm = c_chunk.len() / k;
+                        s.spawn(move || gemm_nn_single(a_chunk, b, cm, n, k, c_chunk));
+                    }
+                });
+                return;
+            }
         }
-        gemm_nn_portable(a, b, m, n, k, c);
+        gemm_nn_single(a, b, m, n, k, c);
     }
 
     /// `C [N, K] = beta * C [N, K] + A [M, N]^T @ B [M, K]` (`Linear` backward `dW += dY^T @ X`).
@@ -189,6 +209,28 @@ impl FoundryBackend {
         }
         gemm_tn_portable(a, b, m, n, k, c);
     }
+}
+
+#[inline]
+fn gemm_nt_single(a: &[f32], b: &[f32], m: usize, n: usize, k: usize, c: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: `avx2` + `fma` verified at runtime.
+        unsafe { gemm_nt_avx2(a, b, m, n, k, c) };
+        return;
+    }
+    gemm_nt_portable(a, b, m, n, k, c);
+}
+
+#[inline]
+fn gemm_nn_single(a: &[f32], b: &[f32], m: usize, n: usize, k: usize, c: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: `avx2` + `fma` verified at runtime.
+        unsafe { gemm_nn_avx2(a, b, m, n, k, c) };
+        return;
+    }
+    gemm_nn_portable(a, b, m, n, k, c);
 }
 
 #[inline]

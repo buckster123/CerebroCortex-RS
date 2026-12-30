@@ -1,5 +1,7 @@
 //! `cerebro-foundry` CLI — pure-Rust organ model training & `f64` VJP/JVP verification harness (`CHARTER.md` `D24`).
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 
 use cerebro_foundry::{
@@ -10,7 +12,8 @@ use cerebro_foundry::{
         GlialBallSquashBlock, HouseholderEwaldDeltaBlock, ImplicitCayleyBlock, LinearBlock,
         RmsNormBlock, S2TripletNormBlock, SwiGluBlock,
     },
-    verify_block_vjp_and_jvp, verify_loss_grad, FoundryBackend, FoundryRng, TensorView,
+    run_train_mts_spinor, verify_block_vjp_and_jvp, verify_loss_grad, FoundryBackend, FoundryRng,
+    MtsSpinorTrainConfig, TensorView,
 };
 
 #[derive(Parser, Debug)]
@@ -32,6 +35,26 @@ enum Command {
     },
     /// Verify `Slice L1` `Muon` + `AdamW` + `S3R-EC` + `.q8.safetensors`/`CJEP v4` + optional GPU `cubek-matmul`.
     VerifyL1,
+    /// Train `mts-spinor` (`Slice L2`) in 100% pure Rust with `Muon + AdamW` + `W8A8` QAT and export `.q8.safetensors`.
+    TrainMtsSpinor {
+        /// Raw MuJoCo `.mts.json` directory (`manifest.json` + `EXP_E_HOLDOUT_24`).
+        #[arg(long)]
+        dataset: Option<PathBuf>,
+        /// Optional pre-baked `.safetensors` teacher shard (`[N, 64, 64]`).
+        #[arg(long)]
+        shard: Option<PathBuf>,
+        /// Output `.q8.safetensors` path.
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 28)]
+        epochs: usize,
+        #[arg(long, default_value_t = 64)]
+        batch_size: usize,
+        #[arg(long, default_value_t = 2.5e-3)]
+        lr: f32,
+        #[arg(long, default_value_t = 20261230)]
+        seed: u64,
+    },
 }
 
 fn main() {
@@ -39,6 +62,37 @@ fn main() {
     match cli.cmd {
         Command::VerifyGradients { tol } => run_verify_gradients(tol),
         Command::VerifyL1 => run_verify_l1(),
+        Command::TrainMtsSpinor {
+            dataset,
+            shard,
+            out,
+            epochs,
+            batch_size,
+            lr,
+            seed,
+        } => {
+            let out_q8_path = if out.extension().and_then(|s| s.to_str()) == Some("safetensors") {
+                out
+            } else {
+                out.join("model.q8.safetensors")
+            };
+            let cfg = MtsSpinorTrainConfig {
+                dataset_dir: dataset,
+                shard_path: shard,
+                teacher_model_path: None,
+                soma_bridge_path: None,
+                out_q8_path,
+                epochs,
+                batch_size,
+                lr,
+                seed,
+            };
+            let rep = run_train_mts_spinor(&cfg).expect("train-mts-spinor failed");
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&rep).expect("serialize report")
+            );
+        }
     }
 }
 
