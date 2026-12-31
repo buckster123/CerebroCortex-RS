@@ -18,6 +18,7 @@
 | `CEREBRO_SPINOR_PRECESSION` | `precession` | `false` | Split-subspace (`75%` static + `25%` $SO(4)$ unit-quaternion) episode bundling & Phase-2 `0.86` causal-reversal guard (`SP2`) |
 | `CEREBRO_MTS_SPINOR` | `mts_spinor` | `false` | Column 4 `F_MAX = 64` streaming somatic organ (`mts-spinor-v1`) + Two-Key Glial L5 BTSP gate (`SP4`) |
 | `CEREBRO_STRIATUM_TRM` | `striatum_trm` | `false` | `[16, 384]` `striatum-trm-v1` Spinor-TRM sub-cortex between `Wernicke-1.5M` and `Broca-32M` (`SP5`) |
+| `CEREBRO_STRIATUM_COMMIT_POLICY` | `StriatumConfig.commit_policy` | `selective_best_effort` | Terminal commit policy: `selective_best_effort` (`best_effort`) vs `strict_converged` (`strict`, `Issue #86`) |
 
 ---
 
@@ -46,6 +47,15 @@
      - `seg == 0` (`~2.0 ms` Fast Reflex / Prose Bailout Exit): (a) `DirectPlan` fast exit when `q_halt_prob >= 0.93 && min_logit_margin >= 2.5 && C_0.25 >= 0.84` (`2.09 ms` p50); or (b) immediate `NeedsBrocaProse (42)` fast-escalate bailout (`seg0_prose_bailout_margin_threshold = 4.4`, `0.25 * margin >= 1.1` on a decisive active step `m_op >= 2.0` / `2.5`, cutting prose-turn overhead to `1.99 ms` p50 / `1.22` mean segments across `695` `NeedsBrocaProse` eval rows with `0` `DirectPlan` loss).
      - `seg >= 1` (`~4.0 ms` Readout-Settled Exit): `q_halt_prob >= 0.85` and active-readout mean triplet squared distance `< 0.45` (`Slots 12..=15` Mode A; `< 0.08` across `1..=cite_cap, 12` Mode B) or unchanged discrete verdict hash.
      - Selective cascade confidence $C_\beta(\mathbf{y}, \mathbf{z}) = \sigma(q_{\text{halt}})\cdot\sigma(\beta \cdot \Delta\text{logit}_{\min})$ gates `Broca-32M` short-circuiting (`direct_plan_min_confidence = 0.84` at $\beta = 0.25$ $\implies$ `97.82%` `672/687` Mode-A precision on `42.6%` of `DirectPlan`-eligible queries; `abstain_min_confidence = 0.62` $\implies$ `100.0%` `12/12` hard-negative precision; `support_filter_min_confidence = 0.65` $\implies$ `99.44%` `1591/1600` 100%-citation-recall preservation).
+   - **Explicit `StriatumTerminationReason`, `StriatumCommitPolicy`, & Non-Finite IEEE-754 Guards (`Issue #86`, `2026-12-31`):**
+     - `StriatumTrace.termination` records exact loop exit provenance (`ConvergedSeg0 | ConvergedFixedPoint | DiscreteVerdictStable | ProseFastBailout | BudgetExhausted`) directly from the live early-exit predicate — **never** inferred from `segments_used == max_sup_segments`, which conflates final-segment `ConvergedFixedPoint` (`337` / `491` rows on `eval_canvas.safetensors`) with `BudgetExhausted` (`1,703` rows).
+     - Pure terminal gates (`trace_metrics_are_finite`, `evaluate_terminal_mode_a_gate`, `evaluate_terminal_mode_b_gate`) enforce IEEE-754 finiteness across all trace scalars and `abstain_logit` before threshold checks (preventing `NaN` fallthroughs on `<` / `>`) and separate `StriatumCommitPolicy::SelectiveBestEffort` (default) from `StriatumCommitPolicy::StrictConverged` (`CEREBRO_STRIATUM_COMMIT_POLICY=strict`).
+     - Live `striatum-trm-v1.1` (`12,000` steps, `config.json` `direct_plan_min_confidence = 0.90`) comparison across `4,310` held-out trajectories (`2,310` Mode A + `2,000` Mode B) & `300` end-to-end Phase-2 turns:
+
+| Policy | Mean Segs (`p50` / `mean` ms) | `s3` Split (`ConvergedFP` / `Exhausted`) | Mode-A `DirectPlan` Precision (Offload) | `$STEP_OUT_j` / Reg DAG Precision (`900` rows) | Mode-B `100%`-Cite-Recall (`Pruned` / `Escalated`) | `300`-Turn Cascade Exact Acc (Offload) |
+|---|---|---|---|---|---|---|
+| `SelectiveBestEffort` (default) | `2.29` (`4.08` / `4.51 ms`) | `337` / `1,703` (`+154` `DiscreteVerdict` @ `s2`) | `96.59%` (`510/528`, `22.9%`) | `97.79%` (`133/136`, `15.1%`) | `98.19%` (`1571/1600`; `591` / `261`) | `80.00%` (`240/300`, `25.0%`) |
+| `StrictConverged` (`strict`) | `2.33` (`5.77` / `4.58 ms`) | `491` / `1,703` (`154/154` settle @ `s3`) | **`96.85%`** (`522/539`, **`23.3%`**) | **`97.84%`** (`136/139`, **`15.4%`**) | **`100.00%`** (`1600/1600`; `114` / `1,585`) | `80.00%` (`240/300`, **`25.7%`**) |
 
 ## 6. Parked `striatum-trm-v1.1` Maturity Blueprint & Pi 5 Hardware Check (`MSG-008`)
 

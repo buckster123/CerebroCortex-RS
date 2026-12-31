@@ -557,6 +557,7 @@ fn bench_striatum_shard(trm: &StriatumTrm, eval_path: &Path, limit: usize) -> Va
                 }
                 let dummy_tr = cerebro_infer::StriatumTrace {
                     segments_used: 1,
+                    termination: cerebro_infer::StriatumTerminationReason::ConvergedSeg0,
                     q_halt_prob: 1.0,
                     glial_tension: 1.0,
                     glial_zscore: 0.0,

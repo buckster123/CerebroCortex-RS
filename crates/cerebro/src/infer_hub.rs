@@ -933,18 +933,37 @@ pub async fn load_optional_striatum_trm() -> Result<Option<cerebro_infer::Striat
         .parent()
         .map(|p| p.join("config.json"))
         .filter(|p| p.is_file());
+    let policy_env = std::env::var("CEREBRO_STRIATUM_COMMIT_POLICY").ok();
     let trm = tokio::task::spawn_blocking(move || -> Result<StriatumTrm> {
         let weights = MmapWeights::open(&resolved_weights)?;
-        let cfg = if let Some(cp) = cfg_cand {
+        let mut cfg = if let Some(cp) = cfg_cand {
             StriatumConfig::from_json_bytes(&std::fs::read(cp)?).unwrap_or_default()
         } else {
             StriatumConfig::from_weights_metadata(&weights).unwrap_or_default()
         };
+        apply_striatum_commit_policy_override(&mut cfg, policy_env.as_deref())?;
         Ok(StriatumTrm::new(weights, cfg)?)
     })
     .await
     .context("StriatumTrm init join failed")??;
     Ok(Some(trm))
+}
+
+/// Pure helper applying optional `CEREBRO_STRIATUM_COMMIT_POLICY` override onto `StriatumConfig` (`Issue #86`).
+pub fn apply_striatum_commit_policy_override(
+    cfg: &mut cerebro_infer::StriatumConfig,
+    env_override: Option<&str>,
+) -> Result<()> {
+    let Some(raw) = env_override.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let Some(policy) = cerebro_infer::StriatumCommitPolicy::parse_str(raw) else {
+        return Err(anyhow!(
+            "invalid CEREBRO_STRIATUM_COMMIT_POLICY={raw:?}; expected 'selective_best_effort' ('best_effort') or 'strict_converged' ('strict')"
+        ));
+    };
+    cfg.commit_policy = policy;
+    Ok(())
 }
 
 /// Pure helper resolving a `robotics-v1.4` organ `.q8.safetensors` path across an explicit path,
@@ -1280,5 +1299,26 @@ mod tests {
             .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn parses_striatum_commit_policy_env_override() {
+        let mut cfg = cerebro_infer::StriatumConfig::default();
+        assert_eq!(
+            cfg.commit_policy,
+            cerebro_infer::StriatumCommitPolicy::SelectiveBestEffort
+        );
+        apply_striatum_commit_policy_override(&mut cfg, Some("strict")).unwrap();
+        assert_eq!(
+            cfg.commit_policy,
+            cerebro_infer::StriatumCommitPolicy::StrictConverged
+        );
+        apply_striatum_commit_policy_override(&mut cfg, Some("best_effort")).unwrap();
+        assert_eq!(
+            cfg.commit_policy,
+            cerebro_infer::StriatumCommitPolicy::SelectiveBestEffort
+        );
+        apply_striatum_commit_policy_override(&mut cfg, Some("  ")).unwrap();
+        assert!(apply_striatum_commit_policy_override(&mut cfg, Some("invalid_policy")).is_err());
     }
 }
