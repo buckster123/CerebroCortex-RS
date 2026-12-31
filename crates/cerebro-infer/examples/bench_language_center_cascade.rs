@@ -21,9 +21,9 @@ use std::{
 use cerebro_infer::{
     parse_plan_tokens, pool_span_boundary_reinforced, ActiveRegisterMask, BgeSmallEncoder,
     BrocaConfig, BrocaFidDecoder, BrocaSegmentKind, BrocaVerbProfile, FidSegment, MmapWeights,
-    MtsSpinorConfig, MtsSpinorEncoder, MtsSpinorState, ParsedBrocaOp, StriatumConfig,
-    StriatumFidOutcome, StriatumPlanOutcome, StriatumTrm, MTS_SPINOR_F_MAX, STRIATUM_DIM,
-    STRIATUM_SLOTS,
+    MtsSpinorConfig, MtsSpinorEncoder, MtsSpinorState, ParsedBrocaOp, StriatumCommitPolicy,
+    StriatumConfig, StriatumFidOutcome, StriatumPlanOutcome, StriatumTerminationReason,
+    StriatumTrm, MTS_SPINOR_F_MAX, STRIATUM_DIM, STRIATUM_SLOTS,
 };
 use half::f16;
 use safetensors::SafeTensors;
@@ -109,7 +109,7 @@ fn plans_match_ground_truth(pred: &[ParsedBrocaOp], gt: &[ParsedBrocaOp]) -> boo
     true
 }
 
-fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
+fn bench_striatum_on_eval_shard(label: &str, trm: &StriatumTrm, eval_path: &Path) {
     let bytes = std::fs::read(eval_path).expect("read eval_canvas.safetensors");
     let st = SafeTensors::deserialize(&bytes).expect("valid safetensors");
     let x_t = st.tensor("x_canvas_fp16").unwrap();
@@ -124,6 +124,9 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
     let fid_raw = st.tensor("target_fid").unwrap().data();
 
     let mut seg_hist = [0usize; 4];
+    let mut term_counts = [0usize; 5]; // [Seg0, FixedPoint, DiscreteVerdict, ProseBailout, BudgetExhausted]
+    let mut seg3_converged = 0usize;
+    let mut seg3_exhausted = 0usize;
     let mut lat_ms_all = Vec::with_capacity(n);
     let mut lat_ms_direct = Vec::new();
     let mut lat_ms_prose = Vec::new();
@@ -131,12 +134,45 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
     let mut mode_a_total = 0usize;
     let mut mode_a_direct = 0usize;
     let mut mode_a_direct_exact = 0usize;
+    let mut mode_a_escalated = 0usize;
+    let mut mode_a_multistep_total = 0usize;
+    let mut mode_a_multistep_direct = 0usize;
+    let mut mode_a_multistep_exact = 0usize;
+    let mut mode_a_dag_reg_total = 0usize;
+    let mut mode_a_dag_reg_direct = 0usize;
+    let mut mode_a_dag_reg_exact = 0usize;
+    let mut mode_b_total = 0usize;
+    let mut mode_b_escalated = 0usize;
+    let mut mode_b_pruned_filter = 0usize;
     let mut mode_b_abstain_fired = 0usize;
     let mut mode_b_abstain_tp = 0usize;
     let mut mode_b_ans_total = 0usize;
     let mut mode_b_ans_recall_100 = 0usize;
 
     let dummy_spans = [Some("span0"), Some("span1"), Some("span2"), Some("span3")];
+    let record_term = |term: StriatumTerminationReason,
+                       segs: usize,
+                       counts: &mut [usize; 5],
+                       s3_conv: &mut usize,
+                       s3_exh: &mut usize| {
+        match term {
+            StriatumTerminationReason::ConvergedSeg0 => counts[0] += 1,
+            StriatumTerminationReason::ConvergedFixedPoint => {
+                counts[1] += 1;
+                if segs == 3 {
+                    *s3_conv += 1;
+                }
+            }
+            StriatumTerminationReason::DiscreteVerdictStable => counts[2] += 1,
+            StriatumTerminationReason::ProseFastBailout => counts[3] += 1,
+            StriatumTerminationReason::BudgetExhausted => {
+                counts[4] += 1;
+                if segs == 3 {
+                    *s3_exh += 1;
+                }
+            }
+        }
+    };
 
     for i in 0..n {
         let mut canvas = vec![0.0f32; CANVAS_FLOATS];
@@ -147,6 +183,19 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
         let sc_m = sc_masks[i];
         if mode_ids[i] == 0 {
             mode_a_total += 1;
+            let active_gt_steps = (0..4).filter(|&s| op_raw[4 * i + s] < 67).count();
+            let gt_args = &arg_raw[i * 16..(i + 1) * 16];
+            let is_multistep = active_gt_steps >= 2;
+            let has_dag_or_reg_binding = gt_args
+                .iter()
+                .any(|&src| (4..=17).contains(&src) || (39..=41).contains(&src));
+            if is_multistep {
+                mode_a_multistep_total += 1;
+            }
+            if has_dag_or_reg_binding {
+                mode_a_dag_reg_total += 1;
+            }
+
             let mut sp_opt = [None; 4];
             for s in 0..4 {
                 if (sc_m & (1u8 << s)) != 0 {
@@ -174,13 +223,17 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             lat_ms_all.push(ms);
 
-            let trace_segs = match &out {
-                StriatumPlanOutcome::DirectPlan { trace, .. }
-                | StriatumPlanOutcome::PartialSkeleton { trace, .. }
-                | StriatumPlanOutcome::EscalateFullBroca { trace } => trace.segments_used,
-            };
+            let trace = out.trace();
+            let trace_segs = trace.segments_used;
             seg_hist[trace_segs.min(3)] += 1;
-            let gt_needs_prose = arg_raw[i * 16..(i + 1) * 16].contains(&42u8);
+            record_term(
+                trace.termination,
+                trace_segs,
+                &mut term_counts,
+                &mut seg3_converged,
+                &mut seg3_exhausted,
+            );
+            let gt_needs_prose = gt_args.contains(&42u8);
             if gt_needs_prose {
                 lat_ms_prose.push(ms);
                 prose_seg_sum += trace_segs;
@@ -188,6 +241,12 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
 
             if let StriatumPlanOutcome::DirectPlan { ref ops, .. } = out {
                 mode_a_direct += 1;
+                if is_multistep {
+                    mode_a_multistep_direct += 1;
+                }
+                if has_dag_or_reg_binding {
+                    mode_a_dag_reg_direct += 1;
+                }
                 lat_ms_direct.push(ms);
                 // Re-assemble ground-truth `ParsedBrocaOp` using the exact same `sp_opt` dummy spans
                 // via `decode_planfsm_mode_a` with one-hot ground-truth logits (`0` JSON key-alias mismatch!)
@@ -207,6 +266,7 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
                 }
                 let dummy_tr = cerebro_infer::StriatumTrace {
                     segments_used: 1,
+                    termination: StriatumTerminationReason::ConvergedSeg0,
                     q_halt_prob: 1.0,
                     glial_tension: 1.0,
                     glial_zscore: 0.0,
@@ -222,10 +282,19 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
                 {
                     if ops == &gt_ops {
                         mode_a_direct_exact += 1;
+                        if is_multistep {
+                            mode_a_multistep_exact += 1;
+                        }
+                        if has_dag_or_reg_binding {
+                            mode_a_dag_reg_exact += 1;
+                        }
                     }
                 }
+            } else {
+                mode_a_escalated += 1;
             }
         } else {
+            mode_b_total += 1;
             let mut cite_cap = 0usize;
             for c in 0..8 {
                 if (sc_m & (1u8 << c)) != 0 {
@@ -240,12 +309,16 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             lat_ms_all.push(ms);
 
-            let trace_segs = match &out {
-                StriatumFidOutcome::Abstain { trace, .. }
-                | StriatumFidOutcome::SupportFilter { trace, .. }
-                | StriatumFidOutcome::EscalateFullBroca { trace } => trace.segments_used,
-            };
+            let trace = out.trace();
+            let trace_segs = trace.segments_used;
             seg_hist[trace_segs.min(3)] += 1;
+            record_term(
+                trace.termination,
+                trace_segs,
+                &mut term_counts,
+                &mut seg3_converged,
+                &mut seg3_exhausted,
+            );
             let gt_needs_prose = arg_raw[i * 16..(i + 1) * 16].contains(&42u8);
             if gt_needs_prose {
                 lat_ms_prose.push(ms);
@@ -262,6 +335,9 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
                     }
                 }
                 StriatumFidOutcome::SupportFilter { support_mask, .. } => {
+                    if support_mask.iter().take(cite_cap).any(|&k| !k) {
+                        mode_b_pruned_filter += 1;
+                    }
                     if !tgt_abs {
                         mode_b_ans_total += 1;
                         let mut rec_ok = true;
@@ -276,6 +352,7 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
                     }
                 }
                 StriatumFidOutcome::EscalateFullBroca { .. } => {
+                    mode_b_escalated += 1;
                     if !tgt_abs {
                         mode_b_ans_total += 1;
                         mode_b_ans_recall_100 += 1;
@@ -294,9 +371,9 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
     let prose_mean_ms = lat_ms_prose.iter().sum::<f64>() / (lat_ms_prose.len().max(1) as f64);
     let prose_mean_segs = (prose_seg_sum as f64) / (lat_ms_prose.len().max(1) as f64);
 
-    println!("=== A. Live `StriatumTrm` Production Verification (`4,310` Held-Out Eval Rows) ===");
+    println!("=== A. Live `StriatumTrm` Verification — {label} (`{n}` Held-Out Eval Rows) ===");
     println!(
-        "  Segments Used  : mean = {mean_segs:.2} (was 3.00) | s1 = {} ({:.1}%), s2 = {} ({:.1}%), s3 = {} ({:.1}%)",
+        "  Segments Used  : mean = {mean_segs:.2} | s1 = {} ({:.1}%), s2 = {} ({:.1}%), s3 = {} ({:.1}%) [s3 ConvergedFixedPoint = {seg3_converged}, s3 BudgetExhausted = {seg3_exhausted}]",
         seg_hist[1],
         (seg_hist[1] as f64 / n as f64) * 100.0,
         seg_hist[2],
@@ -305,7 +382,20 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
         (seg_hist[3] as f64 / n as f64) * 100.0,
     );
     println!(
-        "  Striatum CPU   : mean = {mean_ms:.2} ms (was ~5.91 ms) | p50 = {:.2} ms | p90 = {:.2} ms | DirectPlan-offload mean = {direct_mean_ms:.2} ms (p50 = {:.2} ms)",
+        "  Terminations   : ConvergedSeg0 = {} ({:.1}%) | ConvergedFixedPoint = {} ({:.1}%) | DiscreteVerdictStable = {} ({:.1}%) | ProseFastBailout = {} ({:.1}%) | BudgetExhausted = {} ({:.1}%)",
+        term_counts[0],
+        (term_counts[0] as f64 / n as f64) * 100.0,
+        term_counts[1],
+        (term_counts[1] as f64 / n as f64) * 100.0,
+        term_counts[2],
+        (term_counts[2] as f64 / n as f64) * 100.0,
+        term_counts[3],
+        (term_counts[3] as f64 / n as f64) * 100.0,
+        term_counts[4],
+        (term_counts[4] as f64 / n as f64) * 100.0,
+    );
+    println!(
+        "  Striatum CPU   : mean = {mean_ms:.2} ms | p50 = {:.2} ms | p90 = {:.2} ms | DirectPlan-offload mean = {direct_mean_ms:.2} ms (p50 = {:.2} ms)",
         quantile_f64(&lat_ms_all, 0.50),
         quantile_f64(&lat_ms_all, 0.90),
         quantile_f64(&lat_ms_direct, 0.50),
@@ -316,12 +406,20 @@ fn bench_striatum_on_eval_shard(trm: &StriatumTrm, eval_path: &Path) {
         quantile_f64(&lat_ms_prose, 0.50),
     );
     println!(
-        "  Mode-A Offload : precision = {:.2}% ({mode_a_direct_exact}/{mode_a_direct}) | total Mode-A offloaded = {:.1}% ({mode_a_direct}/{mode_a_total})",
+        "  Mode-A Offload : precision = {:.2}% ({mode_a_direct_exact}/{mode_a_direct}) | offloaded = {:.1}% ({mode_a_direct}/{mode_a_total}) | escalated = {:.1}% ({mode_a_escalated}/{mode_a_total})",
         (mode_a_direct_exact as f64 / mode_a_direct.max(1) as f64) * 100.0,
         (mode_a_direct as f64 / mode_a_total.max(1) as f64) * 100.0,
+        (mode_a_escalated as f64 / mode_a_total.max(1) as f64) * 100.0,
     );
     println!(
-        "  Mode-B Gates   : <ABSTAIN> precision = {:.2}% ({mode_b_abstain_tp}/{mode_b_abstain_fired}) | SupportFilter 100%-cite-recall = {:.2}% ({mode_b_ans_recall_100}/{mode_b_ans_total})",
+        "  Mode-A Subsets : multi-step (2..=4 ops) precision = {:.2}% ({mode_a_multistep_exact}/{mode_a_multistep_direct}, offloaded {:.1}% of {mode_a_multistep_total}) | $STEP_OUT_j/reg DAG precision = {:.2}% ({mode_a_dag_reg_exact}/{mode_a_dag_reg_direct}, offloaded {:.1}% of {mode_a_dag_reg_total})",
+        (mode_a_multistep_exact as f64 / mode_a_multistep_direct.max(1) as f64) * 100.0,
+        (mode_a_multistep_direct as f64 / mode_a_multistep_total.max(1) as f64) * 100.0,
+        (mode_a_dag_reg_exact as f64 / mode_a_dag_reg_direct.max(1) as f64) * 100.0,
+        (mode_a_dag_reg_direct as f64 / mode_a_dag_reg_total.max(1) as f64) * 100.0,
+    );
+    println!(
+        "  Mode-B Gates   : <ABSTAIN> precision = {:.2}% ({mode_b_abstain_tp}/{mode_b_abstain_fired}) | SupportFilter 100%-cite-recall = {:.2}% ({mode_b_ans_recall_100}/{mode_b_ans_total}) | pruned = {mode_b_pruned_filter}/{mode_b_total} | escalated = {mode_b_escalated}/{mode_b_total}\n",
         if mode_b_abstain_fired > 0 {
             (mode_b_abstain_tp as f64 / mode_b_abstain_fired as f64) * 100.0
         } else {
@@ -616,22 +714,48 @@ fn main() {
     let w_cfg = cerebro_infer::WernickeConfig::from_weights_metadata(&w_mmap).unwrap_or_default();
     let wernicke = cerebro_infer::WernickeRouter::new(w_mmap, w_cfg).unwrap();
 
-    let s_mmap = MmapWeights::open(cache.join("striatum-trm-v1/model.q8.safetensors")).unwrap();
-    let s_cfg = StriatumConfig::from_weights_metadata(&s_mmap).unwrap();
-    let striatum = StriatumTrm::new(s_mmap, s_cfg).unwrap();
+    let s_path = cache.join("striatum-trm-v1/model.q8.safetensors");
+    let s_cfg_path = cache.join("striatum-trm-v1/config.json");
+    let s_mmap = MmapWeights::open(&s_path).unwrap();
+    let s_cfg = if s_cfg_path.is_file() {
+        StriatumConfig::from_json_bytes(&std::fs::read(&s_cfg_path).unwrap()).unwrap()
+    } else {
+        StriatumConfig::from_weights_metadata(&s_mmap).unwrap()
+    };
+    let striatum = StriatumTrm::new(s_mmap, s_cfg.clone()).unwrap();
+    let striatum_strict = StriatumTrm::new(
+        MmapWeights::open(&s_path).unwrap(),
+        StriatumConfig {
+            commit_policy: StriatumCommitPolicy::StrictConverged,
+            ..s_cfg
+        },
+    )
+    .unwrap();
+
+    let eval_only = std::env::args().any(|a| a == "--eval-only");
+    let eval_shard = Path::new("/fast/striatum-foundry/eval_canvas.safetensors");
+    bench_striatum_on_eval_shard("SelectiveBestEffort (default)", &striatum, eval_shard);
+    bench_striatum_on_eval_shard("StrictConverged (Issue #86)", &striatum_strict, eval_shard);
+    if eval_only {
+        return;
+    }
 
     let b_mmap = MmapWeights::open(cache.join("broca-32m-v1/model.q8.safetensors")).unwrap();
     let b_cfg = BrocaConfig::from_weights_metadata(&b_mmap).unwrap_or_default();
     let broca = BrocaFidDecoder::new(b_mmap, b_cfg).unwrap();
 
-    bench_striatum_on_eval_shard(
-        &striatum,
-        Path::new("/fast/striatum-foundry/eval_canvas.safetensors"),
-    );
     bench_end_to_end_broca_cascade(
         &bge,
         &wernicke,
         &striatum,
+        &broca,
+        Path::new("/fast/broca-foundry/data/phase2_eval.jsonl"),
+        300,
+    );
+    bench_end_to_end_broca_cascade(
+        &bge,
+        &wernicke,
+        &striatum_strict,
         &broca,
         Path::new("/fast/broca-foundry/data/phase2_eval.jsonl"),
         300,

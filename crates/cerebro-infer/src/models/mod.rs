@@ -78,13 +78,14 @@ pub use purkinje_wm::{
     PURKINJE_SOMA_CHAINS, PURKINJE_SPINS, PURKINJE_THINK_TICKS, PURKINJE_YZ_DIM,
 };
 pub use striatum_trm::{
-    decode_planfsm_mode_a, ordered_tool_arg_positions, pool_span_boundary_reinforced,
-    StriatumArgSource, StriatumConfig, StriatumFidOutcome, StriatumMode, StriatumPlanOutcome,
-    StriatumSkeletonStep, StriatumTrace, StriatumTrm, STRIATUM_ACTIVE_SOURCES,
-    STRIATUM_ARG_HEAD_ROWS, STRIATUM_ARG_POSITIONS, STRIATUM_ARG_SRC_STRIDE, STRIATUM_DIM,
-    STRIATUM_FF_DIM, STRIATUM_GATE_UP_DIM, STRIATUM_LAYERS, STRIATUM_LIFT_EPS_SQ,
-    STRIATUM_OPCODE_HEAD_ROWS, STRIATUM_OPCODE_NOP, STRIATUM_SLOTS, STRIATUM_SLOT_MIX_DIM,
-    STRIATUM_SPINS, STRIATUM_YZ_DIM,
+    decode_planfsm_mode_a, evaluate_terminal_mode_a_gate, evaluate_terminal_mode_b_gate,
+    ordered_tool_arg_positions, pool_span_boundary_reinforced, trace_metrics_are_finite,
+    StriatumArgSource, StriatumCommitPolicy, StriatumConfig, StriatumFidOutcome, StriatumMode,
+    StriatumPlanOutcome, StriatumSkeletonStep, StriatumTerminationReason, StriatumTrace,
+    StriatumTrm, STRIATUM_ACTIVE_SOURCES, STRIATUM_ARG_HEAD_ROWS, STRIATUM_ARG_POSITIONS,
+    STRIATUM_ARG_SRC_STRIDE, STRIATUM_DIM, STRIATUM_FF_DIM, STRIATUM_GATE_UP_DIM, STRIATUM_LAYERS,
+    STRIATUM_LIFT_EPS_SQ, STRIATUM_OPCODE_HEAD_ROWS, STRIATUM_OPCODE_NOP, STRIATUM_SLOTS,
+    STRIATUM_SLOT_MIX_DIM, STRIATUM_SPINS, STRIATUM_YZ_DIM,
 };
 pub use vl_jepa::{VlJepaConfig, VlJepaOutput, VlJepaPredictor};
 pub use wernicke::{

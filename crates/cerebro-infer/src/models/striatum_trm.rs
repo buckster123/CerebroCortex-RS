@@ -127,6 +127,70 @@ impl StriatumArgSource {
     }
 }
 
+/// Explicit recursive loop exit provenance (`Issue #86`).
+///
+/// Set only when the runtime early-exit predicate fires inside the recursive loop — never
+/// inferred from `segments_used == max_sup_segments`, which conflates final-segment convergence
+/// (`seg == max_segs - 1`) with recursion-budget exhaustion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StriatumTerminationReason {
+    /// Segment 0 reflex halt (`seg == 0`: high `q_halt_prob`, wide logit margin, bounded Glial z-score).
+    ConvergedSeg0,
+    /// Continuous readout fixed-point halt (`seg >= 1`: `q_halt_prob >= halt_prob_threshold`,
+    /// `fp_delta < fp_delta_threshold`, and `glial_zscore <= max_glial_zscore`).
+    ConvergedFixedPoint,
+    /// Discrete `PlanFsm` verdict-hash repetition exit (`seg >= 1` under `SelectiveBestEffort` when
+    /// `q_halt_prob >= halt_prob_threshold` and the decoded discrete plan stabilized across
+    /// consecutive segments while continuous `fp_delta >= fp_delta_threshold`).
+    DiscreteVerdictStable,
+    /// Segment 0 `NeedsBrocaProse (42)` fast-bailout (`seg == 0`: decisive free-form prose slot detected,
+    /// avoiding redundant TRM segments before escalating to `Broca-32M`).
+    ProseFastBailout,
+    /// Exhausted `0..max_sup_segments` without satisfying the early-HALT predicate.
+    BudgetExhausted,
+}
+
+impl StriatumTerminationReason {
+    /// Returns `true` iff recursion terminated via full semantic-HALT + geometric settling
+    /// (`ConvergedSeg0 | ConvergedFixedPoint`).
+    #[inline]
+    pub const fn is_converged(self) -> bool {
+        matches!(self, Self::ConvergedSeg0 | Self::ConvergedFixedPoint)
+    }
+}
+
+/// Terminal acceptance & recursion commit policy (`Issue #86`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StriatumCommitPolicy {
+    /// Production latency/coverage cascade default (`CHARTER.md` `D21`, `MSG-006` §2):
+    /// allows discrete verdict-hash early exit and budget-exhausted terminal commits provided
+    /// finite metrics, `glial_zscore <= max_glial_zscore`, `q_halt_prob >= min_commit_prob`,
+    /// and calibrated selective confidence $C_\beta \ge \tau_{\text{conf}}$.
+    #[default]
+    SelectiveBestEffort,
+    /// Strict fixed-point convergence policy (`Issue #86`):
+    /// requires continuous readout settling (`fp_delta < fp_delta_threshold`) on `seg >= 1` and
+    /// escalates any terminal `DirectPlan`, `PartialSkeleton`, `Abstain`, or pruned `SupportFilter`
+    /// to `Broca-32M` unless `termination.is_converged()` with full HALT & fixed-point thresholds met.
+    StrictConverged,
+}
+
+impl StriatumCommitPolicy {
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "selective_best_effort" | "best_effort" | "best-effort" | "selective" | "default" => {
+                Some(Self::SelectiveBestEffort)
+            }
+            "strict_converged" | "strict" | "strict-converged" | "converged" => {
+                Some(Self::StrictConverged)
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StriatumConfig {
     pub n_latent_ticks: usize,
@@ -150,6 +214,9 @@ pub struct StriatumConfig {
     /// Minimum raw `NeedsBrocaProse (42)` logit margin (`top1 - top2`) on a decisive active step
     /// to fast-escalate after `seg == 0` (`4.4` -> `0.25 * 4.4 = 1.10`, `sigmoid >= 0.75`, `MSG-008` §A).
     pub seg0_prose_bailout_margin_threshold: f32,
+    /// Terminal commit policy (`SelectiveBestEffort` default vs `StrictConverged`, `Issue #86`).
+    #[serde(default)]
+    pub commit_policy: StriatumCommitPolicy,
 }
 
 impl Default for StriatumConfig {
@@ -167,6 +234,7 @@ impl Default for StriatumConfig {
             abstain_min_confidence: 0.80,
             support_filter_min_confidence: 0.72,
             seg0_prose_bailout_margin_threshold: 4.4,
+            commit_policy: StriatumCommitPolicy::SelectiveBestEffort,
         }
     }
 }
@@ -218,6 +286,10 @@ impl StriatumConfig {
                 .as_f64()
                 .unwrap_or(d.seg0_prose_bailout_margin_threshold as f64)
                 as f32,
+            commit_policy: v["commit_policy"]
+                .as_str()
+                .and_then(StriatumCommitPolicy::parse_str)
+                .unwrap_or(d.commit_policy),
         })
     }
 
@@ -250,6 +322,12 @@ impl StriatumConfig {
             .and_then(|s| s.parse().ok())
         {
             cfg.support_filter_min_confidence = c;
+        }
+        if let Some(p) = meta
+            .get("commit_policy")
+            .and_then(|s| StriatumCommitPolicy::parse_str(s))
+        {
+            cfg.commit_policy = p;
         }
         Some(cfg)
     }
@@ -300,6 +378,7 @@ pub struct StriatumSkeletonStep {
 #[derive(Debug, Clone)]
 pub struct StriatumTrace {
     pub segments_used: usize,
+    pub termination: StriatumTerminationReason,
     pub q_halt_prob: f32,
     pub glial_tension: f32,
     pub glial_zscore: f32,
@@ -325,8 +404,28 @@ pub enum StriatumPlanOutcome {
         steps: Vec<StriatumSkeletonStep>,
         trace: StriatumTrace,
     },
-    /// Unsettled (`q_hat < min_commit_prob`) or OOD (`glial_zscore > max_glial_zscore`) -> full `Broca-32M`.
+    /// Unsettled (`q_hat < min_commit_prob` or `StrictConverged` rejection), non-finite, or OOD -> full `Broca-32M`.
     EscalateFullBroca { trace: StriatumTrace },
+}
+
+impl StriatumPlanOutcome {
+    #[inline]
+    pub fn trace(&self) -> &StriatumTrace {
+        match self {
+            Self::DirectPlan { trace, .. }
+            | Self::PartialSkeleton { trace, .. }
+            | Self::EscalateFullBroca { trace } => trace,
+        }
+    }
+
+    #[inline]
+    pub fn into_trace(self) -> StriatumTrace {
+        match self {
+            Self::DirectPlan { trace, .. }
+            | Self::PartialSkeleton { trace, .. }
+            | Self::EscalateFullBroca { trace } => trace,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -342,8 +441,170 @@ pub enum StriatumFidOutcome {
         abstain_prob: f32,
         trace: StriatumTrace,
     },
-    /// Unsettled or OOD -> run full `Broca-32M` unfiltered.
+    /// Unsettled, non-finite, or OOD -> run full `Broca-32M` unfiltered.
     EscalateFullBroca { trace: StriatumTrace },
+}
+
+impl StriatumFidOutcome {
+    #[inline]
+    pub fn trace(&self) -> &StriatumTrace {
+        match self {
+            Self::Abstain { trace, .. }
+            | Self::SupportFilter { trace, .. }
+            | Self::EscalateFullBroca { trace } => trace,
+        }
+    }
+
+    #[inline]
+    pub fn into_trace(self) -> StriatumTrace {
+        match self {
+            Self::Abstain { trace, .. }
+            | Self::SupportFilter { trace, .. }
+            | Self::EscalateFullBroca { trace } => trace,
+        }
+    }
+}
+
+/// Returns `true` iff every scalar diagnostic in `trace` is IEEE-754 finite (`!is_nan() && !is_infinite()`).
+#[inline]
+pub fn trace_metrics_are_finite(trace: &StriatumTrace) -> bool {
+    trace.q_halt_prob.is_finite()
+        && trace.glial_tension.is_finite()
+        && trace.glial_zscore.is_finite()
+        && trace.fp_delta.is_finite()
+        && trace.readout_max_fp_delta.is_finite()
+        && trace.min_logit_margin.is_finite()
+        && trace.selective_confidence.is_finite()
+}
+
+#[inline]
+fn finite_le(a: f32, b: f32) -> bool {
+    a.is_finite() && b.is_finite() && a <= b
+}
+
+#[inline]
+fn finite_ge(a: f32, b: f32) -> bool {
+    a.is_finite() && b.is_finite() && a >= b
+}
+
+#[inline]
+fn finite_lt(a: f32, b: f32) -> bool {
+    a.is_finite() && b.is_finite() && a < b
+}
+
+#[inline]
+fn terminal_trace_admissible_mode_a(cfg: &StriatumConfig, trace: &StriatumTrace) -> bool {
+    if !trace_metrics_are_finite(trace)
+        || !finite_le(trace.glial_zscore, cfg.max_glial_zscore)
+        || !finite_ge(trace.q_halt_prob, cfg.min_commit_prob)
+    {
+        return false;
+    }
+    match cfg.commit_policy {
+        StriatumCommitPolicy::SelectiveBestEffort => true,
+        StriatumCommitPolicy::StrictConverged => match trace.termination {
+            StriatumTerminationReason::ConvergedSeg0 => {
+                finite_ge(trace.q_halt_prob, cfg.seg0_halt_prob_threshold)
+                    && finite_ge(trace.min_logit_margin, cfg.seg0_margin_threshold)
+            }
+            StriatumTerminationReason::ConvergedFixedPoint => {
+                finite_ge(trace.q_halt_prob, cfg.halt_prob_threshold)
+                    && finite_lt(trace.fp_delta, cfg.fp_delta_threshold)
+            }
+            StriatumTerminationReason::DiscreteVerdictStable
+            | StriatumTerminationReason::ProseFastBailout
+            | StriatumTerminationReason::BudgetExhausted => false,
+        },
+    }
+}
+
+/// Pure Mode-A terminal acceptance gate separating `SelectiveBestEffort` from `StrictConverged`
+/// and enforcing IEEE-754 finiteness + Glial OOD bounds (`Issue #86`).
+pub fn evaluate_terminal_mode_a_gate(
+    cfg: &StriatumConfig,
+    decoded: StriatumPlanOutcome,
+) -> StriatumPlanOutcome {
+    if !terminal_trace_admissible_mode_a(cfg, decoded.trace()) {
+        return StriatumPlanOutcome::EscalateFullBroca {
+            trace: decoded.into_trace(),
+        };
+    }
+    match decoded {
+        StriatumPlanOutcome::DirectPlan { ops, trace } => {
+            if !finite_ge(trace.selective_confidence, cfg.direct_plan_min_confidence) {
+                StriatumPlanOutcome::EscalateFullBroca { trace }
+            } else {
+                StriatumPlanOutcome::DirectPlan { ops, trace }
+            }
+        }
+        other => other,
+    }
+}
+
+/// Pure Mode-B terminal acceptance gate (`Abstain | SupportFilter | EscalateFullBroca`)
+/// separating `SelectiveBestEffort` from `StrictConverged` and enforcing IEEE-754 finiteness (`Issue #86`).
+pub fn evaluate_terminal_mode_b_gate(
+    cfg: &StriatumConfig,
+    trace: StriatumTrace,
+    abstain_logit: f32,
+    raw_support_mask: [bool; 8],
+    cite_cap: usize,
+) -> StriatumFidOutcome {
+    let cap = cite_cap.min(8);
+    if !trace_metrics_are_finite(&trace)
+        || !abstain_logit.is_finite()
+        || !finite_le(trace.glial_zscore, cfg.max_glial_zscore)
+        || !finite_ge(trace.q_halt_prob, cfg.min_commit_prob)
+    {
+        return StriatumFidOutcome::EscalateFullBroca { trace };
+    }
+
+    if cfg.commit_policy == StriatumCommitPolicy::StrictConverged {
+        let mode_b_fp_thresh = cfg.fp_delta_threshold.min(0.08);
+        let strict_ok = match trace.termination {
+            StriatumTerminationReason::ConvergedSeg0 => {
+                finite_ge(trace.q_halt_prob, cfg.seg0_halt_prob_threshold)
+                    && finite_ge(trace.min_logit_margin, cfg.seg0_margin_threshold.max(6.0))
+            }
+            StriatumTerminationReason::ConvergedFixedPoint => {
+                finite_ge(trace.q_halt_prob, cfg.halt_prob_threshold)
+                    && finite_lt(trace.fp_delta, mode_b_fp_thresh)
+            }
+            StriatumTerminationReason::DiscreteVerdictStable
+            | StriatumTerminationReason::ProseFastBailout
+            | StriatumTerminationReason::BudgetExhausted => false,
+        };
+        if !strict_ok {
+            return StriatumFidOutcome::EscalateFullBroca { trace };
+        }
+    }
+
+    let abstain_prob = sigmoid_f32(abstain_logit);
+    let abstain_conf = trace.q_halt_prob * sigmoid_f32(abstain_logit.abs());
+    let filter_conf = trace.q_halt_prob * sigmoid_f32(trace.min_logit_margin);
+
+    if abstain_prob >= 0.50 && finite_ge(abstain_conf, cfg.abstain_min_confidence) {
+        return StriatumFidOutcome::Abstain {
+            abstain_prob,
+            trace,
+        };
+    }
+
+    let mut support_mask = raw_support_mask;
+    for slot in &mut support_mask[cap..] {
+        *slot = false;
+    }
+    if abstain_prob >= 0.50 || !finite_ge(filter_conf, cfg.support_filter_min_confidence) {
+        // Recall-safe fallback (`99.44%` 100%-cite-recall): retain all valid citations for Broca Cross-KV!
+        support_mask = [false; 8];
+        support_mask[..cap].fill(true);
+    }
+
+    StriatumFidOutcome::SupportFilter {
+        support_mask,
+        abstain_prob,
+        trace,
+    }
 }
 
 /// Pre-allocated zero-allocation scratchpad for one `StriatumTrm` evaluation (`~140 KiB`).
@@ -840,6 +1101,7 @@ impl StriatumTrm {
             let mut last_margin = 0.0f32;
             let mut prev_verdict_hash: Option<u64> = None;
             let mut segs_used = max_segs;
+            let mut termination = StriatumTerminationReason::BudgetExhausted;
 
             for seg in 0..max_segs {
                 for _ in 0..n_ticks {
@@ -868,21 +1130,45 @@ impl StriatumTrm {
                 last_margin = min_m;
 
                 let sel_conf_now = last_q_prob * sigmoid_f32(0.25 * min_m);
-                let can_exit = if seg == 0 {
-                    last_zscore <= inn.config.max_glial_zscore
-                        && ((last_q_prob >= inn.config.seg0_halt_prob_threshold
-                            && min_m >= inn.config.seg0_margin_threshold
-                            && sel_conf_now >= inn.config.direct_plan_min_confidence)
-                            || prose_fast_bailout)
+                let step_finite = last_q_prob.is_finite()
+                    && last_glial.is_finite()
+                    && last_zscore.is_finite()
+                    && ro_mean.is_finite()
+                    && ro_max.is_finite()
+                    && min_m.is_finite()
+                    && sel_conf_now.is_finite();
+                let exit_reason = if !step_finite
+                    || !finite_le(last_zscore, inn.config.max_glial_zscore)
+                {
+                    None
+                } else if seg == 0 {
+                    if last_q_prob >= inn.config.seg0_halt_prob_threshold
+                        && min_m >= inn.config.seg0_margin_threshold
+                        && sel_conf_now >= inn.config.direct_plan_min_confidence
+                    {
+                        Some(StriatumTerminationReason::ConvergedSeg0)
+                    } else if prose_fast_bailout {
+                        Some(StriatumTerminationReason::ProseFastBailout)
+                    } else {
+                        None
+                    }
+                } else if last_q_prob >= inn.config.halt_prob_threshold {
+                    if ro_mean < inn.config.fp_delta_threshold {
+                        Some(StriatumTerminationReason::ConvergedFixedPoint)
+                    } else if inn.config.commit_policy == StriatumCommitPolicy::SelectiveBestEffort
+                        && prev_verdict_hash == Some(v_hash)
+                    {
+                        Some(StriatumTerminationReason::DiscreteVerdictStable)
+                    } else {
+                        None
+                    }
                 } else {
-                    last_zscore <= inn.config.max_glial_zscore
-                        && last_q_prob >= inn.config.halt_prob_threshold
-                        && (ro_mean < inn.config.fp_delta_threshold
-                            || prev_verdict_hash == Some(v_hash))
+                    None
                 };
                 prev_verdict_hash = Some(v_hash);
 
-                if can_exit {
+                if let Some(reason) = exit_reason {
+                    termination = reason;
                     segs_used = seg + 1;
                     break;
                 }
@@ -891,6 +1177,7 @@ impl StriatumTrm {
             let sel_conf = last_q_prob * sigmoid_f32(0.25 * last_margin);
             let trace = StriatumTrace {
                 segments_used: segs_used,
+                termination,
                 q_halt_prob: last_q_prob,
                 glial_tension: last_glial,
                 glial_zscore: last_zscore,
@@ -900,9 +1187,7 @@ impl StriatumTrm {
                 selective_confidence: sel_conf,
             };
 
-            if trace.glial_zscore > inn.config.max_glial_zscore
-                || trace.q_halt_prob < inn.config.min_commit_prob
-            {
+            if !terminal_trace_admissible_mode_a(&inn.config, &trace) {
                 return StriatumPlanOutcome::EscalateFullBroca { trace };
             }
 
@@ -916,17 +1201,7 @@ impl StriatumTrm {
                 trace,
             );
 
-            // Selective Cascade Precision Gate (`MSG-006` §2: `>= 97%` offload precision default):
-            match decoded {
-                StriatumPlanOutcome::DirectPlan { ops, trace } => {
-                    if trace.selective_confidence < inn.config.direct_plan_min_confidence {
-                        StriatumPlanOutcome::EscalateFullBroca { trace }
-                    } else {
-                        StriatumPlanOutcome::DirectPlan { ops, trace }
-                    }
-                }
-                other => other,
-            }
+            evaluate_terminal_mode_a_gate(&inn.config, decoded)
         })
     }
 
@@ -954,6 +1229,7 @@ impl StriatumTrm {
             let mut last_margin = 0.0f32;
             let mut prev_verdict_hash: Option<u64> = None;
             let mut segs_used = max_segs;
+            let mut termination = StriatumTerminationReason::BudgetExhausted;
 
             for seg in 0..max_segs {
                 for _ in 0..n_ticks {
@@ -977,21 +1253,38 @@ impl StriatumTrm {
 
                 // Mode B compares up to 8 citation passages against Slot 0 through the rank-32
                 // slot mixer (`Seg 0: 54.7% -> Seg 1: 64.5% -> Seg 2: 69.0%`), so require tight
-                // readout spin convergence (`ro_mean < 0.08`) before halting early on `seg == 1`.
+                // readout spin convergence (`ro_mean < 0.08`) before halting early on `seg >= 1`.
                 let mode_b_fp_thresh = inn.config.fp_delta_threshold.min(0.08);
-                let can_exit = if seg == 0 {
-                    last_zscore <= inn.config.max_glial_zscore
-                        && last_q_prob >= inn.config.seg0_halt_prob_threshold
-                        && eff_m >= inn.config.seg0_margin_threshold.max(6.0)
-                } else {
-                    last_zscore <= inn.config.max_glial_zscore
-                        && last_q_prob >= inn.config.halt_prob_threshold
+                let step_finite = last_q_prob.is_finite()
+                    && last_glial.is_finite()
+                    && last_zscore.is_finite()
+                    && ro_mean.is_finite()
+                    && ro_max.is_finite()
+                    && abs_l.is_finite()
+                    && eff_m.is_finite();
+                let exit_reason =
+                    if !step_finite || !finite_le(last_zscore, inn.config.max_glial_zscore) {
+                        None
+                    } else if seg == 0 {
+                        if last_q_prob >= inn.config.seg0_halt_prob_threshold
+                            && eff_m >= inn.config.seg0_margin_threshold.max(6.0)
+                        {
+                            Some(StriatumTerminationReason::ConvergedSeg0)
+                        } else {
+                            None
+                        }
+                    } else if last_q_prob >= inn.config.halt_prob_threshold
                         && ro_mean < mode_b_fp_thresh
                         && prev_verdict_hash == Some(v_hash)
-                };
+                    {
+                        Some(StriatumTerminationReason::ConvergedFixedPoint)
+                    } else {
+                        None
+                    };
                 prev_verdict_hash = Some(v_hash);
 
-                if can_exit {
+                if let Some(reason) = exit_reason {
+                    termination = reason;
                     segs_used = seg + 1;
                     break;
                 }
@@ -1007,6 +1300,7 @@ impl StriatumTrm {
             };
             let trace = StriatumTrace {
                 segments_used: segs_used,
+                termination,
                 q_halt_prob: last_q_prob,
                 glial_tension: last_glial,
                 glial_zscore: last_zscore,
@@ -1016,31 +1310,13 @@ impl StriatumTrm {
                 selective_confidence: sel_conf,
             };
 
-            if trace.glial_zscore > inn.config.max_glial_zscore
-                || trace.q_halt_prob < inn.config.min_commit_prob
-            {
-                return StriatumFidOutcome::EscalateFullBroca { trace };
-            }
-
-            if abstain_prob >= 0.50 && abstain_conf >= inn.config.abstain_min_confidence {
-                return StriatumFidOutcome::Abstain {
-                    abstain_prob,
-                    trace,
-                };
-            }
-
-            let mut support_mask = last_support_mask;
-            if abstain_prob >= 0.50 || filter_conf < inn.config.support_filter_min_confidence {
-                // Recall-safe fallback (`99.44%` 100%-cite-recall): retain all valid citations for Broca Cross-KV!
-                support_mask = [false; 8];
-                support_mask[..cite_cap].fill(true);
-            }
-
-            StriatumFidOutcome::SupportFilter {
-                support_mask,
-                abstain_prob,
+            evaluate_terminal_mode_b_gate(
+                &inn.config,
                 trace,
-            }
+                last_abstain_logit,
+                last_support_mask,
+                cite_cap,
+            )
         })
     }
 }
@@ -2015,7 +2291,8 @@ mod tests {
 
             let trace = StriatumTrace {
                 segments_used: 1,
-                q_halt_prob: 0.92,
+                termination: StriatumTerminationReason::ConvergedSeg0,
+                q_halt_prob: 0.96,
                 glial_tension: 0.72,
                 glial_zscore: 0.4,
                 fp_delta: 1e-4,
@@ -2287,5 +2564,719 @@ mod tests {
             !bail_ghost,
             "indecisive step-1 ghost opcode must not trigger premature prose bailout on DirectPlan"
         );
+    }
+
+    #[test]
+    fn trm_issue_86_strict_vs_best_effort_terminal_policy_matrix() {
+        let recall_idx = BROCA_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "recall")
+            .expect("recall opcode exists");
+        let sample_direct_op = ParsedBrocaOp {
+            op_idx: recall_idx,
+            tool: "recall",
+            args: serde_json::json!({ "query": "spinor trm halt contract" }),
+        };
+
+        // Match `@jschmied`'s `bf4eec8` terminal matrix thresholds (`halt_prob = 0.85`,
+        // `fp_delta_threshold = 0.01`, `max_glial_zscore = 3.5`) alongside selective confidence.
+        let strict_cfg = StriatumConfig {
+            halt_prob_threshold: 0.85,
+            fp_delta_threshold: 0.01,
+            max_glial_zscore: 3.5,
+            min_commit_prob: 0.55,
+            direct_plan_min_confidence: 0.65,
+            abstain_min_confidence: 0.65,
+            support_filter_min_confidence: 0.65,
+            commit_policy: StriatumCommitPolicy::StrictConverged,
+            ..StriatumConfig::default()
+        };
+        let best_effort_cfg = StriatumConfig {
+            commit_policy: StriatumCommitPolicy::SelectiveBestEffort,
+            ..strict_cfg.clone()
+        };
+
+        let mk_trace =
+            |q: f32, fp: f32, z: f32, margin: f32, term: StriatumTerminationReason| StriatumTrace {
+                segments_used: 3,
+                termination: term,
+                q_halt_prob: q,
+                glial_tension: 1.0,
+                glial_zscore: z,
+                fp_delta: fp,
+                readout_max_fp_delta: fp * 2.0,
+                min_logit_margin: margin,
+                selective_confidence: q * sigmoid_f32(0.25 * margin),
+            };
+
+        // 1. `(0.90, 0.001, 1.0)` with gate fired on final segment (`segments_used == 3`, `ConvergedFixedPoint`):
+        //    accepted under BOTH `StrictConverged` and `SelectiveBestEffort`.
+        let tr_converged_final = mk_trace(
+            0.90,
+            0.001,
+            1.0,
+            16.0,
+            StriatumTerminationReason::ConvergedFixedPoint,
+        );
+        assert!(matches!(
+            evaluate_terminal_mode_a_gate(
+                &strict_cfg,
+                StriatumPlanOutcome::DirectPlan {
+                    ops: vec![sample_direct_op.clone()],
+                    trace: tr_converged_final.clone(),
+                },
+            ),
+            StriatumPlanOutcome::DirectPlan { .. }
+        ));
+        assert!(matches!(
+            evaluate_terminal_mode_b_gate(
+                &strict_cfg,
+                tr_converged_final.clone(),
+                -4.0,
+                [true, false, true, false, false, false, false, false],
+                4,
+            ),
+            StriatumFidOutcome::SupportFilter {
+                support_mask: [true, false, true, false, false, false, false, false],
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_terminal_mode_b_gate(&strict_cfg, tr_converged_final, 4.0, [false; 8], 4,),
+            StriatumFidOutcome::Abstain { .. }
+        ));
+
+        // 2. `(0.90, 0.02, 1.0)` cap exhausted (`fp_delta = 0.02 >= 0.01`, unsettled):
+        //    `StrictConverged` escalates (even if `termination` were forged to `ConvergedFixedPoint`!),
+        //    whereas `SelectiveBestEffort` commits explicitly as budget-limited best effort.
+        for term in [
+            StriatumTerminationReason::BudgetExhausted,
+            StriatumTerminationReason::DiscreteVerdictStable,
+            StriatumTerminationReason::ConvergedFixedPoint,
+        ] {
+            let tr_unsettled = mk_trace(0.90, 0.02, 1.0, 16.0, term);
+            assert!(
+                matches!(
+                    evaluate_terminal_mode_a_gate(
+                        &strict_cfg,
+                        StriatumPlanOutcome::DirectPlan {
+                            ops: vec![sample_direct_op.clone()],
+                            trace: tr_unsettled.clone(),
+                        },
+                    ),
+                    StriatumPlanOutcome::EscalateFullBroca { .. }
+                ),
+                "StrictConverged must escalate unsettled fp_delta=0.02 ({term:?})"
+            );
+            assert!(
+                matches!(
+                    evaluate_terminal_mode_b_gate(
+                        &strict_cfg,
+                        tr_unsettled.clone(),
+                        -4.0,
+                        [true, false, false, false, false, false, false, false],
+                        4,
+                    ),
+                    StriatumFidOutcome::EscalateFullBroca { .. }
+                ),
+                "StrictConverged Mode B must escalate unsettled fp_delta=0.02 ({term:?})"
+            );
+            assert!(matches!(
+                evaluate_terminal_mode_a_gate(
+                    &best_effort_cfg,
+                    StriatumPlanOutcome::DirectPlan {
+                        ops: vec![sample_direct_op.clone()],
+                        trace: tr_unsettled,
+                    },
+                ),
+                StriatumPlanOutcome::DirectPlan { .. }
+            ));
+        }
+
+        // 3. `(0.70, 0.001, 1.0)` cap exhausted (`min_commit_prob <= 0.70 < halt_prob_threshold`):
+        //    `StrictConverged` escalates (completion uncertain); `SelectiveBestEffort` commits only when
+        //    `selective_confidence >= direct_plan_min_confidence` (`0.688 >= 0.65`, escalated at prod `0.86`).
+        let tr_uncertain = mk_trace(
+            0.70,
+            0.001,
+            1.0,
+            16.0,
+            StriatumTerminationReason::BudgetExhausted,
+        );
+        assert!(matches!(
+            evaluate_terminal_mode_a_gate(
+                &strict_cfg,
+                StriatumPlanOutcome::DirectPlan {
+                    ops: vec![sample_direct_op.clone()],
+                    trace: tr_uncertain.clone(),
+                },
+            ),
+            StriatumPlanOutcome::EscalateFullBroca { .. }
+        ));
+        assert!(matches!(
+            evaluate_terminal_mode_b_gate(&strict_cfg, tr_uncertain.clone(), -4.0, [true; 8], 4),
+            StriatumFidOutcome::EscalateFullBroca { .. }
+        ));
+        assert!(matches!(
+            evaluate_terminal_mode_a_gate(
+                &best_effort_cfg,
+                StriatumPlanOutcome::DirectPlan {
+                    ops: vec![sample_direct_op.clone()],
+                    trace: tr_uncertain.clone(),
+                },
+            ),
+            StriatumPlanOutcome::DirectPlan { .. }
+        ));
+        assert!(matches!(
+            evaluate_terminal_mode_a_gate(
+                &StriatumConfig::default(),
+                StriatumPlanOutcome::DirectPlan {
+                    ops: vec![sample_direct_op.clone()],
+                    trace: tr_uncertain,
+                },
+            ),
+            StriatumPlanOutcome::EscalateFullBroca { .. }
+        ));
+
+        // 4. `(0.99, 0.001, 4.0)` Glial OOD (`z = 4.0 > 3.5`): escalates under BOTH policies & modes.
+        let tr_ood = mk_trace(
+            0.99,
+            0.001,
+            4.0,
+            16.0,
+            StriatumTerminationReason::ConvergedFixedPoint,
+        );
+        for cfg in [&strict_cfg, &best_effort_cfg] {
+            assert!(matches!(
+                evaluate_terminal_mode_a_gate(
+                    cfg,
+                    StriatumPlanOutcome::DirectPlan {
+                        ops: vec![sample_direct_op.clone()],
+                        trace: tr_ood.clone(),
+                    },
+                ),
+                StriatumPlanOutcome::EscalateFullBroca { .. }
+            ));
+            assert!(matches!(
+                evaluate_terminal_mode_b_gate(cfg, tr_ood.clone(), 4.0, [true; 8], 4),
+                StriatumFidOutcome::EscalateFullBroca { .. }
+            ));
+        }
+
+        // 5. Non-finite (`NaN`, `+Inf`, `-Inf`) across EVERY trace scalar & Mode-B `abstain_logit`:
+        //    must NEVER fall through IEEE-754 `<` / `>` comparisons under either policy!
+        let base_valid = mk_trace(
+            0.95,
+            0.001,
+            0.8,
+            16.0,
+            StriatumTerminationReason::ConvergedFixedPoint,
+        );
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut corrupted = [
+                base_valid.clone(),
+                base_valid.clone(),
+                base_valid.clone(),
+                base_valid.clone(),
+                base_valid.clone(),
+                base_valid.clone(),
+                base_valid.clone(),
+            ];
+            corrupted[0].q_halt_prob = bad;
+            corrupted[1].glial_tension = bad;
+            corrupted[2].glial_zscore = bad;
+            corrupted[3].fp_delta = bad;
+            corrupted[4].readout_max_fp_delta = bad;
+            corrupted[5].min_logit_margin = bad;
+            corrupted[6].selective_confidence = bad;
+
+            for (field_idx, tr_bad) in corrupted.into_iter().enumerate() {
+                assert!(!trace_metrics_are_finite(&tr_bad));
+                for cfg in [&strict_cfg, &best_effort_cfg] {
+                    assert!(
+                        matches!(
+                            evaluate_terminal_mode_a_gate(
+                                cfg,
+                                StriatumPlanOutcome::DirectPlan {
+                                    ops: vec![sample_direct_op.clone()],
+                                    trace: tr_bad.clone(),
+                                },
+                            ),
+                            StriatumPlanOutcome::EscalateFullBroca { .. }
+                        ),
+                        "Mode A failed to escalate non-finite {bad} on field {field_idx}"
+                    );
+                    assert!(
+                        matches!(
+                            evaluate_terminal_mode_b_gate(cfg, tr_bad.clone(), 4.0, [true; 8], 4,),
+                            StriatumFidOutcome::EscalateFullBroca { .. }
+                        ),
+                        "Mode B failed to escalate non-finite {bad} on field {field_idx}"
+                    );
+                }
+            }
+            for cfg in [&strict_cfg, &best_effort_cfg] {
+                assert!(matches!(
+                    evaluate_terminal_mode_b_gate(cfg, base_valid.clone(), bad, [true; 8], 4,),
+                    StriatumFidOutcome::EscalateFullBroca { .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn trm_issue_86_final_segment_convergence_vs_budget_exhaustion_not_inferred_from_count() {
+        let mut rng = Lcg(0x7472_6D86);
+        let canvas: Vec<f32> = (0..STRIATUM_SLOTS * STRIATUM_DIM)
+            .map(|_| rng.next_f32() * 0.05)
+            .collect();
+        let spans = [
+            Some("final segment boundary probe"),
+            Some("project:cerebro"),
+            None,
+            None,
+        ];
+
+        // Probe the natural 3-segment trajectory so we know exact `seg=1` and `seg=2` `fp_delta` & `q_halt_prob`.
+        let probe_trm = StriatumTrm::deterministic_default(StriatumConfig {
+            max_sup_segments: 2,
+            seg0_halt_prob_threshold: 1.1,
+            halt_prob_threshold: 1.1,
+            seg0_prose_bailout_margin_threshold: 1e9,
+            direct_plan_min_confidence: 0.0,
+            ..StriatumConfig::default()
+        })
+        .unwrap();
+        let seg2_probe = probe_trm.plan_mode_a(
+            &canvas,
+            BrocaVerbProfile::SaveReadWrite,
+            ActiveRegisterMask::default(),
+            &spans,
+            "remember final segment boundary probe",
+        );
+        let d_seg1 = seg2_probe.trace().fp_delta;
+
+        let probe_trm3 = StriatumTrm::deterministic_default(StriatumConfig {
+            max_sup_segments: 3,
+            seg0_halt_prob_threshold: 1.1,
+            halt_prob_threshold: 1.1,
+            seg0_prose_bailout_margin_threshold: 1e9,
+            direct_plan_min_confidence: 0.0,
+            ..StriatumConfig::default()
+        })
+        .unwrap();
+        let seg3_probe = probe_trm3.plan_mode_a(
+            &canvas,
+            BrocaVerbProfile::SaveReadWrite,
+            ActiveRegisterMask::default(),
+            &spans,
+            "remember final segment boundary probe",
+        );
+        let d_seg2 = seg3_probe.trace().fp_delta;
+        let q_seg2 = seg3_probe.trace().q_halt_prob;
+        assert!(
+            d_seg2 < d_seg1,
+            "expected contracting readout delta across segments: seg1={d_seg1} vs seg2={d_seg2}"
+        );
+
+        // Set `fp_delta_threshold` strictly between `d_seg2` and `d_seg1` so `seg == 0` and `seg == 1`
+        // keep iterating, and `can_exit` fires ONLY on the final segment (`seg == 2`, `segments_used == 3`).
+        let mid_fp_thresh = 0.5 * (d_seg1 + d_seg2);
+        let trm_final_converged = StriatumTrm::deterministic_default(StriatumConfig {
+            max_sup_segments: 3,
+            seg0_halt_prob_threshold: 1.1,
+            halt_prob_threshold: q_seg2 * 0.95,
+            min_commit_prob: q_seg2 * 0.50,
+            fp_delta_threshold: mid_fp_thresh,
+            seg0_prose_bailout_margin_threshold: 1e9,
+            direct_plan_min_confidence: 0.0,
+            commit_policy: StriatumCommitPolicy::StrictConverged,
+            ..StriatumConfig::default()
+        })
+        .unwrap();
+        let out_conv = trm_final_converged.plan_mode_a(
+            &canvas,
+            BrocaVerbProfile::SaveReadWrite,
+            ActiveRegisterMask::default(),
+            &spans,
+            "remember final segment boundary probe",
+        );
+        assert_eq!(out_conv.trace().segments_used, 3);
+        assert_eq!(
+            out_conv.trace().termination,
+            StriatumTerminationReason::ConvergedFixedPoint
+        );
+        assert!(
+            !matches!(out_conv, StriatumPlanOutcome::EscalateFullBroca { .. }),
+            "StrictConverged must accept final-segment ConvergedFixedPoint even when segments_used == max_sup_segments"
+        );
+
+        // Tightening `fp_delta_threshold` below `d_seg2` causes the exact same `segments_used == 3`
+        // trajectory to exhaust its budget (`BudgetExhausted`), escalating under `StrictConverged`
+        // while still committing under `SelectiveBestEffort`.
+        let tight_fp_thresh = d_seg2 * 0.5;
+        let trm_strict_exhausted = StriatumTrm::deterministic_default(StriatumConfig {
+            fp_delta_threshold: tight_fp_thresh,
+            commit_policy: StriatumCommitPolicy::StrictConverged,
+            ..trm_final_converged.config().clone()
+        })
+        .unwrap();
+        let out_exhausted_strict = trm_strict_exhausted.plan_mode_a(
+            &canvas,
+            BrocaVerbProfile::SaveReadWrite,
+            ActiveRegisterMask::default(),
+            &spans,
+            "remember final segment boundary probe",
+        );
+        assert_eq!(out_exhausted_strict.trace().segments_used, 3);
+        assert_eq!(
+            out_exhausted_strict.trace().termination,
+            StriatumTerminationReason::BudgetExhausted
+        );
+        assert!(matches!(
+            out_exhausted_strict,
+            StriatumPlanOutcome::EscalateFullBroca { .. }
+        ));
+
+        let trm_best_effort_exhausted = StriatumTrm::deterministic_default(StriatumConfig {
+            commit_policy: StriatumCommitPolicy::SelectiveBestEffort,
+            ..trm_strict_exhausted.config().clone()
+        })
+        .unwrap();
+        let out_exhausted_be = trm_best_effort_exhausted.plan_mode_a(
+            &canvas,
+            BrocaVerbProfile::SaveReadWrite,
+            ActiveRegisterMask::default(),
+            &spans,
+            "remember final segment boundary probe",
+        );
+        assert_eq!(out_exhausted_be.trace().segments_used, 3);
+        assert!(
+            matches!(
+                out_exhausted_be.trace().termination,
+                StriatumTerminationReason::BudgetExhausted
+                    | StriatumTerminationReason::DiscreteVerdictStable
+            ) && !out_exhausted_be.trace().termination.is_converged()
+        );
+        assert!(!matches!(
+            out_exhausted_be,
+            StriatumPlanOutcome::EscalateFullBroca { .. }
+        ));
+    }
+
+    #[test]
+    fn trm_issue_86_novel_dag_compositions_and_stable_wrong_vs_unsettled_correct_candidates() {
+        let ep_start_idx = BROCA_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "episode_start")
+            .unwrap();
+        let remember_idx = BROCA_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "remember")
+            .unwrap();
+        let ep_add_idx = BROCA_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "episode_add_step")
+            .unwrap();
+        let assoc_idx = BROCA_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "associate")
+            .unwrap();
+        let recall_idx = BROCA_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "recall")
+            .unwrap();
+        let mem_search_idx = BROCA_TOOL_NAMES
+            .iter()
+            .position(|&n| n == "memory_search")
+            .unwrap();
+
+        let set_arg = |arg_logits: &mut [f32],
+                       step: usize,
+                       op_idx: usize,
+                       slot: BrocaArgSlot,
+                       src: StriatumArgSource,
+                       val: f32| {
+            let pos = ordered_tool_arg_positions(op_idx)
+                .into_iter()
+                .position(|a| a.0 == slot)
+                .expect("tool exposes target slot");
+            arg_logits
+                [step * STRIATUM_ARG_HEAD_ROWS + pos * STRIATUM_ARG_SRC_STRIDE + src.index()] = val;
+        };
+
+        // 1. Novel 4-step causal DAG composing `$STEP_OUT_0` (episode_id), `$STEP_OUT_1` (memory_id),
+        //    typed enums (`semantic`, `supports`), and pre-existing session register `$RECALL_2`:
+        let mut op_logits = vec![-10.0f32; 4 * STRIATUM_OPCODE_HEAD_ROWS];
+        let mut arg_logits = vec![-10.0f32; 4 * STRIATUM_ARG_HEAD_ROWS];
+        for step in 0..4 {
+            for pos in 0..STRIATUM_ARG_POSITIONS {
+                arg_logits[step * STRIATUM_ARG_HEAD_ROWS
+                    + pos * STRIATUM_ARG_SRC_STRIDE
+                    + StriatumArgSource::DefaultOmit.index()] = 4.0;
+            }
+        }
+
+        // Step 0: `episode_start(title = Span0)` -> `$STEP_OUT_0`
+        op_logits[ep_start_idx] = 12.0;
+        set_arg(
+            &mut arg_logits,
+            0,
+            ep_start_idx,
+            BrocaArgSlot::Title,
+            StriatumArgSource::WernickeSpan(0),
+            14.0,
+        );
+        // Step 1: `remember(content = Span1, memory_type = Semantic(1), tags = Span2)` -> `$STEP_OUT_1`
+        op_logits[STRIATUM_OPCODE_HEAD_ROWS + remember_idx] = 12.0;
+        set_arg(
+            &mut arg_logits,
+            1,
+            remember_idx,
+            BrocaArgSlot::Content,
+            StriatumArgSource::WernickeSpan(1),
+            14.0,
+        );
+        let semantic_idx = BROCA_MEM_TYPES
+            .iter()
+            .position(|&m| m == "semantic")
+            .unwrap() as u8;
+        set_arg(
+            &mut arg_logits,
+            1,
+            remember_idx,
+            BrocaArgSlot::MemoryType,
+            StriatumArgSource::MemType(semantic_idx),
+            14.0,
+        );
+        set_arg(
+            &mut arg_logits,
+            1,
+            remember_idx,
+            BrocaArgSlot::Tag,
+            StriatumArgSource::WernickeSpan(2),
+            14.0,
+        );
+        // Step 2: `episode_add_step(episode_id = $STEP_OUT_0, memory_id = $STEP_OUT_1)`
+        op_logits[2 * STRIATUM_OPCODE_HEAD_ROWS + ep_add_idx] = 12.0;
+        set_arg(
+            &mut arg_logits,
+            2,
+            ep_add_idx,
+            BrocaArgSlot::EpisodeId,
+            StriatumArgSource::StepOut(0),
+            14.0,
+        );
+        set_arg(
+            &mut arg_logits,
+            2,
+            ep_add_idx,
+            BrocaArgSlot::MemoryId,
+            StriatumArgSource::StepOut(1),
+            14.0,
+        );
+        // Step 3: `associate(source_id = $STEP_OUT_1, target_id = $RECALL_2, link_type = supports)`
+        op_logits[3 * STRIATUM_OPCODE_HEAD_ROWS + assoc_idx] = 12.0;
+        let supports_idx = BROCA_LINK_TYPES
+            .iter()
+            .position(|&l| l == "supports")
+            .unwrap() as u8;
+        set_arg(
+            &mut arg_logits,
+            3,
+            assoc_idx,
+            BrocaArgSlot::Src,
+            StriatumArgSource::StepOut(1),
+            14.0,
+        );
+        set_arg(
+            &mut arg_logits,
+            3,
+            assoc_idx,
+            BrocaArgSlot::Dst,
+            StriatumArgSource::Recall(2),
+            14.0,
+        );
+        set_arg(
+            &mut arg_logits,
+            3,
+            assoc_idx,
+            BrocaArgSlot::LinkType,
+            StriatumArgSource::LinkType(supports_idx),
+            14.0,
+        );
+
+        let initial_regs = ActiveRegisterMask {
+            has_last_saved: false,
+            recall_mask: 1u8 << 2,
+            has_active_episode: false,
+            intent_mask: 0,
+        };
+        let spans = [
+            Some("SLRN HALT verification"),
+            Some("Explicit termination provenance separates convergence from cap exhaustion"),
+            Some("trm,halt,slrn"),
+            None,
+        ];
+        let settled_trace = StriatumTrace {
+            segments_used: 2,
+            termination: StriatumTerminationReason::ConvergedFixedPoint,
+            q_halt_prob: 0.94,
+            glial_tension: 1.0,
+            glial_zscore: 0.6,
+            fp_delta: 0.002,
+            readout_max_fp_delta: 0.009,
+            min_logit_margin: 10.0,
+            selective_confidence: 0.94 * sigmoid_f32(2.5),
+        };
+        let strict_cfg = StriatumConfig {
+            commit_policy: StriatumCommitPolicy::StrictConverged,
+            ..StriatumConfig::default()
+        };
+        let decoded_dag = decode_planfsm_mode_a(
+            &op_logits,
+            &arg_logits,
+            BrocaVerbProfile::ActAll,
+            initial_regs,
+            &spans,
+            "start episode, save note, attach step, and link recall 2",
+            settled_trace,
+        );
+        let accepted_dag = evaluate_terminal_mode_a_gate(&strict_cfg, decoded_dag);
+        match accepted_dag {
+            StriatumPlanOutcome::DirectPlan { ops, .. } => {
+                assert_eq!(ops.len(), 4);
+                assert_eq!(ops[0].tool, "episode_start");
+                assert_eq!(ops[1].tool, "remember");
+                assert_eq!(ops[2].tool, "episode_add_step");
+                assert_eq!(ops[2].args["episode_id"], "$STEP_OUT_0");
+                assert_eq!(ops[2].args["memory_id"], "$STEP_OUT_1");
+                assert_eq!(ops[3].tool, "associate");
+                assert_eq!(ops[3].args["source_id"], "$STEP_OUT_1");
+                assert_eq!(ops[3].args["target_id"], "$RECALL_2");
+                assert_eq!(ops[3].args["link_type"], "supports");
+            }
+            other => {
+                panic!("expected 4-step composed DirectPlan under StrictConverged, got {other:?}")
+            }
+        }
+
+        // 2. Intentionally stable-but-incorrect candidate (`fp_delta = 1e-5`, `ConvergedFixedPoint`):
+        //    (a) Low-margin fixed-point attractor (`recall` = 6.10 vs `memory_search` = 6.00, `margin = 0.10`)
+        //        is rejected by selective confidence under BOTH policies despite `q_halt_prob = 0.92`;
+        //    (b) Out-of-order `$STEP_OUT_2` wire at Step 0 is masked out by `PlanFsm` typing.
+        let mut ambig_ops = vec![-10.0f32; 4 * STRIATUM_OPCODE_HEAD_ROWS];
+        ambig_ops[recall_idx] = 6.10;
+        ambig_ops[mem_search_idx] = 6.00;
+        for step in 1..4 {
+            ambig_ops[step * STRIATUM_OPCODE_HEAD_ROWS + STRIATUM_OPCODE_NOP] = 12.0;
+        }
+        let mut ambig_args = vec![-10.0f32; 4 * STRIATUM_ARG_HEAD_ROWS];
+        set_arg(
+            &mut ambig_args,
+            0,
+            recall_idx,
+            BrocaArgSlot::Query,
+            StriatumArgSource::WernickeSpan(0),
+            12.0,
+        );
+        // Attempt illegal forward DAG wire `$STEP_OUT_2` on Step 0 (`associate` under `ActAll`):
+        let mut illegal_wire_ops = vec![-10.0f32; 4 * STRIATUM_OPCODE_HEAD_ROWS];
+        illegal_wire_ops[assoc_idx] = 12.0;
+        for step in 1..4 {
+            illegal_wire_ops[step * STRIATUM_OPCODE_HEAD_ROWS + STRIATUM_OPCODE_NOP] = 12.0;
+        }
+        let mut illegal_wire_args = vec![-10.0f32; 4 * STRIATUM_ARG_HEAD_ROWS];
+        set_arg(
+            &mut illegal_wire_args,
+            0,
+            assoc_idx,
+            BrocaArgSlot::Src,
+            StriatumArgSource::StepOut(2),
+            50.0,
+        );
+        set_arg(
+            &mut illegal_wire_args,
+            0,
+            assoc_idx,
+            BrocaArgSlot::Dst,
+            StriatumArgSource::Recall(2),
+            12.0,
+        );
+        let stable_wrong_trace = StriatumTrace {
+            segments_used: 3,
+            termination: StriatumTerminationReason::ConvergedFixedPoint,
+            q_halt_prob: 0.92,
+            glial_tension: 1.0,
+            glial_zscore: 0.4,
+            fp_delta: 1e-5,
+            readout_max_fp_delta: 2e-5,
+            min_logit_margin: 0.10,
+            selective_confidence: 0.92 * sigmoid_f32(0.25 * 0.10),
+        };
+        let dec_illegal = decode_planfsm_mode_a(
+            &illegal_wire_ops,
+            &illegal_wire_args,
+            BrocaVerbProfile::ActAll,
+            initial_regs,
+            &spans,
+            "illegal forward step out",
+            stable_wrong_trace.clone(),
+        );
+        if let StriatumPlanOutcome::DirectPlan { ref ops, .. } = dec_illegal {
+            assert!(
+                !ops[0].args.to_string().contains("$STEP_OUT_2"),
+                "PlanFsm must block forward $STEP_OUT_2 wire even on a settled trace"
+            );
+        }
+        let dec_ambig = decode_planfsm_mode_a(
+            &ambig_ops,
+            &ambig_args,
+            BrocaVerbProfile::AskReadOnly,
+            initial_regs,
+            &spans,
+            "recall halt notes",
+            stable_wrong_trace,
+        );
+        assert!(matches!(
+            evaluate_terminal_mode_a_gate(&strict_cfg, dec_ambig.clone()),
+            StriatumPlanOutcome::EscalateFullBroca { .. }
+        ));
+        assert!(matches!(
+            evaluate_terminal_mode_a_gate(&StriatumConfig::default(), dec_ambig),
+            StriatumPlanOutcome::EscalateFullBroca { .. }
+        ));
+
+        // 3. Correct-but-not-yet-settled candidate (`BudgetExhausted`, `fp_delta = 0.42 >= 0.35`,
+        //    `q_halt_prob = 0.95`, `margin = 12.0` -> `C_0.25 = 0.905 >= 0.86`):
+        //    `StrictConverged` escalates, while `SelectiveBestEffort` commits the valid 4-step DAG.
+        let unsettled_correct_trace = StriatumTrace {
+            segments_used: 3,
+            termination: StriatumTerminationReason::BudgetExhausted,
+            q_halt_prob: 0.95,
+            glial_tension: 1.0,
+            glial_zscore: 0.7,
+            fp_delta: 0.42,
+            readout_max_fp_delta: 0.85,
+            min_logit_margin: 12.0,
+            selective_confidence: 0.95 * sigmoid_f32(0.25 * 12.0),
+        };
+        let dec_unsettled_correct = decode_planfsm_mode_a(
+            &op_logits,
+            &arg_logits,
+            BrocaVerbProfile::ActAll,
+            initial_regs,
+            &spans,
+            "start episode, save note, attach step, and link recall 2",
+            unsettled_correct_trace,
+        );
+        assert!(matches!(
+            evaluate_terminal_mode_a_gate(&strict_cfg, dec_unsettled_correct.clone()),
+            StriatumPlanOutcome::EscalateFullBroca { .. }
+        ));
+        assert!(matches!(
+            evaluate_terminal_mode_a_gate(&StriatumConfig::default(), dec_unsettled_correct),
+            StriatumPlanOutcome::DirectPlan { ref ops, .. } if ops.len() == 4
+        ));
     }
 }
