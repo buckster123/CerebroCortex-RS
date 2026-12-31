@@ -1,11 +1,11 @@
 {
-  "updated_at": "2026-12-30T01:45:00Z",
-  "brain_label": "FORGE Colony Workstation Brain",
-  "hardware_bench": "AMD Ryzen AI 5 340 (Zen 5 AVX512_VNNI + 10W XDNA 2 NPU) · Raspberry Pi 5 (4GB/8GB NEON SDOT) · 2× RTX 5090 & Colab T4 Foundry (D19–D22)",
+  "updated_at": "2026-12-31T01:05:00Z",
+  "brain_label": "FORGE Colony Workstation Brain (v1.4.0)",
+  "hardware_bench": "AMD Ryzen AI 5 340 (Zen 5 AVX512_VNNI + Radeon 840M UMA + 10W XDNA 2 NPU) · Raspberry Pi 5 (4GB/8GB NEON SDOT) · 100%-Rust cerebro-foundry & /dev/shm SpinalShm (D19–D25)",
   "headline": {
-    "crates": 6,
+    "crates": 9,
     "mcp_tools": 67,
-    "passing_tests": 428,
+    "passing_tests": 460,
     "nano_rss_mb": 23,
     "bge_q8_mib": 45.78,
     "stripped_mcp_mib": 13,
@@ -39,22 +39,30 @@
     "mts_spinor_kib": 518.9,
     "mts_spinor_us": 75.8,
     "mts_spinor_pi5_sdot_us": 216.6,
-    "mts_spinor_zero_reembed_regime_r1_pct": 90.83,
+    "mts_spinor_zero_reembed_regime_r1_pct": 93.33,
     "mts_spinor_overload_auroc": 1.0,
     "npu_10w_arm3_task_success_pct": 80.0,
     "npu_10w_arm3_dag3_exact_pct": 70.0,
-    "nano_fts5_longmemeval_r5_pct": 75.53
+    "nano_fts5_longmemeval_r5_pct": 75.53,
+    "rabitq_10k_r10": 0.996,
+    "rabitq_2k_us": 49.4,
+    "rabitq_10k_us": 180.2,
+    "hot_hazard_slab_us": 3.87,
+    "spinal_shm_ipc_us": 1.13,
+    "robotics_mpc_p50_ms": 2.3,
+    "robotics_overall_survival_pct": 70.0,
+    "robotics_trial1_btsp_ep2_survival_pct": 100.0
   },
   "latest_brain": {
-    "total_memories": 1577,
-    "total_links": 21449,
+    "total_memories": 1590,
+    "total_links": 21583,
     "by_type": {
       "affective": 3,
-      "episodic": 804,
-      "procedural": 248,
+      "episodic": 811,
+      "procedural": 249,
       "prospective": 206,
       "schematic": 12,
-      "semantic": 304
+      "semantic": 309
     },
     "jepa": {
       "model_key": "associative_v1",
@@ -79,19 +87,19 @@
     "topology": {
       "directed_3_cycles": 20,
       "enabled": true,
-      "euler_char": 179225,
+      "euler_char": 179177,
       "max_dim": 4,
-      "maximal_1_simplices": 2208,
-      "raw_structural_edges": 16955,
+      "maximal_1_simplices": 2252,
+      "raw_structural_edges": 17050,
       "simplex_counts": [
-        1577,
-        16882,
-        61065,
-        166091,
-        299556
+        1590,
+        16977,
+        61113,
+        166107,
+        299558
       ],
-      "structural_edges": 16882,
-      "unconed_cavities": 675
+      "structural_edges": 16977,
+      "unconed_cavities": 686
     },
     "platonic": {
       "bridges_loaded": [
@@ -228,6 +236,19 @@
       "spines": "13 / 0",
       "btsp_rpe": "23 / 0",
       "note": "18-page hardware-grounded paper (Exp A..E + Appendix D) & D22 v1.3.0 closure: Nano FTS5 75.53% (192.5 µs), live 10W XDNA 2 NPU 3-verb 80.0% overall / 70.0% 3-step DAG (0 unsafe), mts-spinor-v1.1 90.83% zero-reembed regime R@1 at 1.0000 AUROC on buckmazzta/cerebro-models v1.3.0"
+    },
+    {
+      "date": "2026-12-31",
+      "milestone": "Phases K–M Zero-C RaBitQ, Pure-Rust Foundry & Robotics (D23–D25, v1.4.0)",
+      "memories": 1590,
+      "links": 21583,
+      "jepa_steps": 64,
+      "batch_loss": 2.198,
+      "ema_loss": 2.21,
+      "surprise": "0.748 ± 0.064",
+      "spines": "13 / 0",
+      "btsp_rpe": "23 / 0",
+      "note": "sqlite-vec C evicted (RaBitQ 0.9960 R@10, 140 HotHazardSlab reflexes @ 3.87 µs); 100%-Rust cerebro-foundry (Muon 5.96e-7 Radeon 840M parity, mts-spinor-v1.2 93.33% R@1); live 200 Hz /dev/shm Exp F (2.30 ms p50, 70.0% survival, 10/10 Trial-1 dendritic BTSP @ 2.89 cm), 21-page paper v2 & buckmazzta/cerebro-models v1.4.0-d25-subcortical-robotics"
     }
   ]
 }
