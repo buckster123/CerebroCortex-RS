@@ -13,3 +13,4 @@ scripts/topo/.venv/
 scripts/topo/out/
 __pycache__/
 *.pyc
+/dist/

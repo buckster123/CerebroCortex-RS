@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CerebroCortex-RS — Pure-Rust Cognitive, Topological &amp; Omni-Modal Predictive Memory Substrate</title>
-  <meta name="description" content="Pure-Rust brain-analogous memory substrate for AI agents: 5-Column Platonic Stiefel Hub, zero-C++ Q8_0 SIMD/Vulkan/CUDA inference, ACT-R + FSRS forgetting math, Micro-JEPA, Layer-5 cortical plasticity, directed flag-complex topology, 8-phase Dream consolidation, and Lucida observatory.">
+  <title>CerebroCortex-RS v1.4 — Pure-Rust Cognitive, Topological, Spinor &amp; Sub-Cortical Robotics Memory Substrate</title>
+  <meta name="description" content="Pure-Rust brain-analogous memory &amp; embodied motor substrate for AI agents: Zero-C RaBitQ ANN (0.9960 R@10, 175.7 µs), 3.73 µs SpinalBus, self-hosted pure-Rust cerebro-foundry, 2.30 ms /dev/shm robotics organs (Pulvinar + Cerebellum-MeanFlow + Purkinje-WM + Trial-1 dendritic BTSP), 5-Column Platonic Stiefel Hub, Wernicke + Striatum-TRM + Broca Language Center, and Lucida observatory.">
   <style>
     :root {
       --ground: #070b12;
@@ -276,12 +276,12 @@
     <span class="tag">Pure-Rust Cognitive · Topological · Platonic Substrate</span>
   </div>
   <nav class="topnav">
-    <a href="#layers">6 Layers</a>
+    <a href="#layers">7 Layers</a>
     <a href="#telemetry">Foundry &amp; Telemetry</a>
     <a href="#dream">8-Phase Dream</a>
     <a href="#quickstart">Quick Start</a>
-    <a class="btn secondary" href="https://github.com/buckster123/CerebroCortex-RS/blob/main/paper/main.pdf">📄 18p Paper ↗</a>
-    <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 HF Models v1.3 ↗</a>
+    <a class="btn secondary" href="https://github.com/buckster123/CerebroCortex-RS/blob/main/paper/main.pdf">📄 21p Paper v2 ↗</a>
+    <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 HF Models v1.4 ↗</a>
     <a class="btn" href="https://github.com/buckster123/CerebroCortex-RS">GitHub Repo ↗</a>
   </nav>
 </header>
@@ -289,27 +289,29 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div>
-      <div class="eyebrow">5-Column Platonic Hub · Onboard Wernicke + Striatum-TRM + Broca · Spinor W8A8 SIMD · Topology</div>
-      <h1>Memories that rehearse, predict, dock across senses, and dream in one Rust binary.</h1>
+      <div class="eyebrow">v1.4.0 · Zero-C RaBitQ &amp; SpinalBus · Pure-Rust Foundry · 2.30 ms Sub-Cortical Robotics · Spinor W8A8</div>
+      <h1>Memories that rehearse, predict, dock across senses, and drive 200&nbsp;Hz reflexes in one Rust binary.</h1>
       <p class="lead">
-        Drop-in <strong>67-tool MCP</strong> &amp; <strong>3-verb SLM</strong> cognitive substrate backed by a single SQLite WAL file.
-        Closed-form <strong>Stiefel Procrustes</strong> bridges, onboard <code>Wernicke-1.5M + Striatum-TRM (2.09 ms) + Broca-32M</code> Language Center,
-        <code>75.8 µs/tick</code> Spinor somatic streaming, Layer-5 apical coincidence, and flag-complex topology — in a <strong>13&nbsp;MiB</strong> zero-C++ binary
-        (<strong>23&nbsp;MB</strong> idle Nano RSS, <strong>$0</strong> waking API cost).
+        Drop-in <strong>67-tool MCP</strong> &amp; <strong>3-verb SLM</strong> cognitive substrate backed by a single SQLite WAL file and zero-C
+        <code>RaBitQ + Separated Q8_0</code> ANN (<code>0.9960</code> R@10, <code>0</code> SQLite locks). Self-hosted pure-Rust <code>cerebro-foundry</code>
+        (<code>Muon + dual JVP</code>), onboard <code>Wernicke-1.5M + Striatum-TRM (2.09 ms) + Broca-32M</code>, and real-time <code>2.30 ms</code>
+        <code>/dev/shm</code> robotics organs (<code>Pulvinar + Cerebellum-MeanFlow + Purkinje-WM</code>, <strong>10/10</strong> zero-weight-update Trial-1 dendritic BTSP hazard avoidance)
+        — in a <strong>13&nbsp;MiB</strong> pure-Rust binary (<strong>23&nbsp;MB</strong> idle Nano RSS, <strong>$0</strong> waking API cost).
       </p>
       <div class="cta-row">
         <a class="btn" href="#quickstart">60-Second Quick Start</a>
-        <a class="btn secondary" href="https://github.com/buckster123/CerebroCortex-RS/blob/main/paper/main.pdf">📄 18-Page Empirical Paper</a>
-        <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 Model Suite v1.3 (MIT)</a>
+        <a class="btn secondary" href="https://github.com/buckster123/CerebroCortex-RS/blob/main/paper/main.pdf">📄 21-Page Empirical Paper (v2)</a>
+        <a class="btn secondary" href="https://huggingface.co/buckmazzta/cerebro-models">🤗 Model Suite v1.4 (MIT)</a>
         <button class="btn secondary" id="pulse-btn" type="button">⚡ Pulse L5 + Simplicial Recall</button>
       </div>
       <div class="pill-strip">
-        <span class="pill"><strong>6</strong> Rust Crates</span>
+        <span class="pill"><strong>9</strong> Rust Crates</span>
         <span class="pill"><strong>67/67</strong> MCP Tools</span>
-        <span class="pill"><strong>428</strong> Offline Tests</span>
+        <span class="pill"><strong>460</strong> Offline Tests</span>
+        <span class="pill"><strong>2.30 ms</strong> Robotics MPC (70% Surv)</span>
+        <span class="pill"><strong>10/10</strong> Trial-1 Dendritic BTSP</span>
+        <span class="pill"><strong>93.3%</strong> Pure-Rust Spinor v1.2</span>
         <span class="pill"><strong>2.09 ms</strong> Striatum-TRM v1.1 (98.1%)</span>
-        <span class="pill"><strong>75.8 µs</strong> Somatic Spinor v1.1</span>
-        <span class="pill"><strong>80.0%</strong> 10W NPU 3-Verb</span>
         <span class="pill"><strong>MIT</strong> Core License</span>
       </div>
     </div>
@@ -339,25 +341,51 @@
   <div class="wrap">
     <div class="sec-head">
       <div class="sec-kicker">Interactive Substrate Explorer</div>
-      <h2>Six Interlocking Biological, Geometric &amp; Spinor Layers</h2>
-      <p class="sec-sub">Every encoder, spinor TRM, FiD decoder, SVD solver, homology reducer, and predictor runs in 100% pure MIT/Apache-2.0 Rust over one SQLite file — zero ONNX Runtime, zero OpenSSL, zero BLAS/LAPACK, zero Python daemon.</p>
+      <h2>Seven Interlocking Biological, Geometric &amp; Embodied Layers</h2>
+      <p class="sec-sub">Every encoder, cone-axis RaBitQ index, pure-Rust Muon trainer, 1-step MeanFlow generator, spinor world model, FiD decoder, SVD solver, and homology reducer runs in 100% pure MIT/Apache-2.0 Rust — zero sqlite-vec C, zero ONNX Runtime, zero OpenSSL, zero Python training.</p>
     </div>
 
     <div class="tabs" role="tablist">
-      <button class="tab-btn" role="tab" aria-selected="true" data-tab="t-platonic">1 · 5-Column Platonic Hub (D19)</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-spinor">2 · Language Center &amp; Spinor-TRM (D20/D21)</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-infer">3 · Pure-Rust Inference SIMD/GPU (D18)</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-l5">4 · Layer-5 Cortical Plasticity (D16)</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-topo">5 · Simplicial &amp; Cavity Topology (D17)</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-jepa">6 · Micro-JEPA, ACT-R / FSRS &amp; Scope</button>
+      <button class="tab-btn" role="tab" aria-selected="true" data-tab="t-robotics">1 · Sub-Cortical Robotics &amp; Foundry (D23–D25)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-platonic">2 · 5-Column Platonic Hub (D19)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-spinor">3 · Language Center &amp; Spinor-TRM (D20–D22)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-infer">4 · Pure-Rust Inference SIMD/GPU (D18)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-l5">5 · Layer-5 Cortical Plasticity (D16)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-topo">6 · Simplicial &amp; Cavity Topology (D17)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="t-jepa">7 · Micro-JEPA, ACT-R / FSRS &amp; Scope</button>
     </div>
 
-    <div class="tab-panel active" id="t-platonic">
+    <div class="tab-panel active" id="t-robotics">
+      <div class="two-col">
+        <div>
+          <h3>Zero-C <code>RaBitQ</code>/<code>SpinalBus</code>, Pure-Rust Foundry &amp; <code>2.30 ms</code> Closed-Loop Robotics</h3>
+          <p style="color:var(--ink-2)">
+            Evicts <code>sqlite-vec</code> C and Python/PyTorch completely while closing a <code>200 Hz</code> MuJoCo embodied control loop over <code>1.13 µs</code> <code>/dev/shm</code> seqlock IPC:
+          </p>
+          <ul style="color:var(--ink-2); padding-left:18px">
+            <li><strong><code>cerebro-ann</code> &amp; <code>cerebro-spinal</code> (<code>D23</code>):</strong> Centered cone-axis <code>RaBitQ + Separated Q8_0</code> hits <strong>0.9960 Recall@10</strong> in <strong>49.4 µs</strong> (@2k) / <strong>180.2 µs</strong> (@10k) with <code>0</code> SQLite locks &amp; bitmask-fused multi-agent scope, paired with a <strong>3.87 µs</strong> L2 <code>HotHazardSlab</code>.</li>
+            <li><strong><code>cerebro-foundry</code> (<code>D24</code>):</strong> Isolated 100%-Rust trainer (tape-free VJP + dual <code>forward_jvp &le; 7.8e-5</code>, 5-step <code>Muon</code> at <code>5.96e-7</code> Radeon 840M <code>cubek-matmul</code> parity, <code>S3R-EC</code>); trains <code>mts-spinor-v1.2</code> to <strong>93.33%</strong> zero-reembed hub <code>R@1</code> (<code>+2.50 pp</code> vs PyTorch, <strong>1.0000 AUROC</strong>).</li>
+            <li><strong><code>Pulvinar</code> + <code>Cerebellum-MF</code> + <code>Purkinje-WM</code> (<code>D25</code>):</strong> <code>32×32</code> visor slots (<code>420.7 µs</code>) + <code>NFE=1</code> <code>K=8</code> MeanFlow proposals (<code>614.0 µs</code>) + L1D-tiled <code>[128, 384]</code> spinor foresight (<code>1.81 ms</code>) lift MuJoCo <code>bdx-blue-01</code> survival to <strong>70.0%</strong> (vs <strong>27.5%</strong> reactive PD, <strong>4.67×</strong> shove survival, <strong>0 ms</strong> stall unload) and hit <strong>10/10 (100%) Trial-1 zero-weight-update hazard avoidance</strong> <strong>2.89 cm</strong> before contact via a 16-tick dendritic BTSP eligibility ring.</li>
+          </ul>
+        </div>
+        <pre><code>// crates/cerebro/src/robotics.rs — 2.30 ms p50 Sub-Cortical Tick (0 allocs)
+Pulvinar-Slots (3.38 MiB W8A8, async 50 Hz) : 420.7 µs · 8 x (S^2)^128 slots
+Cerebellum-MF  (5.46 MiB Q8_0, NFE=1 K=8)   : 614.0 µs · e_0 = 0 + antithetic
+Purkinje-WM    (2.08 MiB W8A8, [128, 384])  :  1.81 ms · 6.9x L1D M_TILE=32
+HotHazardSlab  (512 x 384 Q8_0 reflex)      :  3.87 µs · /dev/shm IPC 1.13 µs
+
+// Exp F (120 held-out 200 Hz episodes + 10 paired Trial-1 BTSP trials):
+Survival : 70.0% (Cerebro v1.4) vs 50.0% (Open-Loop) vs 27.5% (Reactive PD)
+BTSP Ep2 : 10/10 pre-contact HAZARD_VETO @ 2.89 cm (cos=0.9958, 0 grad steps)</code></pre>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="t-platonic">
       <div class="two-col">
         <div>
           <h3>Omni-Modal Stiefel Procrustes + Sinkhorn OT Hub</h3>
           <p style="color:var(--ink-2)">
-            Five cortical columns dock isothermally into a single shared <code>sqlite-vec</code> cosine hub via closed-form
+            Five cortical columns dock isothermally into a single shared lock-free <code>memories_ann</code> (<code>RaBitQ + Separated Q8_0</code>) cosine hub via closed-form
             tall <code>f64</code> One-Sided Jacobi Thin SVD (<code>QᵀQ = I_d</code>, <code>‖QᵀQ - I‖_F &lt; 10⁻⁶</code>) and 25-step log-domain Sinkhorn OT:
           </p>
           <ul style="color:var(--ink-2); padding-left:18px">
@@ -639,10 +667,22 @@ WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
             <td><code>(S²)¹²⁸</code> Glial beat <code>RMSNorm</code> <strong>+11.09%</strong> (<code>-0.12%</code> ΔQ8); <code>1.99 ms</code> prose bailout; <code>100%</code> <code>&lt;ABSTAIN&gt;</code></td>
           </tr>
           <tr>
-            <td><strong>Streaming Somatic Spinor (<code>mts-spinor-v1</code>, <code>D21</code>)</strong></td>
-            <td>Ryzen Zen 5 ($0) · MuJoCo <code>bdx-blue-01</code> &amp; 5× shock</td>
-            <td class="mono"><strong>75.8 µs/tick · cos = 0.9891</strong></td>
-            <td><code>518.9 KiB</code> <code>Q8_0</code> + <code>54 KiB</code> Householder state; <code>13.2 kHz</code> <code>AVX512_VNNI</code>; <code>z_glial = 52.21</code> shock BTSP</td>
+            <td><strong>Streaming Somatic Spinor (<code>mts-spinor-v1.2</code>, <code>D21</code>/<code>D24</code>)</strong></td>
+            <td>Pure-Rust <code>cerebro-foundry</code> ($0) · 120-ep MuJoCo <code>bdx-blue-01</code></td>
+            <td class="mono"><strong>93.33% R@1 · 1.0000 AUROC</strong></td>
+            <td><code>519.0 KiB</code> <code>W8A8</code> + <code>54 KiB</code> state; <code>75.8 µs/tick</code> Zen 5 / <code>216.6 µs</code> Pi 5; beats PyTorch <code>v1.1</code> (<code>90.83%</code>) with <code>0</code> Python</td>
+          </tr>
+          <tr>
+            <td><strong>Zero-C <code>RaBitQ</code> ANN &amp; <code>SpinalBus</code> (<code>D23</code>)</strong></td>
+            <td>Zen 5 <code>AVX512_VNNI</code> · 10k narrow-cone &amp; 1,590-row brain</td>
+            <td class="mono"><strong>0.9960 R@10 · 3.87 µs reflex</strong></td>
+            <td><code>49.4 µs</code> @2k / <code>180.2 µs</code> @10k (<code>0</code> allocs, <code>0</code> SQLite locks); <code>133 ms</code> cold <code>vec0</code> eviction; <code>1.13 µs</code> <code>/dev/shm</code> seqlock</td>
+          </tr>
+          <tr>
+            <td><strong>Closed-Loop Robotics &amp; Dendritic BTSP (<code>Exp F</code>, <code>D25</code>)</strong></td>
+            <td>200 Hz MuJoCo 4.2 + OpenGL <code>visor_cam</code> · <code>10.92 MiB</code> organs</td>
+            <td class="mono"><strong>70.0% surv · 10/10 BTSP Ep2</strong></td>
+            <td><code>2.30 ms</code> p50 tick; <strong>4.67×</strong> shove survival vs open-loop (<strong>27.5%</strong> reactive PD); <strong>0 ms</strong> stall unload (<code>-63.9%</code> ΔT); <strong>2.89 cm</strong> pre-contact veto (<code>0</code> weight updates)</td>
           </tr>
         </tbody>
       </table>
@@ -721,14 +761,25 @@ WHERE agent_id = ?1 AND deleted_at IS NULL</code></pre>
           </tr>
           <tr>
             <td class="mono">2026-12-29</td>
-            <td><strong>Phase J 18p Empirical Paper &amp; v1.3.0 Closure (D22)</strong></td>
+            <td>Phase J 18p Empirical Paper &amp; v1.3.0 Closure (D22)</td>
             <td class="mono">1,580 / 21,470</td>
-            <td class="mono"><strong>64</strong></td>
+            <td class="mono">64</td>
             <td class="mono">2.198 / 2.210</td>
             <td class="mono">0.748 ± 0.064</td>
             <td class="mono">13 / 0</td>
             <td class="mono">23 / 0</td>
             <td>5-suite physical-hardware paper (Zen 5 + 10W XDNA 2 NPU + Pi 5 4GB/8GB NEON SDOT 0.000000 INT32 drift + T4 12k 33.40 dB SNR + 200 Hz MuJoCo) + D22 v1.3.0 closure: Nano FTS5 75.53% (192.5 µs), NPU 3-verb 80.0% overall / 70.0% 3-step DAG (0 unsafe), mts-spinor-v1.1 90.83% zero-reembed regime R@1 at 1.0000 AUROC on buckmazzta/cerebro-models v1.3.0</td>
+          </tr>
+          <tr>
+            <td class="mono">2026-12-31</td>
+            <td><strong>Phases K–M Zero-C RaBitQ, Pure-Rust Foundry &amp; Robotics (D23–D25, v1.4.0)</strong></td>
+            <td class="mono">1,590 / 21,583</td>
+            <td class="mono"><strong>64</strong></td>
+            <td class="mono">2.198 / 2.210</td>
+            <td class="mono">0.748 ± 0.064</td>
+            <td class="mono">13 / 0</td>
+            <td class="mono">23 / 0</td>
+            <td>sqlite-vec C evicted (RaBitQ 0.9960 R@10, 140 HotHazardSlab reflexes @ 3.87 µs); 100%-Rust cerebro-foundry (Muon 5.96e-7 Radeon 840M parity, mts-spinor-v1.2 93.33% R@1); live 200 Hz /dev/shm Exp F (2.30 ms p50, 70.0% survival, 10/10 Trial-1 dendritic BTSP @ 2.89 cm), 21-page paper v2 &amp; buckmazzta/cerebro-models v1.4.0-d25-subcortical-robotics</td>
           </tr>
         </tbody>
       </table>
