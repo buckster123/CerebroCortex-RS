@@ -33,7 +33,7 @@ crates/
 ui-web/             # Lucida 5-lens web observatory + `"Ask Cortex"` streaming console drawer (vanilla Canvas2D/JS/CSS)
 ui-slint/           # `cerebro-ui` — native Slint mirror of Lucida (Atlas + Thought + Dashboard)
 site/               # GitHub Pages Lucida showcase (`index.html` + `telemetry.json`)
-paper/              # 18-page hardware-grounded LaTeX manuscript (`main.pdf`) & provenance `results/*.json`
+paper/              # 21-page hardware-grounded LaTeX manuscript (`main.pdf`, v2) & provenance `results/*.json`
 docs/CHARTER.md     # Binding decisions D1-D25, scope fence, license & storage locks
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching any subsystem
 ARCHITECTURE.md     # Cognitive model, storage schema, engine pipeline, 8-phase dream & language-center reference
@@ -106,7 +106,7 @@ All Cerebro calls for this repo use **`agent_id="FORGE"`**:
 |---|---|
 | [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D25`, license boundary, scope fence** |
 | [`docs/klm/`](docs/klm/) | **RFC-KLM-00..03 `RaBitQ` ANN, `SpinalBus`, `cerebro-foundry` & Robotics (`D23`–`D25`)** |
-| [`paper/main.pdf`](paper/main.pdf) | **18-page empirical paper (`Exp A..E`) & `results/exp_f_d25_closed_loop_robotics.json` (`D22`, `D25`)** |
+| [`paper/main.pdf`](paper/main.pdf) | **21-page empirical paper (`Exp A..F`, v2) & `results/exp_f_d25_closed_loop_robotics.json` (`D22`–`D25`)** |
 | [`docs/spinor-trm/GROUNDING_CONTRACT.md`](docs/spinor-trm/GROUNDING_CONTRACT.md) | **Opt-in `D21`/`D22` Spinor-Cybernetics & `striatum-trm-v1.1` contract** |
 | [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | **Cognitive math, SQLite schema, 9 engines, Dream & 67-tool / SLM contract** |
