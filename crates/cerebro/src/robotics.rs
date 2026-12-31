@@ -122,7 +122,15 @@ mod imp {
     };
 
     use super::{SpinalMpcConfig, SpinalMpcRunReport};
-    use crate::{infer_hub::model_cache_root, jepa::StiefelBridge, CerebroCortex};
+    use crate::{
+        infer_hub::{
+            discover_local_robotics_v1_4_organ, discover_local_stiefel_bridge, model_cache_root,
+            resolve_or_fetch_robotics_v1_4_organ, CEREBELLUM_MF_Q8_FILE, MTS_SPINOR_V1_2_Q8_FILE,
+            PULVINAR_SLOTS_Q8_FILE, PURKINJE_WM_Q8_FILE,
+        },
+        jepa::StiefelBridge,
+        CerebroCortex,
+    };
 
     const ELIGIBILITY_RING_CAP: usize = 16;
     const PULVINAR_CANVAS_LEN: usize = PULVINAR_SLOTS * PULVINAR_DIM; // 3072
@@ -373,7 +381,12 @@ mod imp {
 
     impl SubcorticalRoboticsEngine {
         pub fn load(cfg: &SpinalMpcConfig, initial_goal_384: [f32; PURKINJE_DIM]) -> Result<Self> {
-            let pulvinar = match cfg.pulvinar_path.as_ref().filter(|p| p.is_file()) {
+            let pulv_path = discover_local_robotics_v1_4_organ(
+                cfg.pulvinar_path.as_deref(),
+                "CEREBRO_PULVINAR_PATH",
+                PULVINAR_SLOTS_Q8_FILE,
+            )?;
+            let pulvinar = match pulv_path.as_ref().filter(|p| p.is_file()) {
                 Some(p) => {
                     let w = MmapWeights::open(p)
                         .with_context(|| format!("opening Pulvinar {}", p.display()))?;
@@ -383,7 +396,12 @@ mod imp {
                 None => PulvinarSlots::deterministic_default(PulvinarConfig::default())?,
             };
 
-            let cerebellum = match cfg.cerebellum_path.as_ref().filter(|p| p.is_file()) {
+            let cereb_path = discover_local_robotics_v1_4_organ(
+                cfg.cerebellum_path.as_deref(),
+                "CEREBRO_CEREBELLUM_MF_PATH",
+                CEREBELLUM_MF_Q8_FILE,
+            )?;
+            let cerebellum = match cereb_path.as_ref().filter(|p| p.is_file()) {
                 Some(p) => {
                     let w = MmapWeights::open(p)
                         .with_context(|| format!("opening Cerebellum-MF {}", p.display()))?;
@@ -393,7 +411,12 @@ mod imp {
                 None => CerebellumMeanFlow::deterministic_default(CerebellumConfig::default())?,
             };
 
-            let purkinje = match cfg.purkinje_path.as_ref().filter(|p| p.is_file()) {
+            let purk_path = discover_local_robotics_v1_4_organ(
+                cfg.purkinje_path.as_deref(),
+                "CEREBRO_PURKINJE_WM_PATH",
+                PURKINJE_WM_Q8_FILE,
+            )?;
+            let purkinje = match purk_path.as_ref().filter(|p| p.is_file()) {
                 Some(p) => {
                     let w = MmapWeights::open(p)
                         .with_context(|| format!("opening Purkinje-WM {}", p.display()))?;
@@ -418,7 +441,16 @@ mod imp {
             let mts_path = cfg
                 .mts_spinor_path
                 .clone()
-                .or_else(|| default_mts.is_file().then_some(default_mts));
+                .or_else(|| default_mts.is_file().then_some(default_mts))
+                .or_else(|| {
+                    discover_local_robotics_v1_4_organ(
+                        None,
+                        "CEREBRO_MTS_SPINOR_PATH",
+                        MTS_SPINOR_V1_2_Q8_FILE,
+                    )
+                    .ok()
+                    .flatten()
+                });
             let mts_spinor = match mts_path.as_ref().filter(|p| p.is_file()) {
                 Some(p) => {
                     let w = MmapWeights::open(p)
@@ -429,13 +461,10 @@ mod imp {
                 None => MtsSpinorEncoder::deterministic_default(MtsSpinorConfig::default())?,
             };
 
-            let default_bridge = model_cache_root()
-                .join("stiefel-bridges")
-                .join("Q_soma_jepa_256_to_bge_small_384.cjep");
-            let bridge_path = cfg
-                .soma_bridge_path
-                .clone()
-                .or_else(|| default_bridge.is_file().then_some(default_bridge));
+            let bridge_path = discover_local_stiefel_bridge(
+                cfg.soma_bridge_path.as_deref(),
+                "Q_soma_jepa_256_to_bge_small_384.cjep",
+            );
             let soma_bridge = match bridge_path.as_ref().filter(|p| p.is_file()) {
                 Some(p) => {
                     let bytes = std::fs::read(p)
@@ -727,7 +756,32 @@ mod imp {
         cortex.spinal.publish_goal(&initial_goal, 1.0);
 
         let initial_hazards = cortex.spinal.hot_slab().hazard_count();
-        let mut engine = SubcorticalRoboticsEngine::load(cfg, initial_goal)?;
+        let mut resolved_cfg = cfg.clone();
+        if resolved_cfg.pulvinar_path.is_none() {
+            resolved_cfg.pulvinar_path = resolve_or_fetch_robotics_v1_4_organ(
+                None,
+                "CEREBRO_PULVINAR_PATH",
+                PULVINAR_SLOTS_Q8_FILE,
+            )
+            .await?;
+        }
+        if resolved_cfg.cerebellum_path.is_none() {
+            resolved_cfg.cerebellum_path = resolve_or_fetch_robotics_v1_4_organ(
+                None,
+                "CEREBRO_CEREBELLUM_MF_PATH",
+                CEREBELLUM_MF_Q8_FILE,
+            )
+            .await?;
+        }
+        if resolved_cfg.purkinje_path.is_none() {
+            resolved_cfg.purkinje_path = resolve_or_fetch_robotics_v1_4_organ(
+                None,
+                "CEREBRO_PURKINJE_WM_PATH",
+                PURKINJE_WM_Q8_FILE,
+            )
+            .await?;
+        }
+        let mut engine = SubcorticalRoboticsEngine::load(&resolved_cfg, initial_goal)?;
 
         // Prime initial `Pulvinar` worker on its dedicated 50 Hz sensory thread (`TripleBuffer`)
         let pulv_clone = engine.pulvinar.clone();

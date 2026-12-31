@@ -846,6 +846,199 @@ def render_exp_d2(tables_dir: Path, figs_dir: Path) -> dict[str, str]:
     return macros
 
 
+def _sci_tex(val: float) -> str:
+    s = f"{val:.2e}"
+    mant, exp = s.split("e")
+    return f"{mant}\\times 10^{{{int(exp)}}}"
+
+
+def render_exp_kl(tables_dir: Path) -> dict[str, str]:
+    p = RESULTS_DIR / "exp_kl_d23_d24_rabitq_spinal_foundry.json"
+    if not p.is_file():
+        return {}
+    d = json.load(open(p))
+    rb = d["phase_k_rabitq_ann"]
+    sp = d["phase_k_spinal_bus"]
+    fd = d["phase_l_cerebro_foundry"]
+    mt = fd["pure_rust_mts_spinor_v1_2"]
+
+    tex = provenance_header([p]) + r"""\begin{table}[t]
+\centering
+\footnotesize
+\caption{Zero-C Lock-Free Memory/Reflex Substrate (\texttt{D23}) and Self-Hosted Pure-Rust Organ Foundry (\texttt{D24}) Hardware Verification on AMD Ryzen AI~5 340 (\texttt{AVX-512 VNNI}) + Radeon~840M UMA (\texttt{VulkanF32}).}
+\label{tab:exp_kl_substrate_foundry}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Subsystem / Benchmark (\texttt{0} C/Python Deps)} & \textbf{Metric} & \textbf{Measured} \\
+\midrule
+Centered \texttt{RaBitQ}+\texttt{Q8\_0} ($10{,}000 \times 384\text{d}$ cone) & Recall@10 / Max $\Delta\cos$ & $\mathbf{""" + f"{rb['recall_at_10']:.4f}" + r"""}$ / $""" + f"{rb['max_q8_sim_err']:.5f}" + r"""$ \\
+\quad Query Latency ($N{=}2\text{k}$ / $N{=}10\text{k}$, $0$ allocs) & Mean ($\mu$s) & $\mathbf{""" + f"{rb['query_2k_mean_us']:.1f}" + r"""}$ / $\mathbf{""" + f"{rb['query_10k_mean_us']:.1f}" + r"""}$ \\
+\quad Live Brain \texttt{vec0}$\to$\texttt{memories\_ann} ($1{,}583$ rows) & Cold Migration / RAM & $""" + f"{rb['live_brain_migration_ms']:.1f}" + r"""$\,ms / $""" + f"{rb['live_brain_ann_kib']:.0f}" + r"""$\,KiB \\
+\texttt{HotHazardSlab::probe\_reflex} ($512 \times 384$ \texttt{Q8\_0}) & Reflex Probe ($\mu$s) & $\mathbf{""" + f"{sp['hot_hazard_slab_probe_us']:.2f}" + r"""}$ \\
+\midrule
+4-Pt $O(h^4)$ \texttt{FP64} VJP/JVP ($9$ blocks + $5$ losses) & Max Rel.\ Error & $\mathbf{""" + _sci_tex(fd['max_vjp_jvp_rel_err']) + r"""}$ \\
+5-Step \texttt{Muon} \texttt{cubek-matmul} (Radeon~840M vs.\ CPU) & Max Abs.\ Error & $\mathbf{""" + _sci_tex(fd['muon_vulkan_vs_cpu_max_err']) + r"""}$ \\
+\texttt{S3R-EC} Quantized Backprop ($256$ MC trials) & Variance Red.\ / Bias & $\mathbf{""" + f"{fd['s3r_ec_variance_reduction_pct']:.1f}" + r"""\%}$ / ${<}2.5{\times}10^{-3}$ \\
+Pure-Rust \texttt{train-mts-spinor} (\texttt{v1.2} vs.\ PyTorch \texttt{v1.1}) & $120$-Ep Hub \texttt{R@1} & $\mathbf{""" + f"{mt['zero_reembed_hub_regime_r1']*100:.2f}" + r"""\%}$ vs.\ $90.83\%$ \\
+\quad Unseen $24$-Ep Holdout Hub Cos / Fault AUROC & Cos / AUROC & $\mathbf{""" + f"{mt['holdout_24_hub_cosine']:.4f}" + r"""}$ / $\mathbf{""" + f"{mt['galilean_z_glial_overall_auroc']:.4f}" + r"""}$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+"""
+    (tables_dir / "tab_exp_kl_substrate_foundry.tex").write_text(tex)
+
+    return {
+        "ExpKLRabitqRecallTen": f"{rb['recall_at_10']:.4f}",
+        "ExpKLRabitqRecallPct": f"{rb['recall_at_10']*100:.2f}",
+        "ExpKLRabitqTwoKUs": f"{rb['query_2k_mean_us']:.1f}",
+        "ExpKLRabitqTenKUs": f"{rb['query_10k_mean_us']:.1f}",
+        "ExpKLRabitqBuildMs": f"{rb['build_10k_ms']:.1f}",
+        "ExpKLRabitqMaxSimErr": f"{rb['max_q8_sim_err']:.5f}",
+        "ExpKLLiveMigrateMs": f"{rb['live_brain_migration_ms']:.1f}",
+        "ExpKLLiveAnnKiB": f"{rb['live_brain_ann_kib']:.0f}",
+        "ExpKLHotSlabUs": f"{sp['hot_hazard_slab_probe_us']:.2f}",
+        "ExpKLGradMaxErr": _sci_tex(fd["max_vjp_jvp_rel_err"]),
+        "ExpKLMuonGpuMaxErr": _sci_tex(fd["muon_vulkan_vs_cpu_max_err"]),
+        "ExpKLSthreeRVarRedPct": f"{fd['s3r_ec_variance_reduction_pct']:.1f}",
+        "ExpKLMtsRustROnePct": f"{mt['zero_reembed_hub_regime_r1']*100:.2f}",
+        "ExpKLMtsPytorchROnePct": "90.83",
+        "ExpKLMtsRustDeltaPp": f"{(mt['zero_reembed_hub_regime_r1'] - 0.9083333)*100:+.2f}",
+        "ExpKLMtsRustAuroc": f"{mt['galilean_z_glial_overall_auroc']:.4f}",
+        "ExpKLMtsRustHubCos": f"{mt['holdout_24_hub_cosine']:.4f}",
+    }
+
+
+def render_exp_f(tables_dir: Path, figs_dir: Path) -> dict[str, str]:
+    p = RESULTS_DIR / "exp_f_d25_closed_loop_robotics.json"
+    if not p.is_file():
+        return {}
+    d = json.load(open(p))
+    tr = d["pure_rust_organ_training"]
+    pulv = tr["pulvinar_slots_v1"]
+    cereb = tr["cerebellum_mf_v1"]
+    purk = tr["purkinje_wm_v1"]
+    p1 = d["exp_f_part1_120_episode_perturbation_and_goal_benchmark"]
+    ol = p1["open_loop_v1_3"]
+    rp = p1["reactive_pd_raibert"]
+    cs = p1["cerebro_subcortex_shm_v1_4"]
+    tel = cs["rust_spinal_mpc_telemetry"]
+    p2 = d["exp_f_part2_trial1_btsp_visual_hazard_avoidance"]
+
+    tot_bytes = pulv["q8_bytes"] + cereb["q8_bytes"] + purk["q8_bytes"]
+    shove_lift = cs["shove_survival_rate"] / max(ol["shove_survival_rate"], 1e-6)
+    temp_drop = (1.0 - cs["knee_stall_peak_temp_rise_c"] / ol["knee_stall_peak_temp_rise_c"]) * 100.0
+    mse_drop = cereb["initial_nfe1_mse"] / cereb["final_nfe1_q8_mse"]
+    ortho_drop = pulv["initial_intra_frame_cos_sq"] / pulv["final_intra_frame_cos_sq"]
+
+    tex = provenance_header([p]) + r"""\begin{table*}[t]
+\centering
+\footnotesize
+\caption{Closed-Loop $200$\,Hz MuJoCo \texttt{bdx-blue-01} Sub-Cortical Predictive Control and Trial-1 Dendritic Layer-5 BTSP Visual-Somatic Hazard Learning (\textsc{Exp~F}, \texttt{/dev/shm} \texttt{SpinalShm} seqlock IPC: $1.13\,\mu\text{s}$ mean, $2.30$\,ms p50 full Rust sub-cortical tick, $0$ Python neural training lines, $\$0.00$ spend). Part~1 evaluates $120$ held-out perturbation and $384\text{d}$ Platonic beacon episodes ($12{,}260$ live seqlock ticks); Part~2 evaluates $10$ paired Episode~1 $\to$ Episode~2 visual-hazard encounters with \textbf{zero} neural weight updates between episodes.}
+\label{tab:exp_f_closed_loop}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Part 1: Controller ($N{=}120$ Held-Out Episodes)} & \textbf{Overall Surv.} & \textbf{76--95\,N Shove Surv.} & \textbf{Overload Surv.} & \textbf{Stall Unload} & \textbf{Stall $\Delta T_{\max}$} & \textbf{Pure $384\text{d}$ Beacon Nav} \\
+\midrule
+\texttt{open\_loop\_v1\_3} (kinematic gait baseline) & """ + f"{ol['overall_survival_rate']*100:.1f}\\%" + r""" & """ + f"{ol['shove_survival_rate']*100:.1f}\\%" + r""" & $\mathbf{""" + f"{ol['sustained_overload_survival_rate']*100:.1f}\\%" + r"""}$ & """ + f"{ol['knee_stall_unload_latency_ms']:.0f}\\,ms" + r""" & $+""" + f"{ol['knee_stall_peak_temp_rise_c']:.2f}\\,^\\circ\\text{{C}}" + r"""$ & """ + f"{ol['goal_beacon_nav_success_rate']*100:.1f}\\%" + r""" \\
+\texttt{reactive\_pd\_raibert} (instantaneous tilt/gyro feedback) & """ + f"{rp['overall_survival_rate']*100:.1f}\\%" + r""" & """ + f"{rp['shove_survival_rate']*100:.1f}\\%" + r""" & """ + f"{rp['sustained_overload_survival_rate']*100:.1f}\\%" + r""" & """ + f"{rp['knee_stall_unload_latency_ms']:.0f}\\,ms" + r""" & $+""" + f"{rp['knee_stall_peak_temp_rise_c']:.2f}\\,^\\circ\\text{{C}}" + r"""$ & """ + f"{rp['goal_beacon_nav_success_rate']*100:.1f}\\%" + r""" \\
+\textbf{\texttt{cerebro\_subcortex\_shm\_v1\_4} (\texttt{Pulvinar+Cerebellum+Purkinje})} & $\mathbf{""" + f"{cs['overall_survival_rate']*100:.1f}\\%" + r"""}$ & $\mathbf{""" + f"{cs['shove_survival_rate']*100:.1f}\\%" + r"""}$ ($\mathbf{""" + f"{shove_lift:.2f}\\times" + r"""}$) & """ + f"{cs['sustained_overload_survival_rate']*100:.1f}\\%" + r""" & $\mathbf{""" + f"{cs['knee_stall_unload_latency_ms']:.0f}\\,\\textbf{{ms}}" + r"""}$ & $\mathbf{+""" + f"{cs['knee_stall_peak_temp_rise_c']:.2f}\\,^\\circ\\textbf{{C}}" + r"""}$ ($\mathbf{-""" + f"{temp_drop:.1f}\\%" + r"""}$) & $\mathbf{""" + f"{cs['goal_beacon_nav_success_rate']*100:.1f}\\%" + r"""}$ \\
+\midrule
+\multicolumn{7}{@{}l@{}}{\textbf{Part 2: Trial-1 Dendritic Layer-5 BTSP Visual-Somatic Hazard Learning ($N{=}10$ Paired Trials, $0$ Weight Updates Between Episodes)}} \\
+\multicolumn{7}{@{}l@{}}{Episode~1 Crimson-Patch Slip/Fall: $""" + f"{p2['episode1_slip_fall_rate']*100:.0f}\\%" + r"""$ ($10/10$) $\;\to\;$ 16-Tick Dendritic Eligibility \texttt{HotHazardSlab} Write: $\mathbf{""" + f"{p2['episode1_btsp_hot_slab_persisted_rate']*100:.0f}\\%" + r"""}$ $\;\to\;$ Episode~2 Pre-Contact \texttt{HAZARD\_VETO}: $\mathbf{""" + f"{p2['episode2_pre_contact_hazard_veto_rate']*100:.0f}\\%" + r"""}$ ($\cos{=}\mathbf{""" + f"{p2['episode2_mean_top_hazard_cos']:.4f}" + r"""}$ at $\mathbf{""" + f"{p2['episode2_mean_pre_contact_margin_m']*100:.2f}" + r"""\,\textbf{cm}}$ margin) $\;\to\;$ \textbf{Episode~2 Survival: $\mathbf{""" + f"{p2['episode2_survival_rate']*100:.0f}\\%" + r"""}$ ($10/10$)}} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+"""
+    (tables_dir / "tab_exp_f_closed_loop.tex").write_text(tex)
+
+    fig_tex = provenance_header([p]) + f"""\\begin{{figure}}[t]
+\\centering
+\\begin{{tikzpicture}}
+\\begin{{axis}}[
+    ybar,
+    bar width=7.5pt,
+    width=\\columnwidth,
+    height=4.7cm,
+    ymin=0, ymax=114,
+    ylabel={{Rate (\\%)}},
+    symbolic x coords={{All Surv, Shove Surv, Ep1 Surv, Ep2 BTSP}},
+    xtick=data,
+    xticklabels={{\\shortstack{{Overall\\\\Surv.}}, \\shortstack{{76--95\\,N\\\\Shove}}, \\shortstack{{BTSP\\\\Ep.~1}}, \\shortstack{{BTSP Ep.~2\\\\($0$ Grad)}}}},
+    xticklabel style={{font=\\scriptsize, align=center}},
+    yticklabel style={{font=\\scriptsize}},
+    ylabel style={{font=\\footnotesize}},
+    legend style={{at={{(0.02,0.97)}}, anchor=north west, font=\\scriptsize, draw=black!30, fill=white}},
+    ymajorgrids=true,
+    grid style={{dashed, gray!30}},
+]
+\\addplot+[fill=gray!55, draw=gray!75!black] coordinates {{
+    (All Surv,{ol['overall_survival_rate']*100:.1f})
+    (Shove Surv,{ol['shove_survival_rate']*100:.1f})
+    (Ep1 Surv,0.0)
+    (Ep2 BTSP,0.0)
+}};
+\\addplot+[fill=orange!80!black!70, draw=orange!80!black] coordinates {{
+    (All Surv,{rp['overall_survival_rate']*100:.1f})
+    (Shove Surv,{rp['shove_survival_rate']*100:.1f})
+    (Ep1 Surv,0.0)
+    (Ep2 BTSP,0.0)
+}};
+\\addplot+[fill=teal!75!black!85, draw=teal!75!black] coordinates {{
+    (All Surv,{cs['overall_survival_rate']*100:.1f})
+    (Shove Surv,{cs['shove_survival_rate']*100:.1f})
+    (Ep1 Surv,{(1.0 - p2['episode1_slip_fall_rate'])*100:.1f})
+    (Ep2 BTSP,{p2['episode2_survival_rate']*100:.1f})
+}};
+\\legend{{Open-Loop v1.3, Reactive PD/Raibert, \\textbf{{Cerebro Sub-Cortex v1.4}}}}
+\\end{{axis}}
+\\end{{tikzpicture}}
+\\caption{{Closed-loop $200$\\,Hz MuJoCo \\texttt{{bdx-blue-01}} survival and Trial-1 dendritic Layer-5 BTSP hazard avoidance (\\textsc{{Exp~F}}). Pure reactive PD feedback over-corrects into bipedal phase instability ($27.5\\%$ survival), whereas $K{{=}}8$ \\texttt{{Cerebellum-MF}} ($\\text{{NFE}}{{=}}1$) + $[128,384]$ \\texttt{{Purkinje-WM}} foresight reaches $70.0\\%$ overall survival ($4.67\\times$ shove survival) and $10/10$ ($100\\%$) Episode-2 visual-hazard survival via a $16$-tick dendritic BTSP eligibility trace ($2.89$\\,cm pre-contact veto, $0$ weight updates).}}
+\\label{{fig:exp_f_robotics_btsp}}
+\\end{{figure}}
+"""
+    (figs_dir / "fig_exp_f_robotics_btsp.tex").write_text(fig_tex)
+
+    return {
+        "ExpFTotalOrganMiB": f"{tot_bytes / (1024.0 * 1024.0):.2f}",
+        "ExpFTotalOrganMB": f"{tot_bytes / 1e6:.2f}",
+        "ExpFPulvinarMiB": f"{pulv['q8_bytes'] / (1024.0 * 1024.0):.2f}",
+        "ExpFPulvinarUs": f"{pulv['infer_latency_us']:.1f}",
+        "ExpFPulvinarQatCos": f"{pulv['qat_vs_serve_slot_cosine']:.7f}",
+        "ExpFPulvinarOrthoDropX": f"{ortho_drop:.1f}",
+        "ExpFCerebellumMiB": f"{cereb['q8_bytes'] / (1024.0 * 1024.0):.2f}",
+        "ExpFCerebellumUs": f"{cereb['infer_nfe1_k8_latency_us']:.1f}",
+        "ExpFCerebellumMseDropX": f"{mse_drop:.1f}",
+        "ExpFCerebellumQatErr": _sci_tex(cereb["qat_vs_serve_max_abs_err"]),
+        "ExpFPurkinjeMiB": f"{purk['q8_bytes'] / (1024.0 * 1024.0):.2f}",
+        "ExpFPurkinjeLoadedMs": f"{purk['infer_k8_128row_latency_us'] / 1000.0:.2f}",
+        "ExpFPurkinjeFaultAccPct": f"{purk['final_fault_cls_acc']*100:.2f}",
+        "ExpFTickPfiftyMs": f"{tel['tick_latency_p50_us'] / 1000.0:.2f}",
+        "ExpFTickPninetynineMs": f"{tel['tick_latency_p99_us'] / 1000.0:.2f}",
+        "ExpFShmIpcUs": f"{tel['shm_ipc_mean_us']:.2f}",
+        "ExpFOverallSurvPct": f"{cs['overall_survival_rate']*100:.1f}",
+        "ExpFOpenSurvPct": f"{ol['overall_survival_rate']*100:.1f}",
+        "ExpFReactSurvPct": f"{rp['overall_survival_rate']*100:.1f}",
+        "ExpFShoveSurvPct": f"{cs['shove_survival_rate']*100:.1f}",
+        "ExpFShoveOpenPct": f"{ol['shove_survival_rate']*100:.1f}",
+        "ExpFShoveReactPct": f"{rp['shove_survival_rate']*100:.1f}",
+        "ExpFShoveLiftX": f"{shove_lift:.2f}",
+        "ExpFStallLatencyMs": f"{cs['knee_stall_unload_latency_ms']:.1f}",
+        "ExpFStallOpenLatencyMs": f"{ol['knee_stall_unload_latency_ms']:.0f}",
+        "ExpFStallTempC": f"{cs['knee_stall_peak_temp_rise_c']:.2f}",
+        "ExpFStallOpenTempC": f"{ol['knee_stall_peak_temp_rise_c']:.2f}",
+        "ExpFStallTempDropPct": f"{temp_drop:.1f}",
+        "ExpFGoalNavPct": f"{cs['goal_beacon_nav_success_rate']*100:.1f}",
+        "ExpFBtspEpOneFallPct": f"{p2['episode1_slip_fall_rate']*100:.0f}",
+        "ExpFBtspEpTwoSurvPct": f"{p2['episode2_survival_rate']*100:.0f}",
+        "ExpFBtspMarginCm": f"{p2['episode2_mean_pre_contact_margin_m']*100:.2f}",
+        "ExpFBtspCosine": f"{p2['episode2_mean_top_hazard_cos']:.4f}",
+    }
+
+
 def main() -> None:
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
     FIGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -866,6 +1059,8 @@ def main() -> None:
     macros.update(render_exp_c(TABLES_DIR, FIGS_DIR))
     macros.update(render_exp_d1(TABLES_DIR, FIGS_DIR))
     macros.update(render_exp_d2(TABLES_DIR, FIGS_DIR))
+    macros.update(render_exp_kl(TABLES_DIR))
+    macros.update(render_exp_f(TABLES_DIR, FIGS_DIR))
 
     lines = [provenance_header(sources)]
     for k, v in sorted(macros.items()):

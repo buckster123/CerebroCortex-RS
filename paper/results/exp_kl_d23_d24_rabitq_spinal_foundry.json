@@ -1,0 +1,97 @@
+{
+  "experiment": "Exp KL \u2014 CHARTER.md D23 Zero-C RaBitQ + SpinalBus & D24 Self-Hosted Pure-Rust cerebro-foundry",
+  "date_utc": "2026-12-31T00:33:00Z",
+  "hardware": {
+    "host": "AMD Ryzen AI 5 340 (Zen 5 AVX-512 VNNI) + Radeon 840M UMA (RADV KRACKAN1)",
+    "cloud_spend_usd": 0.0,
+    "external_c_vector_extensions": 0,
+    "python_neural_training_lines": 0
+  },
+  "phase_k_rabitq_ann": {
+    "prs": [
+      "#97",
+      "#98"
+    ],
+    "vectors_evaluated": 10000,
+    "dim": 384,
+    "queries_evaluated": 100,
+    "top_k": 10,
+    "steady_state_heap_allocs_per_query": 0,
+    "sqlite_mutex_locks_during_ann_search": 0,
+    "nano_empty_memory_bytes": 0,
+    "query_2k_mean_us": 49.4,
+    "build_10k_ms": 65.08,
+    "query_10k_mean_us": 180.2,
+    "recall_at_10": 0.996,
+    "mean_q8_rerank_evals_of_10k": 2965.3,
+    "max_q8_sim_err": 0.00096,
+    "live_brain_rows_migrated": 1583,
+    "live_brain_migration_ms": 133.2,
+    "live_brain_ann_bytes": 950316,
+    "live_brain_ann_kib": 928.04
+  },
+  "phase_k_spinal_bus": {
+    "prs": [
+      "#99",
+      "#100"
+    ],
+    "hot_hazard_slab_capacity": 512,
+    "hot_hazard_slab_dim": 384,
+    "hot_hazard_slab_bytes": 239616,
+    "hot_hazard_slab_probe_us": 3.87,
+    "live_brain_primed_reflex_memories": 140,
+    "spinal_shm_magic": "CRBSPN01",
+    "spinal_shm_bytes": 65536
+  },
+  "phase_l_cerebro_foundry": {
+    "prs": [
+      "#101",
+      "#102",
+      "#103",
+      "#104"
+    ],
+    "grad_verifier_scheme": "4-point O(h^4) dyadic Richardson f64 VJP + dual-number forward_jvp + adjoint duality",
+    "grad_gate_tol": 0.0001,
+    "blocks_verified": 9,
+    "losses_verified": 5,
+    "block_max_rel_err": {
+      "LinearBlock": 2.17e-05,
+      "RmsNormBlock": 7.47e-06,
+      "S2TripletNormBlock": 2.3e-05,
+      "SwiGluBlock": 1.53e-05,
+      "ImplicitCayleyBlock": 1.2e-05,
+      "GlialBallSquashBlock": 1.92e-05,
+      "CayleyBaoabBlock": 3.06e-06,
+      "HouseholderEwaldDeltaBlock": 1.84e-05,
+      "FlashAttentionBlock64": 7.8e-05
+    },
+    "loss_max_rel_err": {
+      "SIGReg_EppsPulley_17pt": 5.74e-08,
+      "CosineDistanceLoss": 5.4e-07,
+      "CrossEntropyLoss": 5.48e-08,
+      "BceWithLogitsLoss": 4.09e-08,
+      "SmoothHuberLoss": 2.4e-06
+    },
+    "max_vjp_jvp_rel_err": 7.8e-05,
+    "muon_cpu_32x64_5step_us": 66.5,
+    "muon_vulkan_device": "AMD Radeon 840M UMA (VulkanF32 cubek-matmul =0.4.0-pre.4)",
+    "muon_vulkan_vs_cpu_max_err": 5.96e-07,
+    "s3r_ec_variance_reduction_pct": 99.9,
+    "s3r_ec_sub_lsb_rel_bias_ceiling": 0.0025,
+    "pure_rust_mts_spinor_v1_2": {
+      "out_q8_path": "/home/andre/.cache/cerebro-models/robotics-v1.4/mts_spinor_v1_2.q8.safetensors",
+      "q8_bytes": 531464,
+      "train_windows": 1860,
+      "val_windows": 24,
+      "nominal_calib_windows": 564,
+      "best_val_teacher_cosine": 0.47208858,
+      "galilean_z_glial_overall_auroc": 1.0,
+      "galilean_z_glial_overload_auroc": 1.0,
+      "two_key_overall_auroc": 1.0,
+      "holdout_24_teacher_cosine": 0.47106028,
+      "holdout_24_hub_cosine": 0.7219951,
+      "zero_reembed_hub_regime_r1": 0.9333333333333333,
+      "pytorch_v1_1_zero_reembed_hub_regime_r1": 0.9083333333333333
+    }
+  }
+}

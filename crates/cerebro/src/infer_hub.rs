@@ -29,6 +29,11 @@ const HF_BGE_BASE: &str = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve
 const HF_CLIP_BASE: &str = "https://huggingface.co/openai/clip-vit-base-patch32/resolve/main";
 pub const HF_CEREBRO_MODELS_BASE: &str =
     "https://huggingface.co/buckmazzta/cerebro-models/resolve/main";
+pub const ROBOTICS_V1_4_SUBDIR: &str = "robotics-v1.4";
+pub const PULVINAR_SLOTS_Q8_FILE: &str = "pulvinar_slots_v1.q8.safetensors";
+pub const CEREBELLUM_MF_Q8_FILE: &str = "cerebellum_mf_v1.q8.safetensors";
+pub const PURKINJE_WM_Q8_FILE: &str = "purkinje_wm_v1.q8.safetensors";
+pub const MTS_SPINOR_V1_2_Q8_FILE: &str = "mts_spinor_v1_2.q8.safetensors";
 
 /// Resolve canonical subfolder inside `buckmazzta/cerebro-models` for official Platonic text tiers.
 pub fn resolve_platonic_text_subdir(requested_model: &str) -> Option<&'static str> {
@@ -560,11 +565,16 @@ pub async fn load_optional_mts_spinor_encoder() -> Result<cerebro_infer::MtsSpin
 
     let precision = PrecisionMode::from_env();
     let q8_cand = subdir.join("model.q8.safetensors");
+    let v12_cand = root
+        .join(ROBOTICS_V1_4_SUBDIR)
+        .join(MTS_SPINOR_V1_2_Q8_FILE);
     let raw_cands = [
         subdir.join("model.safetensors"),
         root.join("mts_spinor_v1.safetensors"),
     ];
     let hf_snaps = discover_cerebro_models_subdir(&subdir, "mts-spinor-v1");
+    let hf_rob_snaps =
+        discover_cerebro_models_subdir(&root.join(ROBOTICS_V1_4_SUBDIR), ROBOTICS_V1_4_SUBDIR);
 
     let resolved_opt = if let Some(exp) = explicit {
         if !exp.is_file() {
@@ -580,6 +590,12 @@ pub async fn load_optional_mts_spinor_encoder() -> Result<cerebro_infer::MtsSpin
         && find_file_in_dirs(&hf_snaps, "model.q8.safetensors").is_some()
     {
         find_file_in_dirs(&hf_snaps, "model.q8.safetensors")
+    } else if precision == PrecisionMode::Q8_0 && v12_cand.is_file() {
+        Some(v12_cand)
+    } else if precision == PrecisionMode::Q8_0
+        && find_file_in_dirs(&hf_rob_snaps, MTS_SPINOR_V1_2_Q8_FILE).is_some()
+    {
+        find_file_in_dirs(&hf_rob_snaps, MTS_SPINOR_V1_2_Q8_FILE)
     } else if let Some(raw_src) = raw_cands.into_iter().find(|p| p.is_file()) {
         if precision == PrecisionMode::Q8_0 {
             std::fs::create_dir_all(&subdir)?;
@@ -931,6 +947,123 @@ pub async fn load_optional_striatum_trm() -> Result<Option<cerebro_infer::Striat
     Ok(Some(trm))
 }
 
+/// Pure helper resolving a `robotics-v1.4` organ `.q8.safetensors` path across an explicit path,
+/// environment override, `<cache_root>/robotics-v1.4/<filename>`, or local `$HF_HOME`
+/// `models--buckmazzta--cerebro-models` snapshots (`CHARTER.md` `D25`, `MSG-051` §1).
+pub fn discover_robotics_v1_4_organ_in_roots(
+    explicit_path: Option<&Path>,
+    env_override: Option<&Path>,
+    cache_root: &Path,
+    hf_hub_dirs: &[PathBuf],
+    env_label: &str,
+    filename: &str,
+) -> Result<Option<PathBuf>> {
+    if let Some(exp) = explicit_path {
+        if !exp.is_file() {
+            return Err(anyhow!(
+                "explicit robotics organ path does not exist: {}",
+                exp.display()
+            ));
+        }
+        return Ok(Some(exp.to_path_buf()));
+    }
+    if let Some(env_p) = env_override {
+        if !env_p.is_file() {
+            return Err(anyhow!("{env_label} does not exist: {}", env_p.display()));
+        }
+        return Ok(Some(env_p.to_path_buf()));
+    }
+
+    let rob_dir = cache_root.join(ROBOTICS_V1_4_SUBDIR);
+    let mut dirs = vec![rob_dir, cache_root.to_path_buf()];
+    for hub in hf_hub_dirs {
+        let snaps = hub
+            .join("models--buckmazzta--cerebro-models")
+            .join("snapshots");
+        if let Ok(entries) = std::fs::read_dir(snaps) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    let sp = p.join(ROBOTICS_V1_4_SUBDIR);
+                    if sp.is_dir() {
+                        dirs.push(sp);
+                    }
+                    dirs.push(p);
+                }
+            }
+        }
+    }
+    Ok(find_file_in_dirs(&dirs, filename))
+}
+
+/// Discover a local `robotics-v1.4` organ `.q8.safetensors` path without network I/O.
+pub fn discover_local_robotics_v1_4_organ(
+    explicit_path: Option<&Path>,
+    env_var: &str,
+    filename: &str,
+) -> Result<Option<PathBuf>> {
+    let env_opt = std::env::var(env_var)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let root = model_cache_root();
+    let hubs = hf_hub_roots();
+    discover_robotics_v1_4_organ_in_roots(
+        explicit_path,
+        env_opt.as_deref(),
+        &root,
+        &hubs,
+        env_var,
+        filename,
+    )
+}
+
+/// Discover a local `stiefel-bridges/<filename>` `.cjep` dock across `CEREBRO_MODEL_DIR` and
+/// `$HF_HOME` `buckmazzta/cerebro-models` snapshots.
+pub fn discover_local_stiefel_bridge(
+    explicit_path: Option<&Path>,
+    filename: &str,
+) -> Option<PathBuf> {
+    if let Some(p) = explicit_path {
+        return p.is_file().then(|| p.to_path_buf());
+    }
+    let root = model_cache_root();
+    let subdir = root.join("stiefel-bridges");
+    let dirs = discover_cerebro_models_subdir(&subdir, "stiefel-bridges");
+    find_file_in_dirs(&dirs, filename)
+}
+
+/// Resolve a `robotics-v1.4` organ locally, or fetch it atomically over `rustls-tls` from
+/// `buckmazzta/cerebro-models/resolve/main/robotics-v1.4/<filename>` when
+/// `CEREBRO_AUTO_FETCH_MODELS=true` (`CHARTER.md` `D25`, `MSG-051` §1).
+pub async fn resolve_or_fetch_robotics_v1_4_organ(
+    explicit_path: Option<&Path>,
+    env_var: &str,
+    filename: &str,
+) -> Result<Option<PathBuf>> {
+    if let Some(found) = discover_local_robotics_v1_4_organ(explicit_path, env_var, filename)? {
+        return Ok(Some(found));
+    }
+    if PrecisionMode::from_env() == PrecisionMode::Q8_0 && auto_fetch_cerebro_models_enabled() {
+        let subdir = model_cache_root().join(ROBOTICS_V1_4_SUBDIR);
+        std::fs::create_dir_all(&subdir)?;
+        let _ = download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/{ROBOTICS_V1_4_SUBDIR}/foundry_meta.json"),
+            &subdir.join("foundry_meta.json"),
+        )
+        .await;
+        let dest = subdir.join(filename);
+        download_file_atomic(
+            &format!("{HF_CEREBRO_MODELS_BASE}/{ROBOTICS_V1_4_SUBDIR}/{filename}"),
+            &dest,
+        )
+        .await?;
+        return Ok(Some(dest));
+    }
+    Ok(None)
+}
+
 fn hf_hub_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Ok(hf_home) = std::env::var("HF_HOME") {
@@ -1080,5 +1213,72 @@ mod tests {
         );
         assert_eq!(resolve_platonic_text_subdir("BAAI/bge-small-en-v1.5"), None);
         assert_eq!(resolve_platonic_text_subdir("/custom/local/path"), None);
+    }
+
+    #[test]
+    fn discovers_robotics_v1_4_organs_from_cache_and_hf_snapshots() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache_root = dir.path().join("cerebro-models");
+        let hf_hub = dir.path().join("hf-hub");
+        let hf_snap_rob = hf_hub
+            .join("models--buckmazzta--cerebro-models")
+            .join("snapshots")
+            .join("rev_v1_4_0")
+            .join(ROBOTICS_V1_4_SUBDIR);
+        std::fs::create_dir_all(&hf_snap_rob).unwrap();
+
+        let hf_pulv = hf_snap_rob.join(PULVINAR_SLOTS_Q8_FILE);
+        std::fs::write(&hf_pulv, b"stub_pulvinar_q8").unwrap();
+
+        // 1. Discovers offline `$HF_HOME` snapshot when `CEREBRO_MODEL_DIR` lacks `robotics-v1.4/`.
+        let found_hf = discover_robotics_v1_4_organ_in_roots(
+            None,
+            None,
+            &cache_root,
+            std::slice::from_ref(&hf_hub),
+            "CEREBRO_PULVINAR_PATH",
+            PULVINAR_SLOTS_Q8_FILE,
+        )
+        .unwrap();
+        assert_eq!(found_hf.as_deref(), Some(hf_pulv.as_path()));
+
+        // 2. Direct `<cache_root>/robotics-v1.4/` takes precedence over `$HF_HOME` snapshot.
+        let cache_rob = cache_root.join(ROBOTICS_V1_4_SUBDIR);
+        std::fs::create_dir_all(&cache_rob).unwrap();
+        let cache_pulv = cache_rob.join(PULVINAR_SLOTS_Q8_FILE);
+        std::fs::write(&cache_pulv, b"local_pulvinar_q8").unwrap();
+        let found_cache = discover_robotics_v1_4_organ_in_roots(
+            None,
+            None,
+            &cache_root,
+            std::slice::from_ref(&hf_hub),
+            "CEREBRO_PULVINAR_PATH",
+            PULVINAR_SLOTS_Q8_FILE,
+        )
+        .unwrap();
+        assert_eq!(found_cache.as_deref(), Some(cache_pulv.as_path()));
+
+        // 3. Missing explicit path fails loudly (`D4` honesty invariant), while missing unconfigured organ returns `Ok(None)`.
+        assert!(discover_robotics_v1_4_organ_in_roots(
+            Some(&dir.path().join("nonexistent.q8.safetensors")),
+            None,
+            &cache_root,
+            &[],
+            "CEREBRO_PULVINAR_PATH",
+            PULVINAR_SLOTS_Q8_FILE,
+        )
+        .is_err());
+        assert_eq!(
+            discover_robotics_v1_4_organ_in_roots(
+                None,
+                None,
+                &cache_root,
+                &[],
+                "CEREBRO_PURKINJE_WM_PATH",
+                PURKINJE_WM_Q8_FILE,
+            )
+            .unwrap(),
+            None
+        );
     }
 }

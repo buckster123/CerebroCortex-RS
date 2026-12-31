@@ -34,23 +34,24 @@ Table~\ref{tab:app_tool_partition} enumerates all $67$ canonical MCP tools expos
 \section{Hardware, Runtime, and Artifact Provenance}
 \label{app:hardware}
 
-All empirical experiments were executed directly on physical hardware (zero synthetic latency projection or simulated NPU/Pi timings). Table~\ref{tab:app_hw} documents the exact host platforms, compiler toolchains, and model checkpoints used across Experiments~A--E. Every quantitative table and plot in Section~\ref{sec:eval} is auto-generated from committed JSON artifacts under \texttt{paper/results/*.json} by \texttt{scripts/study/render\_tables\_and\_figures.py}, stamping both the active Git SHA and source SHA-256 digests directly into the generated \LaTeX{} files.
+All empirical experiments were executed directly on physical hardware (zero synthetic latency projection or simulated NPU/Pi timings). Table~\ref{tab:app_hw} documents the exact host platforms, compiler toolchains, and model checkpoints used across Experiments~A--F. Every quantitative table and plot in Section~\ref{sec:eval} is auto-generated from committed JSON artifacts under \texttt{paper/results/*.json} by \texttt{scripts/study/render\_tables\_and\_figures.py}, stamping both the active Git SHA and source SHA-256 digests directly into the generated \LaTeX{} files.
 
 \begin{table*}[t]
 \centering
 \footnotesize
-\caption{Physical hardware platforms, quantization formats, and software provenance used across Experiments~A--E.}
+\caption{Physical hardware platforms, quantization formats, and software provenance used across Experiments~A--F.}
 \label{tab:app_hw}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}llll@{}}
 \toprule
 \textbf{Platform / Role} & \textbf{Silicon \& Memory} & \textbf{Runtime / ISA Backend} & \textbf{Experiments} \\
 \midrule
-Workstation CPU & AMD Ryzen AI~5 340 (Zen~5, 12T), 22.3\,GiB RAM & Rust 1.101+, \texttt{AVX-512 VNNI} / \texttt{AVX2} / \texttt{Scalar} & Exp~A, B, D1, E \\
+Workstation CPU & AMD Ryzen AI~5 340 (Zen~5, 12T), 22.3\,GiB RAM & Rust 1.101+, \texttt{AVX-512 VNNI} / \texttt{AVX2} / \texttt{Scalar}, \texttt{/dev/shm} \texttt{SpinalShm} & Exp~A, B, D1, E, F \\
+Workstation iGPU & AMD Radeon~840M UMA (\texttt{RADV KRACKAN1}) & Pure-Rust \texttt{CubeCL} / \texttt{cubek-matmul} \texttt{VulkanF32} (\texttt{cerebro-foundry}) & Exp~F (\texttt{D24} GPU parity) \\
 Workstation NPU & AMD Krackan XDNA~2 (\texttt{aie2p} 6$\times$8, 50\,TOPS, $\sim$10\,W) & \texttt{FastFlowLM} (\texttt{dory2-loopdraft:4b}, 64K ctx) & Exp~C \\
 Edge ARM64 Node~1 & Raspberry Pi~5 Model B (Cortex-A76 4C), 8\,GiB + NVMe & Rust native \texttt{aarch64}, \texttt{NEON SDOT} / \texttt{Scalar} & Exp~D1 \\
 Edge ARM64 Node~2 & Raspberry Pi~5 Model B (Cortex-A76 4C), 4\,GiB & Rust native \texttt{aarch64}, \texttt{NEON SDOT} & Exp~D1 \\
-Cloud GPU Foundry & NVIDIA Tesla T4 (15.4\,GiB VRAM, \texttt{sm\_75}) & PyTorch 2.x \texttt{FP16} AMP + \texttt{torch.compile} & Exp~D2 \\
+Cloud GPU Foundry & NVIDIA Tesla T4 (15.4\,GiB VRAM, \texttt{sm\_75}) & PyTorch 2.x \texttt{FP16} AMP + \texttt{torch.compile} (\texttt{v1.2} scaling baseline) & Exp~D2 \\
 \bottomrule
 \end{tabular}%
 }
@@ -59,12 +60,12 @@ Cloud GPU Foundry & NVIDIA Tesla T4 (15.4\,GiB VRAM, \texttt{sm\_75}) & PyTorch 
 \section{Sub-Cortical Organ Weight Inventory}
 \label{app:organs}
 
-Table~\ref{tab:app_organs} summarizes the on-disk quantized footprints and architectural configurations of the embedded sub-cortical organs mapped zero-copy via \texttt{memmap2} inside \texttt{cerebro-infer}. All five core organs together occupy $100.62$\,MiB on disk yet remain demand-paged via \texttt{mmap}, peaking at $96.4$\,MiB working RSS on a $4$\,GiB Raspberry Pi~5 ($2.4\%$ of system RAM; $13.3$\,MiB post-\texttt{mmap}) and $105.6$\,MiB on x86-64 Zen~5.
+Table~\ref{tab:app_organs} summarizes the on-disk quantized footprints and architectural configurations of the embedded sub-cortical organs mapped zero-copy via \texttt{memmap2} inside \texttt{cerebro-infer}. The five core language/memory organs occupy $100.62$\,MiB on disk (peaking at $96.4$\,MiB working RSS on a $4$\,GiB Raspberry Pi~5 via demand-paged \texttt{mmap}), while the three \texttt{v1.4} real-time robotics organs add only \ExpFTotalOrganMiB{}\,MiB (\ExpFTotalOrganMB{}\,MB) total.
 
 \begin{table}[h]
 \centering
 \footnotesize
-\caption{Embedded sub-cortical organ weight inventory in \texttt{cerebro-infer}.}
+\caption{Embedded sub-cortical organ weight inventory in \texttt{cerebro-infer} (\texttt{v1.2}--\texttt{v1.4}).}
 \label{tab:app_organs}
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{@{}lrrl@{}}
@@ -75,7 +76,10 @@ Table~\ref{tab:app_organs} summarizes the on-disk quantized footprints and archi
 \texttt{wernicke-1.5m} & $3.67$\,MiB & \texttt{Q8\_0} & Bilinear UTF-8 span router \\
 \texttt{striatum-trm-v1} & $2.53$\,MiB & \texttt{W8A8} & $(S^2)^{128}$ $s_a{=}\frac{1}{127}$ DAG/FiD \\
 \texttt{broca-32m-v1} & $48.14$\,MiB & \texttt{Q8\_0} & \texttt{PlanFsm} + Cross-KV FiD \\
-\texttt{mts-spinor-v1} & $0.51$\,MiB & \texttt{W8A8} & $(S^2)^{96}$ $O(1)$ somatic stream \\
+\texttt{mts-spinor-v1 / v1.2} & $0.51$\,MiB & \texttt{W8A8} & $(S^2)^{96}$ $O(1)$ somatic stream \\
+\texttt{pulvinar-slots-v1} & $\ExpFPulvinarMiB{}$\,MiB & \texttt{W8A8} & $8{\times}(S^2)^{128}$ $32{\times}32$ visor slots \\
+\texttt{cerebellum-mf-v1} & $\ExpFCerebellumMiB{}$\,MiB & \texttt{Q8\_0} & $\text{NFE}{=}1$ $K{=}8$ \texttt{MeanFlow} ($16{\times}8$) \\
+\texttt{purkinje-wm-v1} & $\ExpFPurkinjeMiB{}$\,MiB & \texttt{W8A8} & $[128,384]$ $(S^2)^{128}$ MPC + BTSP \\
 \texttt{Q\_*.cjep} ($\times 17$) & $21.08$\,MiB & \texttt{FP32} & $\mathcal{V}_d(\mathbb{R}^D)$ Stiefel bridges \\
 \bottomrule
 \end{tabular}%
