@@ -105,6 +105,7 @@ All Cerebro calls for this repo use **`agent_id="FORGE"`**:
 | File | Load when working on |
 |---|---|
 | [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D25`, license boundary, scope fence** |
+| [`docs/colony/RFC-COLONY-2027-DORY-HARNESS.md`](docs/colony/RFC-COLONY-2027-DORY-HARNESS.md) | **2027 10W `Dory` Colony Harness, `--profile=slm` sibling contracts & specialist foundry (`CD1`–`CD4`)** |
 | [`docs/klm/`](docs/klm/) | **RFC-KLM-00..03 `RaBitQ` ANN, `SpinalBus`, `cerebro-foundry` & Robotics (`D23`–`D25`)** |
 | [`paper/main.pdf`](paper/main.pdf) | **21-page empirical paper (`Exp A..F`, v2) & `results/exp_f_d25_closed_loop_robotics.json` (`D22`–`D25`)** |
 | [`docs/spinor-trm/GROUNDING_CONTRACT.md`](docs/spinor-trm/GROUNDING_CONTRACT.md) | **Opt-in `D21`/`D22` Spinor-Cybernetics & `striatum-trm-v1.1` contract** |

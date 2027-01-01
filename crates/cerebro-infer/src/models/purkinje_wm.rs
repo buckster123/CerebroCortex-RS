@@ -140,6 +140,43 @@ pub struct PurkinjeDecision {
     pub branches: [PurkinjeBranchPrediction; PURKINJE_K_BRANCHES],
 }
 
+/// Returns `true` iff every scalar diagnostic on a [`PurkinjeBranchPrediction`] is IEEE-754 finite.
+#[inline]
+pub fn branch_metrics_are_finite(br: &PurkinjeBranchPrediction) -> bool {
+    br.score.is_finite()
+        && br.p_fall.is_finite()
+        && br.pred_tilt_rad.is_finite()
+        && br.p_stall_overload.is_finite()
+        && br.goal_progress.is_finite()
+        && br.goal_hub_cos.is_finite()
+        && br.top_hazard_cos.is_finite()
+        && br.pred_z_glial_3.iter().all(|v| v.is_finite())
+}
+
+/// Pure fail-closed `HAZARD_VETO` predicate for nominal Branch 0 (`Wave 1.0` `NaN` hygiene).
+///
+/// Any non-finite (`NaN` / `±Inf`) metric in `b0` or threshold in `cfg` immediately trips
+/// `hazard_veto = true` rather than failing open through IEEE-754 `>=` comparisons.
+#[inline]
+pub fn should_trip_purkinje_hazard_veto(
+    cfg: &PurkinjeConfig,
+    b0: &PurkinjeBranchPrediction,
+) -> bool {
+    if !branch_metrics_are_finite(b0)
+        || !cfg.glial_veto_threshold.is_finite()
+        || !cfg.hazard_cos_veto_threshold.is_finite()
+    {
+        return true;
+    }
+    let b0_glial_max = b0.pred_z_glial_3[0]
+        .max(b0.pred_z_glial_3[1])
+        .max(b0.pred_z_glial_3[2]);
+    b0_glial_max >= cfg.glial_veto_threshold
+        || b0.p_fall >= 0.50
+        || b0.p_stall_overload >= 0.50
+        || b0.top_hazard_cos >= cfg.hazard_cos_veto_threshold
+}
+
 /// Factor a `32`-float normalized kinematic/somatic vector + live `z_glial` into `4 × 16` body-chain
 /// input slices (`Torso IMU`, `Left Leg`, `Right Leg`, `Energetics & Head`, `RFC-KLM-03` §4.1).
 pub fn factor_somatic_body_chains_4x16(
@@ -784,22 +821,45 @@ impl PurkinjeWorldModel {
                 for d in 0..PURKINJE_DIM {
                     goal_hub_cos += pred_hub[d] * goal_unit[d];
                 }
-                let top_hazard_cos = hazard_probe(pred_hub).clamp(-1.0, 1.0);
+                let raw_hazard_cos = hazard_probe(pred_hub);
+                let top_hazard_cos = if raw_hazard_cos.is_finite() {
+                    raw_hazard_cos.clamp(-1.0, 1.0)
+                } else {
+                    f32::NAN
+                };
 
-                let glial_max = pred_z_glial_3[0]
-                    .max(pred_z_glial_3[1])
-                    .max(pred_z_glial_3[2]);
+                let glial_all_finite = pred_z_glial_3.iter().all(|v| v.is_finite());
+                let glial_max = if glial_all_finite {
+                    pred_z_glial_3[0]
+                        .max(pred_z_glial_3[1])
+                        .max(pred_z_glial_3[2])
+                } else {
+                    f32::NAN
+                };
                 let glial_excess = (glial_max - 2.2).max(0.0);
                 let hazard_excess = (top_hazard_cos - 0.55).max(0.0);
                 let nominal_bonus = if k == 0 { 0.02 } else { 0.0 };
 
-                let score = inn.config.w_goal * (0.5 * goal_hub_cos + 0.5 * goal_progress)
+                let raw_score = inn.config.w_goal * (0.5 * goal_hub_cos + 0.5 * goal_progress)
                     - inn.config.w_fall * p_fall
                     - inn.config.w_tilt * pred_tilt_rad
                     - inn.config.w_stall * p_stall_overload
                     - inn.config.lambda_glial * glial_excess
                     - inn.config.lambda_hazard_mem * hazard_excess
                     + nominal_bonus;
+                let metrics_finite = p_fall.is_finite()
+                    && pred_tilt_rad.is_finite()
+                    && p_stall_overload.is_finite()
+                    && goal_progress.is_finite()
+                    && goal_hub_cos.is_finite()
+                    && top_hazard_cos.is_finite()
+                    && glial_all_finite
+                    && raw_score.is_finite();
+                let score = if metrics_finite {
+                    raw_score
+                } else {
+                    f32::NEG_INFINITY
+                };
 
                 *br = PurkinjeBranchPrediction {
                     score,
@@ -815,24 +875,14 @@ impl PurkinjeWorldModel {
 
             // 7. Pre-Emptive `HAZARD_VETO` & Receding-Horizon Control Blending (`MSG-049` §4)
             let b0 = &branches[0];
-            let b0_glial_max = b0.pred_z_glial_3[0]
-                .max(b0.pred_z_glial_3[1])
-                .max(b0.pred_z_glial_3[2]);
-            let hazard_veto = b0_glial_max >= inn.config.glial_veto_threshold
-                || b0.p_fall >= 0.50
-                || b0.p_stall_overload >= 0.50
-                || b0.top_hazard_cos >= inn.config.hazard_cos_veto_threshold;
+            let hazard_veto = should_trip_purkinje_hazard_veto(&inn.config, b0);
 
             let mut best_k = 0usize;
             let mut best_score = f32::NEG_INFINITY;
-            let start_k = if hazard_veto && PURKINJE_K_BRANCHES > 1 {
-                // When nominal branch `0` triggers a hazard veto, evaluate recovery branches `1..8`
-                // first (falling back to `0` only if `0` somehow still strictly dominates all `1..8`).
-                0
-            } else {
-                0
-            };
-            for (k, br) in branches.iter().enumerate().skip(start_k) {
+            for (k, br) in branches.iter().enumerate() {
+                if !branch_metrics_are_finite(br) {
+                    continue;
+                }
                 let eff_score = if hazard_veto && k == 0 {
                     br.score - 0.15
                 } else {
@@ -845,9 +895,12 @@ impl PurkinjeWorldModel {
             }
 
             let chosen = &branches[best_k];
-            let stiffness_scale = if chosen.p_stall_overload >= 0.45 || b0.p_stall_overload >= 0.50
+            let stiffness_scale = if !branch_metrics_are_finite(chosen)
+                || chosen.p_stall_overload >= 0.45
+                || !b0.p_stall_overload.is_finite()
+                || b0.p_stall_overload >= 0.50
             {
-                0.55 // Compliant torque backoff under knee stall!
+                0.55 // Compliant torque backoff under knee stall or non-finite branch!
             } else if hazard_veto {
                 1.25 // Firm brace stiffness under shove / slip!
             } else {
@@ -1483,5 +1536,56 @@ mod tests {
             dec_veto.immediate_cmd_8,
             cands[dec_veto.selected_branch_k][..CEREBELLUM_DOF]
         );
+
+        // Non-finite (`NaN`, `±Inf`) hazard probe or branch metric MUST fail closed (`hazard_veto = true`)
+        // and select a finite recovery branch instead of falling through IEEE-754 `>=` checks!
+        let dec_nan_b0 = wm.evaluate_candidates_and_arbitrate(
+            &slots,
+            &[0.0f32; 32],
+            0.4,
+            &goal,
+            &cands,
+            Some(&prev),
+            |q| {
+                let cos: f32 = q.iter().zip(b0_hub.iter()).map(|(a, b)| a * b).sum();
+                if cos > 0.9999 {
+                    f32::NAN
+                } else {
+                    0.0
+                }
+            },
+        );
+        assert!(
+            dec_nan_b0.hazard_veto,
+            "NaN on Branch 0 hazard probe must trip fail-closed HAZARD_VETO"
+        );
+        assert_ne!(
+            dec_nan_b0.selected_branch_k, 0,
+            "corrupted Branch 0 must yield to a finite recovery branch 1..8"
+        );
+
+        let cfg = PurkinjeConfig::default();
+        let nom_br = PurkinjeBranchPrediction {
+            score: 0.5,
+            p_fall: 0.05,
+            pred_tilt_rad: 0.02,
+            p_stall_overload: 0.05,
+            goal_progress: 0.4,
+            goal_hub_cos: 0.8,
+            pred_z_glial_3: [0.5, 0.6, 0.7],
+            top_hazard_cos: 0.1,
+        };
+        assert!(!should_trip_purkinje_hazard_veto(&cfg, &nom_br));
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut c0 = nom_br;
+            c0.pred_z_glial_3[0] = bad; // previously hidden by `f32::NAN.max(0.6) == 0.6`!
+            assert!(should_trip_purkinje_hazard_veto(&cfg, &c0));
+            let mut c1 = nom_br;
+            c1.p_fall = bad;
+            assert!(should_trip_purkinje_hazard_veto(&cfg, &c1));
+            let mut c2 = nom_br;
+            c2.top_hazard_cos = bad;
+            assert!(should_trip_purkinje_hazard_veto(&cfg, &c2));
+        }
     }
 }

@@ -23,8 +23,8 @@ pub use bert::{
     BertActKind, BertConfig, BertJepaEncoder, BertNormKind, BgeSmallEncoder, EncodedTextSequence,
 };
 pub use broca::{
-    build_grounded_chat_vocab_mask, BrocaChatOutput, BrocaConfig, BrocaFidDecoder, BrocaPlanOutput,
-    BrocaSegmentKind, FidSegment, BROCA_NUM_SEGMENTS,
+    build_grounded_chat_vocab_mask, select_finite_argmax_token, BrocaChatOutput, BrocaConfig,
+    BrocaFidDecoder, BrocaPlanOutput, BrocaSegmentKind, FidSegment, BROCA_NUM_SEGMENTS,
 };
 pub use broca_fsm::{
     format_broca_token, parse_plan_tokens, ActiveRegisterMask, BrocaArgSlot, BrocaSafetyClass,
@@ -70,12 +70,13 @@ pub use pulvinar::{
     PULVINAR_VISOR_H, PULVINAR_VISOR_W,
 };
 pub use purkinje_wm::{
-    extract_action_prefixes_3x32, factor_somatic_body_chains_4x16, PurkinjeBranchPrediction,
-    PurkinjeConfig, PurkinjeDecision, PurkinjeWorldModel, PURKINJE_ACT_PREFIXES,
-    PURKINJE_BATCH_ROWS, PURKINJE_CHAIN_FEAT_DIM, PURKINJE_DIM, PURKINJE_FF_DIM,
-    PURKINJE_GATE_UP_DIM, PURKINJE_K_BRANCHES, PURKINJE_LAYERS, PURKINJE_LIFT_EPS_SQ,
-    PURKINJE_PREFIX_FEAT_DIM, PURKINJE_RISK_DIM, PURKINJE_SLOTS, PURKINJE_SLOT_MIX_DIM,
-    PURKINJE_SOMA_CHAINS, PURKINJE_SPINS, PURKINJE_THINK_TICKS, PURKINJE_YZ_DIM,
+    branch_metrics_are_finite, extract_action_prefixes_3x32, factor_somatic_body_chains_4x16,
+    should_trip_purkinje_hazard_veto, PurkinjeBranchPrediction, PurkinjeConfig, PurkinjeDecision,
+    PurkinjeWorldModel, PURKINJE_ACT_PREFIXES, PURKINJE_BATCH_ROWS, PURKINJE_CHAIN_FEAT_DIM,
+    PURKINJE_DIM, PURKINJE_FF_DIM, PURKINJE_GATE_UP_DIM, PURKINJE_K_BRANCHES, PURKINJE_LAYERS,
+    PURKINJE_LIFT_EPS_SQ, PURKINJE_PREFIX_FEAT_DIM, PURKINJE_RISK_DIM, PURKINJE_SLOTS,
+    PURKINJE_SLOT_MIX_DIM, PURKINJE_SOMA_CHAINS, PURKINJE_SPINS, PURKINJE_THINK_TICKS,
+    PURKINJE_YZ_DIM,
 };
 pub use striatum_trm::{
     decode_planfsm_mode_a, evaluate_terminal_mode_a_gate, evaluate_terminal_mode_b_gate,
@@ -89,8 +90,8 @@ pub use striatum_trm::{
 };
 pub use vl_jepa::{VlJepaConfig, VlJepaOutput, VlJepaPredictor};
 pub use wernicke::{
-    WernickeConfig, WernickeFamily, WernickeOpcode, WernickePrediction, WernickeRegCode,
-    WernickeRouter, WernickeSlotRole, WernickeSpan, WERNICKE_NUM_FAMILIES, WERNICKE_NUM_LINK_TYPES,
-    WERNICKE_NUM_MEM_TYPES, WERNICKE_NUM_OPCODES, WERNICKE_NUM_PTR_SLOTS, WERNICKE_NUM_REG_CODES,
-    WERNICKE_TRUNK_IN_DIM,
+    should_escalate_wernicke_to_broca, WernickeConfig, WernickeFamily, WernickeOpcode,
+    WernickePrediction, WernickeRegCode, WernickeRouter, WernickeSlotRole, WernickeSpan,
+    WERNICKE_NUM_FAMILIES, WERNICKE_NUM_LINK_TYPES, WERNICKE_NUM_MEM_TYPES, WERNICKE_NUM_OPCODES,
+    WERNICKE_NUM_PTR_SLOTS, WERNICKE_NUM_REG_CODES, WERNICKE_TRUNK_IN_DIM,
 };
