@@ -546,17 +546,21 @@ impl WernickeRouter {
 
         let (fam_idx, _) = argmax_and_prob(&fam_logits);
         let (op_idx, opcode_confidence) = argmax_and_prob(&opcode_logits);
-        let needs_broca_plan = esc_logits[1] > esc_logits[0]
-            || matches!(
-                WernickeOpcode::from_index(op_idx),
-                WernickeOpcode::CompoundChain
-            );
+        let needs_broca_plan = should_escalate_wernicke_to_broca(
+            [esc_logits[0], esc_logits[1]],
+            op_idx,
+            opcode_confidence,
+        );
         let (mem_type_idx, _) = argmax_and_prob(&mem_logits);
         let (link_type_idx, _) = argmax_and_prob(&link_logits);
         let (src_idx, _) = argmax_and_prob(&src_logits);
         let (dst_idx, _) = argmax_and_prob(&dst_logits);
-        let sig = 1.0 / (1.0 + (-sal_logit).exp());
-        let salience = (0.1 + 0.9 * sig).clamp(0.1, 1.0);
+        let salience = if sal_logit.is_finite() {
+            let sig = 1.0 / (1.0 + (-sal_logit).exp());
+            (0.1 + 0.9 * sig).clamp(0.1, 1.0)
+        } else {
+            0.5
+        };
 
         // 4. Bilinear UTF-8 Span Pointer Heads (`U = token_states @ tok_proj^T`, `Q = h_ctx @ query_proj^T`):
         let pd = cfg.ptr_dim;
@@ -662,8 +666,26 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(&x, &y)| x * y).sum()
 }
 
+/// Pure fail-closed escalation gate from `Wernicke-1.5M` to `Broca-32M` (`Wave 1.0` `NaN` hygiene).
+#[inline]
+pub fn should_escalate_wernicke_to_broca(
+    esc_logits: [f32; 2],
+    op_idx: usize,
+    opcode_confidence: f32,
+) -> bool {
+    !esc_logits[0].is_finite()
+        || !esc_logits[1].is_finite()
+        || !opcode_confidence.is_finite()
+        || opcode_confidence <= 0.0
+        || esc_logits[1] > esc_logits[0]
+        || matches!(
+            WernickeOpcode::from_index(op_idx),
+            WernickeOpcode::CompoundChain
+        )
+}
+
 fn argmax_and_prob(logits: &[f32]) -> (usize, f32) {
-    if logits.is_empty() {
+    if logits.is_empty() || logits.iter().any(|v| !v.is_finite()) {
         return (0, 0.0);
     }
     let mut best_idx = 0usize;
@@ -674,7 +696,32 @@ fn argmax_and_prob(logits: &[f32]) -> (usize, f32) {
             best_idx = i;
         }
     }
+    if !max_v.is_finite() {
+        return (0, 0.0);
+    }
     let sum_exp: f32 = logits.iter().map(|&v| (v - max_v).exp()).sum();
-    let prob = if sum_exp > 0.0 { 1.0 / sum_exp } else { 0.0 };
+    let prob = if sum_exp.is_finite() && sum_exp > 0.0 {
+        1.0 / sum_exp
+    } else {
+        0.0
+    };
     (best_idx, prob)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wernicke_escalation_gate_fails_closed_on_non_finite_logits() {
+        assert!(!should_escalate_wernicke_to_broca([2.0, -1.0], 1, 0.92));
+        assert!(should_escalate_wernicke_to_broca([-1.0, 2.0], 1, 0.92));
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(should_escalate_wernicke_to_broca([bad, -1.0], 1, 0.92));
+            assert!(should_escalate_wernicke_to_broca([2.0, bad], 1, 0.92));
+            assert!(should_escalate_wernicke_to_broca([2.0, -1.0], 1, bad));
+            let (_, p) = argmax_and_prob(&[1.0, bad, 0.5]);
+            assert_eq!(p, 0.0);
+        }
+    }
 }

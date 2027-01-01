@@ -1107,7 +1107,12 @@ impl BrocaFidDecoder {
             self.step_one_token(cur_tok, step, enc_len, &mut slot)?;
             let rem = budget - step;
             fsm.mask_logits(rem, &mut slot.logits[..BROCA_VOCAB_SIZE]);
-            let next_tok = argmax_slice(&slot.logits[..BROCA_VOCAB_SIZE]) as u32;
+            let next_tok = select_finite_argmax_token(&slot.logits[..BROCA_VOCAB_SIZE])
+                .ok_or_else(|| {
+                    InferError::InvalidConfig(
+                        "Broca <BOS_PLAN> encountered non-finite or all-masked logits".into(),
+                    )
+                })?;
             fsm.advance(next_tok)?;
             emitted.push(next_tok);
             cur_tok = next_tok;
@@ -1243,7 +1248,11 @@ impl BrocaFidDecoder {
                 }
             }
 
-            let next_tok = argmax_slice(&slot.logits[..BROCA_VOCAB_SIZE]) as u32;
+            let next_tok = match select_finite_argmax_token(&slot.logits[..BROCA_VOCAB_SIZE]) {
+                Some(tok) => tok,
+                None if step == 0 => TOK_ABSTAIN_NO_MATCH,
+                None => TOK_EOS,
+            };
             if next_tok == TOK_EOS {
                 break;
             }
@@ -1412,14 +1421,50 @@ fn gqa_single_query_attention(
     }
 }
 
-fn argmax_slice(vals: &[f32]) -> usize {
-    let mut best_i = 0usize;
+/// Select the highest-logit token strictly over finite unmasked candidates (`Wave 1.0` `NaN` hygiene).
+///
+/// Fails closed (`None`) if any logit is `NaN` or `f32::INFINITY` (corrupted forward pass) or if
+/// every candidate is masked to `f32::NEG_INFINITY`, preventing silent fallback to token `0` (`[PAD]`).
+#[inline]
+pub fn select_finite_argmax_token(vals: &[f32]) -> Option<u32> {
+    let mut best_i: Option<u32> = None;
     let mut best_v = f32::NEG_INFINITY;
     for (i, &v) in vals.iter().enumerate() {
+        if v.is_nan() || v == f32::INFINITY {
+            return None;
+        }
         if v > best_v {
             best_v = v;
-            best_i = i;
+            best_i = Some(i as u32);
         }
     }
     best_i
+}
+
+#[cfg(test)]
+mod nan_guard_tests {
+    use super::*;
+
+    #[test]
+    fn broca_select_finite_argmax_fails_closed_on_nan_inf_or_all_masked() {
+        assert_eq!(
+            select_finite_argmax_token(&[f32::NEG_INFINITY, 1.25, 3.50, -0.4]),
+            Some(2)
+        );
+        assert_eq!(
+            select_finite_argmax_token(&[f32::NEG_INFINITY; 8]),
+            None,
+            "all-masked -Inf slice must not silently emit token 0 ([PAD])"
+        );
+        assert_eq!(
+            select_finite_argmax_token(&[1.0, f32::NAN, 9.0]),
+            None,
+            "any NaN logit must fail closed rather than being ignored"
+        );
+        assert_eq!(
+            select_finite_argmax_token(&[1.0, f32::INFINITY, 2.0]),
+            None,
+            "+Inf corrupted logit must fail closed"
+        );
+    }
 }

@@ -73,9 +73,13 @@ pub enum TwoKeyBtspVerdict {
     SensorSpike,
 }
 
-/// Evaluate the Two-Key L5 BTSP rule (`Spec 03` §3).
+/// Evaluate the Two-Key L5 BTSP rule (`Spec 03` §3), failing closed to [`TwoKeyBtspVerdict::SensorSpike`]
+/// on non-finite (`NaN` / `±Inf`) sensor inputs (`Wave 1.0`).
 #[inline]
 pub fn classify_two_key_btsp(d_cos: f32, z_glial: f32) -> TwoKeyBtspVerdict {
+    if !d_cos.is_finite() || !z_glial.is_finite() {
+        return TwoKeyBtspVerdict::SensorSpike;
+    }
     if d_cos < 0.15 && z_glial > 3.0 {
         TwoKeyBtspVerdict::AcuteBtsp
     } else if d_cos < 0.15 {
@@ -999,5 +1003,21 @@ mod tests {
             peak_shock_z > 5.0,
             "expected mts-spinor-v1 z_glial > 5.0 on 5x uniform shock, got {peak_shock_z}"
         );
+
+        // Non-finite (`NaN` / `±Inf`) Two-Key BTSP inputs must fail closed to `SensorSpike`, never `Nominal`!
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                classify_two_key_btsp(bad, 1.0),
+                TwoKeyBtspVerdict::SensorSpike
+            );
+            assert_eq!(
+                classify_two_key_btsp(0.5, bad),
+                TwoKeyBtspVerdict::SensorSpike
+            );
+            assert_eq!(
+                classify_two_key_btsp(bad, bad),
+                TwoKeyBtspVerdict::SensorSpike
+            );
+        }
     }
 }
